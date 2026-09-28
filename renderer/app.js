@@ -1,5 +1,5 @@
 // Claude Agent Stage — renderer. Holds the session/agent model built from main-process events and
-// renders the session list, the character stage, the chat tabs and the activity log.
+// renders the session list, the character stage, the live activity pane and the activity log.
 (function () {
   'use strict';
 
@@ -73,7 +73,6 @@
   // ───── Model ────────────────────────────────────────────────────
   const SOURCES = [
     { id: 'vscode', label: 'VS Code' },
-    { id: 'app', label: 'App' },
     { id: 'cli', label: 'CLI' },
     { id: 'sdk', label: 'SDK' },
   ];
@@ -84,13 +83,13 @@
     sessions: new Map(),
     selected: null,
     project: store.get('project', null),
-    sources: new Set(store.get('sources', ['vscode', 'app', 'cli'])),
+    sources: new Set(store.get('sources', ['vscode', 'cli'])),
     search: '',
     activeOnly: false,
-    tabs: new Map(),
-    activeTab: null,
-    panelMode: 'chat',
-    transcript: { key: null, timer: null },
+    activity: { key: null, view: null, timer: null, busy: false, again: false, open: new Set(), plans: [] },
+    stageTab: 'agents', // 'agents' or the id of a plan shown as a page in the stage
+    zoom: 1, // Agents view zoom, set from storage in wireUi
+    pan: { x: 0, y: 0 }, // Agents view offset in screen pixels; reset per session
     log: [],
     logFilter: '',
     logSelected: false,
@@ -120,7 +119,7 @@
       s = { key, source: ev.source, sessionId: ev.sessionId, agents: new Map(), lastTs: 0 };
       S.sessions.set(key, s);
     }
-    for (const f of ['projectKey', 'project', 'title', 'tabId', 'realSessionId']) if (ev[f]) s[f] = ev[f];
+    for (const f of ['projectKey', 'project', 'title']) if (ev[f]) s[f] = ev[f];
     if (ev.ts && ev.ts > s.lastTs) s.lastTs = ev.ts;
     return s;
   }
@@ -145,14 +144,13 @@
       if (a.history.length > max) a.history.splice(0, a.history.length - max);
     }
     if (!ev.replay) addLog(s, a, ev);
-    if (s.key === S.transcript.key) scheduleTranscriptReload();
+    if (s.key === S.activity.key && !ev.replay) scheduleActivityReload();
     dirty();
   }
 
-  // What to draw: watch-only sessions fall back to "waiting" when the transcript goes quiet,
+  // What to draw: sessions fall back to "waiting" when the transcript goes quiet,
   // because a pending permission prompt in VS Code never reaches the transcript.
   function display(s, a, now) {
-    if (s.source === 'app' && s.tabId) return { state: a.state, detail: a.detail };
     const ui = S.cfg.ui;
     const quiet = now - a.ts;
     if (isActiveState(a.state) && a.state !== 'needs-you' && quiet > (ui.idleSeconds || 20) * 1000) {
@@ -176,19 +174,11 @@
     return live ? 'live' : 'idle';
   }
 
-  function liveTabSessionIds() {
-    const set = new Set();
-    for (const t of S.tabs.values()) if (t.sessionId) set.add(t.sessionId);
-    return set;
-  }
-
   function visibleSessions(now) {
-    const hide = liveTabSessionIds();
     const q = S.search.trim().toLowerCase();
     const out = [];
     for (const s of S.sessions.values()) {
       if (!S.sources.has(s.source)) continue;
-      if (s.source !== 'app' || !s.tabId) { if (hide.has(s.sessionId)) continue; }
       if (S.project && normPath(s.project) !== normPath(S.project)) continue;
       if (q && !`${s.title || ''} ${s.project || ''}`.toLowerCase().includes(q)) continue;
       const status = sessionStatus(s, now);
@@ -212,7 +202,6 @@
     const list = visibleSessions(now);
     renderSessionList(list, now);
     renderStage(list, now);
-    renderTabsLive(now);
   }
 
   function renderSessionList(list, now) {
@@ -232,7 +221,7 @@
       const live = node.querySelector('.live');
       toggle(live, 'on', it.status === 'live');
       toggle(live, 'ask', it.status === 'ask');
-      setText(node.querySelector('.title'), s.title || (s.tabId ? `New chat · ${baseName(s.project)}` : 'Untitled session'));
+      setText(node.querySelector('.title'), s.title || 'Untitled session');
       const working = [...s.agents.values()].filter((a) => isActiveState(display(s, a, now).state)).length;
       setText(node.querySelector('.count'), s.agents.size > 1 ? `${working}/${s.agents.size}` : '');
       const src = node.querySelector('.src');
@@ -248,18 +237,227 @@
     const stage = $('#stage');
     const s = S.selected && S.sessions.get(S.selected);
     $('#btnOverview').hidden = !s;
+    // Only the newest plan gets a tab; closing it hides it until a newer plan arrives.
+    const hidden = new Set(store.get('hiddenPlans', []));
+    const latest = s && S.activity.key === s.key ? S.activity.plans[S.activity.plans.length - 1] : null;
+    const plans = latest && !hidden.has(latest.id) ? [latest] : [];
+    const plan = S.stageTab !== 'agents' && plans.find((p) => p.id === S.stageTab);
+    if (!plan) S.stageTab = 'agents';
+    renderStageTabs(plans);
+    $('#legend').hidden = !!plan;
+    $('#stageTools').hidden = !(s && !plan);
+    toggle(stage, 'canvas', !!(s && !plan));
+    if (s && !plan && (stage.scrollTop || stage.scrollLeft)) stage.scrollTo(0, 0);
     if (!s) {
+      $('#stageTitle').dataset.v = '';
       setText($('#stageTitle'), S.project ? `All sessions in ${baseName(S.project)}` : 'All sessions');
       renderOverview(stage, list, now);
       return;
     }
+    renderStageTitle(s);
+    if (plan) renderPlan(stage, plan);
+    else renderSession(stage, s, now);
+  }
+
+  // ───── Agents view: zoom and pan ────────────────────────────────────────────────────
+  // The Agents view is a canvas: drag (or the plain wheel) moves the whole team anywhere, Ctrl+wheel,
+  // Ctrl +/−/0 and the stage-head buttons zoom it. Only the robots move; the stage itself never scrolls.
+  const ZOOM_MIN = 0.3;
+  const ZOOM_MAX = 2;
+  const isAgentsView = () => !!(S.selected && S.sessions.get(S.selected)) && S.stageTab === 'agents';
+
+  function applyView() {
+    const stage = $('#stage');
+    setVar(stage, '--stage-zoom', String(S.zoom));
+    setVar(stage, '--pan-x', `${Math.round(S.pan.x)}px`);
+    setVar(stage, '--pan-y', `${Math.round(S.pan.y)}px`);
+    setText($('#zoomPct'), `${Math.round(S.zoom * 100)}%`);
+  }
+
+  // Screen box around every robot card, or null when there are none.
+  function cardsBox() {
+    const cards = [...$('#stage').querySelectorAll('.agent')];
+    if (!cards.length) return null;
+    return cards.reduce((b, c) => {
+      const r = c.getBoundingClientRect();
+      return { l: Math.min(b.l, r.left), t: Math.min(b.t, r.top), r: Math.max(b.r, r.right), b: Math.max(b.b, r.bottom) };
+    }, { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity });
+  }
+
+  // Zooms while keeping the point under (x, y) — screen coordinates — where it is. The layout recentres
+  // the team when its size changes, so the drift is measured on the cards and taken out of the pan.
+  function setZoom(next, x, y) {
+    const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(next * 1000) / 1000));
+    if (z === S.zoom) return;
+    const sr = $('#stage').getBoundingClientRect();
+    if (x == null) { x = sr.left + sr.width / 2; y = sr.top + sr.height / 2; }
+    const before = cardsBox();
+    S.zoom = z;
+    store.set('stageZoom', z);
+    applyView();
+    const after = before && cardsBox();
+    if (after) {
+      const u = (x - before.l) / Math.max(1, before.r - before.l);
+      const v = (y - before.t) / Math.max(1, before.b - before.t);
+      S.pan.x += x - (after.l + u * (after.r - after.l));
+      S.pan.y += y - (after.t + v * (after.b - after.t));
+      applyView();
+    }
+  }
+
+  function panBy(dx, dy) {
+    S.pan.x += dx;
+    S.pan.y += dy;
+    applyView();
+  }
+
+  // Largest zoom (up to 100%) at which every robot fits, with the team centred in the stage.
+  function fitZoom() {
+    const stage = $('#stage');
+    const box = cardsBox();
+    if (!box) return;
+    const pad = 48;
+    const w = (box.r - box.l) / S.zoom;
+    const h = (box.b - box.t) / S.zoom;
+    setZoom(Math.min(1, (stage.clientWidth - pad) / w, (stage.clientHeight - pad) / h));
+    centerTeam();
+  }
+
+  function centerTeam() {
+    const box = cardsBox();
+    if (!box) return;
+    const sr = $('#stage').getBoundingClientRect();
+    panBy(sr.left + sr.width / 2 - (box.l + box.r) / 2, sr.top + sr.height / 2 - (box.t + box.b) / 2);
+  }
+
+  function onZoomKey(dir) {
+    if (!isAgentsView()) { window.stage.zoomPage(dir); return; }
+    if (dir === 'reset') setZoom(1);
+    else setZoom(S.zoom + (dir === 'in' ? 0.1 : -0.1));
+  }
+
+  function wireZoom() {
+    S.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number(store.get('stageZoom', 1)) || 1));
+    $('#stageTools').replaceChildren(
+      el('div', { class: 'zoom', role: 'group', 'aria-label': 'Zoom' },
+        el('button', { class: 'btn sm', title: 'Zoom out (Ctrl + −, or Ctrl + scroll down)', 'aria-label': 'Zoom out', onclick: () => onZoomKey('out') }, '−'),
+        el('button', { id: 'zoomPct', class: 'btn sm pct', title: 'Reset to 100% (Ctrl + 0)', onclick: () => onZoomKey('reset') }, '100%'),
+        el('button', { class: 'btn sm', title: 'Zoom in (Ctrl + +, or Ctrl + scroll up)', 'aria-label': 'Zoom in', onclick: () => onZoomKey('in') }, '+'),
+        el('button', { class: 'btn sm', title: 'Fit every agent in view and centre it', onclick: fitZoom }, 'Fit')));
+    applyView();
+    $('#stage').addEventListener('wheel', (e) => {
+      if (!isAgentsView()) return;
+      e.preventDefault();
+      const k = e.deltaMode === 1 ? 16 : 1;
+      if (e.ctrlKey) setZoom(S.zoom * Math.exp(-e.deltaY * k * 0.0015), e.clientX, e.clientY);
+      else if (e.shiftKey && !e.deltaX) panBy(-e.deltaY * k, 0);
+      else panBy(-e.deltaX * k, -e.deltaY * k);
+    }, { passive: false });
+    window.stage.onZoom(onZoomKey);
+    wirePan();
+  }
+
+  // Drag with the left (or middle) mouse button to move the team. A press that moves less than a few
+  // pixels is left alone, so clicking a "Needs you" robot still works.
+  function wirePan() {
+    const stage = $('#stage');
+    let drag = null;
+    stage.addEventListener('pointerdown', (e) => {
+      if (!isAgentsView() || (e.button !== 0 && e.button !== 1) || e.target.closest('button, a, input, select')) return;
+      if (e.button === 1) e.preventDefault();
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, px: S.pan.x, py: S.pan.y, moved: false };
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (!drag.moved) {
+        if (Math.abs(dx) + Math.abs(dy) < 4) return;
+        drag.moved = true;
+        try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+        stage.classList.add('panning');
+      }
+      S.pan.x = drag.px + dx;
+      S.pan.y = drag.py + dy;
+      applyView();
+    });
+    let justPanned = false;
+    const end = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (drag.moved) { stage.classList.remove('panning'); justPanned = true; setTimeout(() => { justPanned = false; }, 0); }
+      drag = null;
+    };
+    stage.addEventListener('pointerup', end);
+    stage.addEventListener('pointercancel', end);
+    // A drag that ends on a card must not count as a click on it.
+    stage.addEventListener('click', (e) => { if (justPanned) { e.stopPropagation(); justPanned = false; } }, true);
+  }
+  // ─────────────────────────────────────────────────────────
+
+  function renderStageTitle(s) {
     const t = $('#stageTitle');
-    const title = s.title || (s.tabId ? `New chat · ${baseName(s.project)}` : 'Untitled session');
+    const title = s.title || 'Untitled session';
     if (t.dataset.v !== title + s.project) {
       t.dataset.v = title + s.project;
       t.replaceChildren(title, el('small', { text: s.project || '' }));
     }
-    renderSession(stage, s, now);
+  }
+
+  // Tabs centred at the top of the stage: the agent team, then one page per plan in the session.
+  function renderStageTabs(plans) {
+    const bar = $('#stageTabs');
+    const tabs = plans.length ? [{ id: 'agents', label: 'Agents' }, ...plans.map((p) => ({ id: p.id, label: p.title, status: p.status }))] : [];
+    const sig = tabs.map((x) => `${x.id}:${x.label}:${x.status || ''}`).join('|') + `#${S.stageTab}`;
+    if (bar.dataset.sig === sig) return;
+    bar.dataset.sig = sig;
+    bar.hidden = !tabs.length;
+    bar.firstElementChild.replaceChildren(...tabs.map((x) => el('button', {
+      class: `stab${S.stageTab === x.id ? ' on' : ''}`, role: 'tab', 'aria-selected': S.stageTab === x.id ? 'true' : 'false',
+      title: x.status ? `${x.label} · ${x.status}` : 'The agent team',
+      onclick: () => { S.stageTab = x.id; $('#stage').dataset.sig = ''; dirty(); },
+    }, el('span', { class: `ic ${x.id === 'agents' ? 'agents' : 'doc'}`, 'aria-hidden': 'true' }), el('span', { class: 'lbl', text: x.label }),
+    x.id === 'agents' ? null : el('span', {
+      class: 'x', role: 'button', tabindex: '0', title: 'Hide this tab', 'aria-label': `Hide tab ${x.label}`,
+      onclick: (e) => { e.stopPropagation(); hidePlanTab(x.id); },
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); hidePlanTab(x.id); } },
+    }, '×'))));
+  }
+
+  // Hiding a plan tab is visual only: the plan stays in the session. Settings > Show hidden plan tabs undoes it.
+  function hidePlanTab(id) {
+    store.set('hiddenPlans', [...store.get('hiddenPlans', []).filter((x) => x !== id), id].slice(-300));
+    if (S.stageTab === id) S.stageTab = 'agents';
+    $('#stage').dataset.sig = '';
+    dirty();
+  }
+
+  // A plan as a page: title block, the formatted plan, and an "On this page" outline from its headings.
+  function renderPlan(stage, plan) {
+    const sig = `plan|${plan.id}|${plan.text.length}|${plan.status}`;
+    if (stage.dataset.sig === sig) return;
+    const keepTop = String(stage.dataset.sig || '').startsWith(`plan|${plan.id}|`) ? stage.scrollTop : 0;
+    stage.dataset.sig = sig;
+    stage._cards = null;
+    const body = el('article', { class: 'md-body plan-body', html: Markdown.render(plan.text) });
+    const first = body.firstElementChild;
+    if (first && first.tagName === 'H3' && first.textContent.trim() === plan.title) first.remove();
+    const heads = [...body.querySelectorAll('h3, h4, h5')];
+    const toc = heads.length > 1 ? el('nav', { class: 'plan-toc', 'aria-label': 'On this page' },
+      el('div', { class: 'toc-t', text: 'On this page' }),
+      heads.map((h) => el('a', {
+        class: `lv${h.tagName[1]}`, href: '#', text: h.textContent,
+        onclick: (e) => { e.preventDefault(); h.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+      }))) : null;
+    const page = el('div', { class: 'plan-page' },
+      el('header', { class: 'plan-head' },
+        el('div', { class: 'plan-meta' },
+          el('span', { class: `pill ${plan.status.toLowerCase().replace(/\s+/g, '-')}`, text: plan.status }),
+          plan.ts ? el('span', { text: new Date(plan.ts).toLocaleString() }) : null),
+        el('h1', { text: plan.title }),
+        plan.path ? el('div', { class: 'plan-path', text: plan.path }) : null),
+      body);
+    stage.replaceChildren(el('div', { class: 'plan-wrap' }, page, toc));
+    stage.scrollTop = keepTop;
   }
 
   function makeCard(size) {
@@ -267,7 +465,26 @@
       el('div', { class: 'bubble' }, el('span', { class: 'st' }), el('span', { class: 'dt' })),
       Mascot.create(size),
       el('div', { class: 'name' }, el('span', { class: 'badge' }), el('span', { class: 'label' })),
-      el('div', { class: 'foot' }, el('span', { class: 'elapsed' }), el('div', { class: 'dots' })));
+      el('div', { class: 'foot' }, el('span', { class: 'elapsed' }), el('div', { class: 'dots' })),
+      el('div', { class: 'act', hidden: true }));
+  }
+
+  // An agent waiting on the user can be clicked to jump to its session: VS Code sessions open there,
+  // terminal sessions can only be answered in their terminal, so they get a hint instead.
+  function cardAction(card, s, d) {
+    const asking = d.state === 'needs-you';
+    const act = card.querySelector('.act');
+    const canOpen = asking && s.source === 'vscode' && !!s.project;
+    act.hidden = !asking;
+    setText(act, canOpen ? 'Click to answer in VS Code ↗' : 'Answer it in the terminal running this session');
+    toggle(card, 'actionable', canOpen);
+    card.title = canOpen ? 'Open this session in VS Code to respond' : '';
+    card._open = canOpen ? () => openInVsCode(s) : null;
+  }
+
+  async function openInVsCode(s) {
+    const r = await window.stage.openVsSession({ project: s.project, sessionId: s.sessionId });
+    if (!r || !r.ok) showBanner(r && r.error ? r.error : 'Could not open VS Code.');
   }
 
   function updateCard(card, s, a, now) {
@@ -282,12 +499,13 @@
     setText(dt, d.detail);
     dt.title = d.detail;
     setText(card.querySelector('.badge'), badgeOf(a));
-    const label = a.id === 'main' ? (s.source === 'app' ? 'Your chat' : 'Main agent') : a.label || a.agentType || '';
+    const label = a.id === 'main' ? 'Main agent' : a.label || a.agentType || '';
     setText(card.querySelector('.label'), label);
     card.querySelector('.label').title = label;
     setText(card.querySelector('.elapsed'), fmtDur(now - (a.since || a.ts)));
     toggle(card, 'is-done', d.state === 'done');
     toggle(card, 'is-ask', d.state === 'needs-you');
+    cardAction(card, s, d);
     const dots = card.querySelector('.dots');
     const last = a.history[a.history.length - 1];
     const sig = `${a.history.length}:${last ? last.ts : 0}`;
@@ -313,9 +531,14 @@
     if (stage.dataset.sig !== sig) {
       stage.dataset.sig = sig;
       stage._cards = new Map();
-      const mk = (a) => { const c = makeCard(size); stage._cards.set(a.id, c); return c; };
+      const mk = (a) => {
+        const c = makeCard(size);
+        c.addEventListener('click', () => { if (c._open) c._open(); });
+        stage._cards.set(a.id, c);
+        return c;
+      };
       if (!agents.length) {
-        stage.replaceChildren(el('div', { class: 'empty', text: 'No agents yet. Send a message to start.' }));
+        stage.replaceChildren(el('div', { class: 'empty', text: 'No agents yet.' }));
       } else if (layout === 'grid') {
         stage.replaceChildren(el('div', { class: 'grid' }, agents.map(mk)));
       } else {
@@ -346,7 +569,7 @@
     }
     const tiles = stage.firstChild;
     if (!list.length) {
-      tiles.replaceChildren(el('div', { class: 'empty', text: 'Nothing to show yet. Start a chat, or use Claude in VS Code — its agents appear here.' }));
+      tiles.replaceChildren(el('div', { class: 'empty', text: 'Nothing to show yet. Use Claude in VS Code or the CLI — its agents appear here.' }));
       return;
     }
     const shown = list.slice(0, 60);
@@ -362,7 +585,7 @@
       const live = t.querySelector('.live');
       toggle(live, 'on', x.status === 'live');
       toggle(live, 'ask', x.status === 'ask');
-      setText(t.querySelector('.title'), s.title || (s.tabId ? `New chat · ${baseName(s.project)}` : 'Untitled session'));
+      setText(t.querySelector('.title'), s.title || 'Untitled session');
       const src = t.querySelector('.src');
       setText(src, (SOURCES.find((y) => y.id === s.source) || { label: s.source }).label);
       src.className = `src ${s.source}`;
@@ -395,360 +618,177 @@
   }
   // ─────────────────────────────────────────────────────────
 
-  // ───── Selection + panel ────────────────────────────────────────────────────
+  // ───── Selection + live activity pane ────────────────────────────────────────────────────
+  // The right-hand pane follows the selected session: prompts, replies, and every tool call with its
+  // input and result, subagents nested under the Agent call that started them. Watch-only.
+  const RUNNING_MAX_MS = 15 * 60000; // an unanswered call older than this was interrupted, not running
+  const emptyView = el('div', { class: 'empty', text: 'Select a session to watch what its agents are doing, live.' });
+
   function select(key) {
-    S.selected = key || null;
-    const s = key && S.sessions.get(key);
-    if (s && s.source === 'app' && s.tabId && S.tabs.has(s.tabId)) {
-      S.activeTab = s.tabId;
-      S.panelMode = 'chat';
-    } else if (s) {
-      S.panelMode = 'transcript';
-      loadTranscript(s);
-    } else if (S.panelMode === 'transcript') {
-      S.panelMode = 'chat';
+    let s = key && S.sessions.get(key);
+    if (s && S.project && normPath(s.project) !== normPath(S.project)) s = null;
+    S.selected = s ? s.key : null;
+    if (s && S.activity.key !== s.key) {
+      S.activity.key = s.key;
+      S.activity.open = new Map();
+      S.activity.plans = [];
+      S.stageTab = 'agents';
+      S.pan = { x: 0, y: 0 };
+      applyView();
+      S.activity.view = el('div', { class: 'empty', text: 'Loading activity…' });
+      loadActivity(s);
+    } else if (!s) {
+      S.activity.key = null;
+      S.activity.view = null;
     }
     $('#sidebar').classList.remove('open');
     $('#stage').dataset.sig = '';
-    renderTabs();
     renderPanel();
     dirty();
-  }
-
-  function renderTabs() {
-    const bar = $('#tabs');
-    const items = [...S.tabs.values()].map((t) => ({ t }));
-    const sel = S.selected && S.sessions.get(S.selected);
-    if (sel && !(sel.source === 'app' && sel.tabId)) items.push({ transcript: sel });
-    items.push({ plus: true });
-    sync(bar, items, (it) => (it.plus ? '+' : it.transcript ? 'tr' : it.t.tabId), (it) => {
-      if (it.plus) return el('button', { class: 'tab', title: 'New chat', onclick: () => { S.activeTab = null; S.panelMode = 'chat'; renderTabs(); renderPanel(); } }, '+');
-      if (it.transcript) return el('button', { class: 'tab', onclick: () => { S.panelMode = 'transcript'; renderTabs(); renderPanel(); } }, el('span', { class: 'nm' }));
-      const id = it.t.tabId;
-      return el('button', {
-        class: 'tab',
-        onclick: () => { S.activeTab = id; S.panelMode = 'chat'; S.selected = `app|${id}`; $('#stage').dataset.sig = ''; renderTabs(); renderPanel(); dirty(); },
-      }, el('span', { class: 'live' }), el('span', { class: 'nm' }),
-      el('button', { class: 'x', title: 'Close chat', 'aria-label': 'Close chat', onclick: (e) => { e.stopPropagation(); closeTab(id); } }, '×'));
-    }, (n, it) => {
-      if (it.plus) { toggle(n, 'on', S.panelMode === 'chat' && !S.activeTab); return; }
-      if (it.transcript) {
-        setText(n.firstChild, `Transcript · ${it.transcript.title || baseName(it.transcript.project)}`);
-        toggle(n, 'on', S.panelMode === 'transcript');
-        return;
-      }
-      setText(n.querySelector('.nm'), baseName(it.t.cwd));
-      n.title = it.t.cwd;
-      toggle(n, 'on', S.panelMode === 'chat' && S.activeTab === it.t.tabId);
-    });
-    renderTabsLive(Date.now());
-  }
-
-  function renderTabsLive() {
-    for (const t of S.tabs.values()) {
-      const n = [...$('#tabs').children].find((c) => c.dataset.k === t.tabId);
-      if (!n) continue;
-      const dot = n.querySelector('.live');
-      toggle(dot, 'on', t.busy && !t.asking);
-      toggle(dot, 'ask', !!t.asking);
-    }
   }
 
   function renderPanel() {
     const body = $('#panelBody');
-    let view;
-    if (S.panelMode === 'transcript') view = S.transcript.view || el('div', { class: 'empty', text: 'Loading transcript…' });
-    else if (S.activeTab && S.tabs.has(S.activeTab)) view = S.tabs.get(S.activeTab).view;
-    else view = startView();
+    const view = (S.selected && S.activity.view) || emptyView;
     if (body.firstChild !== view) body.replaceChildren(view);
-    if (S.panelMode === 'chat' && S.activeTab && S.tabs.has(S.activeTab)) {
-      const t = S.tabs.get(S.activeTab);
-      requestAnimationFrame(() => { if (!t.closed) t.input.focus(); });
+  }
+
+  const isOpen = (id, dflt) => (S.activity.open.has(id) ? S.activity.open.get(id) : dflt);
+  function remember(d, id) {
+    d.addEventListener('toggle', () => S.activity.open.set(id, d.open));
+  }
+
+  // Edit/Write previews start with the file path; Edit lines carry a -/+ marker.
+  function codeNode(it, text) {
+    const pre = el('pre', { class: 'preview' });
+    const lines = String(text || '').split('\n');
+    const fileFirst = ['Edit', 'MultiEdit', 'Write'].includes(it.tool);
+    lines.forEach((l, i) => {
+      let cls = null;
+      if (fileFirst && i === 0) cls = 'file';
+      else if (it.tool !== 'Write' && l.startsWith('- ')) cls = 'del';
+      else if (it.tool !== 'Write' && l.startsWith('+ ')) cls = 'add';
+      pre.append(cls ? el('span', { class: cls, text: l }) : l, i < lines.length - 1 ? '\n' : '');
+    });
+    return pre;
+  }
+
+  // A tool's input, drawn for reading rather than as raw JSON (the shape comes from viewOf in interpret.js).
+  function inputNode(it) {
+    const v = it.view;
+    if (!v) return null;
+    if (v.type === 'code') return v.text ? codeNode(it, v.text) : null;
+    if (v.type === 'md') {
+      if (!v.text && !v.title) return null;
+      return el('div', { class: 'io' }, v.title ? el('div', { class: 'io-title', text: v.title }) : null,
+        v.text ? el('div', { class: 'md-body', html: Markdown.render(v.text) }) : null);
     }
-  }
-
-  function startView() {
-    const m = Mascot.create('large');
-    Mascot.update(m, { state: 'waiting', bodyColor: bodyColor('main'), stateDef: stateDef('waiting') });
-    const v = el('div', { class: 'start' }, m,
-      el('h3', { text: 'Chat with Claude in any folder' }),
-      el('div', { class: 'muted', text: 'Claude runs in the folder you pick, with your usual login, agents and CLAUDE.md. Its agents appear on the stage.' }),
-      el('button', { class: 'btn primary', onclick: browseAndChat }, 'Select folder…'),
-      S.project ? el('button', { class: 'btn', onclick: () => startChat(S.project) }, `Start chat in ${baseName(S.project)}`) : null);
-    const list = el('div', { class: 'list' });
-    v.append(list);
-    window.stage.chat.history().then((h) => {
-      const rows = h.filter((x) => !S.project || normPath(x.cwd) === normPath(S.project)).slice(0, 8);
-      if (!rows.length) return;
-      list.append(el('div', { class: 'menu-section', text: 'Resume a previous chat' }));
-      for (const r of rows) {
-        list.append(el('button', { class: 'menu-item', onclick: () => startChat(r.cwd, r.sessionId, r.title) },
-          el('span', { class: 'grow' }, el('span', { text: r.title || baseName(r.cwd) }), el('span', { class: 'sub', text: `${r.cwd} · ${timeAgo(r.lastAt)}` }))));
-      }
-    });
-    return v;
-  }
-  // ─────────────────────────────────────────────────────────
-
-  // ───── Chat tabs ────────────────────────────────────────────────────
-  function createTab(info) {
-    if (S.tabs.has(info.tabId)) return S.tabs.get(info.tabId);
-    const t = { tabId: info.tabId, cwd: info.cwd, title: info.title, sessionId: info.sessionId || null, busy: false, asking: 0, closed: false, rows: new Map(), cards: new Map() };
-    t.status = el('div', { class: 'small muted' }, 'Starting Claude…');
-    t.stopBtn = el('button', { class: 'btn sm danger', hidden: true, onclick: () => window.stage.chat.interrupt(t.tabId) }, 'Stop');
-    t.messages = el('div', { class: 'messages', 'aria-live': 'polite' });
-    t.input = el('textarea', { rows: 2, placeholder: `Message Claude in ${baseName(t.cwd)}…`, 'aria-label': 'Message' });
-    t.sendBtn = el('button', { class: 'btn primary', onclick: () => sendFromTab(t) }, 'Send');
-    t.input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendFromTab(t); }
-    });
-    t.input.addEventListener('input', () => { t.input.style.height = 'auto'; t.input.style.height = Math.min(200, t.input.scrollHeight) + 'px'; });
-    t.view = el('div', { class: 'chat' },
-      el('div', { class: 'chat-head' },
-        el('div', { class: 'row' },
-          el('span', { class: 'path', title: t.cwd, text: t.cwd }),
-          el('button', { class: 'btn sm', onclick: () => window.stage.folders.open(t.cwd) }, 'Open folder'),
-          t.stopBtn),
-        t.status),
-      t.messages,
-      el('div', { class: 'composer' }, t.input,
-        el('div', { class: 'row' }, el('span', { class: 'hint', text: 'Enter to send · Shift+Enter for a new line' }), t.sendBtn)));
-    S.tabs.set(t.tabId, t);
-    return t;
-  }
-
-  function setBusy(t, busy) {
-    t.busy = busy;
-    t.stopBtn.hidden = !busy;
-    renderTabsLive();
-  }
-
-  function sendFromTab(t) {
-    const text = t.input.value;
-    if (!text.trim() || t.closed) return;
-    t.input.value = '';
-    t.input.style.height = 'auto';
-    appendMsg(t, el('div', { class: 'msg user', text }));
-    setBusy(t, true);
-    window.stage.chat.send({ tabId: t.tabId, text });
-  }
-
-  function appendMsg(t, node) {
-    const box = t.messages;
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    box.append(node);
-    if (atBottom) box.scrollTop = box.scrollHeight;
-  }
-
-  async function startChat(cwd, resume, title) {
-    const r = await window.stage.chat.start({ cwd, resume, title });
-    if (!r || !r.ok) { showBanner(r && r.error ? r.error : 'Could not start the chat.'); return; }
-    const t = createTab(r);
-    if (resume) appendMsg(t, el('div', { class: 'msg note', text: 'Resumed a previous chat. Earlier messages stay in that session’s history.' }));
-    S.activeTab = r.tabId;
-    S.panelMode = 'chat';
-    S.selected = `app|${r.tabId}`;
-    $('#stage').dataset.sig = '';
-    renderTabs();
-    renderPanel();
-    dirty();
-  }
-
-  async function closeTab(tabId) {
-    await window.stage.chat.close(tabId);
-  }
-
-  function onTabClosed(tabId) {
-    S.tabs.delete(tabId);
-    S.sessions.delete(`app|${tabId}`);
-    if (S.selected === `app|${tabId}`) S.selected = null;
-    if (S.activeTab === tabId) S.activeTab = [...S.tabs.keys()].pop() || null;
-    $('#stage').dataset.sig = '';
-    renderTabs();
-    renderPanel();
-    dirty();
-  }
-
-  function onChat(ev) {
-    const t = S.tabs.get(ev.tabId);
-    if (!t) return;
-    switch (ev.type) {
-      case 'init':
-        t.sessionId = ev.sessionId;
-        setText(t.status, `Session ${String(ev.sessionId).slice(0, 8)} · ${ev.model || ''} · permissions: ${ev.permissionMode || 'default'}`);
-        break;
-      case 'assistant':
-        appendMsg(t, el('div', { class: 'msg assistant', html: Markdown.render(ev.text) }));
-        break;
-      case 'tool': {
-        const def = stateDef(ev.state);
-        const row = el('details', { class: 'tool', style: `--accent:${def.color}` },
-          el('summary', {}, el('span', { class: 'status' }), el('span', { class: 'nm', text: ev.name }), el('span', { class: 'dt', text: ev.detail || '' })),
-          el('pre', { text: ev.preview || '' }), el('div', { class: 'subs', hidden: true }));
-        t.rows.set(ev.id, row);
-        appendMsg(t, row);
-        break;
-      }
-      case 'tool-result': {
-        const row = t.rows.get(ev.id);
-        if (!row) break;
-        row.classList.add(ev.isError ? 'err' : 'ok');
-        if (ev.text) row.append(el('pre', { text: ev.text }));
-        if (ev.isError) row.open = true;
-        break;
-      }
-      case 'sub': {
-        const row = t.rows.get(ev.parent);
-        if (!row) break;
-        const subs = row.querySelector('.subs');
-        subs.hidden = false;
-        const def = stateDef(ev.state);
-        subs.append(el('div', { style: `--accent:${def.color}` }, el('b', { text: def.label }), ev.text));
-        while (subs.children.length > 60) subs.firstChild.remove();
-        subs.scrollTop = subs.scrollHeight;
-        break;
-      }
-      case 'permission': permissionCard(t, ev); break;
-      case 'question': questionCard(t, ev); break;
-      case 'permission-cancel':
-      case 'permission-done': {
-        const card = t.cards.get(ev.reqId);
-        if (card && !card.classList.contains('resolved')) {
-          resolveCard(t, card, ev.type === 'permission-cancel' ? 'Cancelled' : ({ allow: 'Allowed', always: 'Always allowed', deny: 'Denied', answered: 'Answered' }[ev.decision] || 'Done'));
-        }
-        break;
-      }
-      case 'result': {
-        setBusy(t, false);
-        const bits = [ev.isError ? `Stopped: ${ev.error || ev.subtype}` : 'Done'];
-        if (ev.durationMs) bits.push(`${(ev.durationMs / 1000).toFixed(1)} s`);
-        if (ev.costUsd) bits.push(`$${ev.costUsd.toFixed(3)}`);
-        if (ev.turns) bits.push(`${ev.turns} turn${ev.turns === 1 ? '' : 's'}`);
-        appendMsg(t, el('div', { class: 'msg note', text: bits.join(' · ') }));
-        break;
-      }
-      case 'error':
-        setBusy(t, false);
-        appendMsg(t, el('div', { class: 'msg error', text: ev.text }));
-        break;
-      case 'closed':
-        setBusy(t, false);
-        t.closed = true;
-        t.input.disabled = true;
-        t.sendBtn.disabled = true;
-        appendMsg(t, el('div', { class: 'msg note', text: 'This Claude session has ended. Close the tab, or resume it from New chat.' }));
-        break;
-      default: break;
+    if (v.type === 'todos') {
+      return el('ul', { class: 'io todos' }, v.items.map((t) =>
+        el('li', { class: t.status }, el('span', { class: 'box', 'aria-hidden': 'true' }), el('span', { text: t.text }))));
     }
+    if (v.type === 'questions') {
+      return el('div', { class: 'io questions' }, v.items.map((q) => el('div', { class: 'q' },
+        q.header ? el('span', { class: 'src', text: q.header }) : null,
+        el('div', { class: 'qt', text: q.question }),
+        el('ul', {}, q.options.map((o) => el('li', {}, el('b', { text: o.label }), o.description ? el('span', { text: o.description }) : null))))));
+    }
+    if (!v.items || !v.items.length) return null;
+    return el('dl', { class: 'io fields' }, v.items.flatMap((f) => [
+      el('dt', { text: f.key }),
+      el('dd', { class: /\n/.test(f.value) || f.value.length > 120 ? 'block' : null, text: f.value }),
+    ]));
   }
 
-  function resolveCard(t, card, label) {
-    card.classList.add('resolved');
-    card.querySelectorAll('button, input').forEach((b) => { b.disabled = true; });
-    card.append(el('div', { class: 'small muted', text: label }));
-    t.asking = Math.max(0, t.asking - 1);
-    renderTabsLive();
+  function resultNode(it) {
+    if (!it.result) return null;
+    return el('div', { class: 'result' },
+      el('div', { class: 'lbl', text: it.error ? 'Error' : it.resultMd ? 'Reply' : 'Output' }),
+      it.resultMd ? el('div', { class: 'md-body', html: Markdown.render(it.result) }) : el('pre', { text: it.result }));
   }
 
-  function permissionCard(t, ev) {
-    const answer = (decision) => window.stage.chat.answer({ tabId: t.tabId, reqId: ev.reqId, decision });
-    const card = el('div', { class: 'card', role: 'group', 'aria-label': 'Permission request' },
-      el('div', { class: 'h' }, 'Permission needed', el('span', { class: 'who', text: ev.who })),
-      el('div', { text: ev.title }),
-      ev.description ? el('div', { class: 'small muted', text: ev.description }) : null,
-      ev.reason ? el('div', { class: 'small muted', text: ev.reason }) : null,
-      ev.preview ? el('pre', { text: ev.preview }) : null,
-      el('div', { class: 'actions' },
-        el('button', { class: 'btn primary sm', onclick: () => answer('allow') }, 'Allow'),
-        ev.canAlways ? el('button', { class: 'btn sm', onclick: () => answer('always') }, 'Always allow') : null,
-        el('button', { class: 'btn sm danger', onclick: () => answer('deny') }, 'Deny')));
-    t.cards.set(ev.reqId, card);
-    t.asking++;
-    renderTabsLive();
-    appendMsg(t, card);
+  function toolRow(it, now) {
+    const def = stateDef(it.state);
+    const running = !it.done && it.ts && now - it.ts < RUNNING_MAX_MS;
+    const status = it.error ? 'err' : it.done ? 'ok' : running ? 'run' : 'stale';
+    const kids = it.children || [];
+    const d = el('details', { class: `tool ${status}`, style: `--accent:${def.color}` },
+      el('summary', {},
+        el('span', { class: 'status', title: { ok: 'Finished', err: 'Failed', run: 'Running', stale: 'No result' }[status] }),
+        el('span', { class: 'nm', text: it.tool }),
+        el('span', { class: 'dt', text: it.text || '', title: it.text || '' }),
+        it.ts ? el('span', { class: 'tm', text: fmtClock(it.ts) }) : null),
+      inputNode(it),
+      resultNode(it),
+      kids.length ? el('div', { class: 'subs' }, kids.map((k, i) => itemNode(k, `${it.id}/${i}`, now))) : null);
+    // Running subagents stay open so their work is visible without clicking; errors open too.
+    d.open = isOpen(it.id, (running && kids.length > 0) || it.error);
+    remember(d, it.id);
+    return d;
   }
 
-  function questionCard(t, ev) {
-    const picks = ev.questions.map(() => new Set());
-    const others = [];
-    const submit = el('button', { class: 'btn primary sm', disabled: true }, 'Send answers');
-    const ready = () => ev.questions.every((q, i) => picks[i].size || (others[i] && others[i].value.trim()));
-    const refresh = () => { submit.disabled = !ready(); };
-    const blocks = ev.questions.map((q, i) => {
-      const opts = el('div', { class: 'opts' }, (q.options || []).map((o) => {
-        const b = el('button', { class: 'opt', onclick: () => {
-          if (!q.multiSelect) { picks[i].clear(); b.parentNode.querySelectorAll('.opt').forEach((x) => x.classList.remove('on')); }
-          if (picks[i].has(o.label)) { picks[i].delete(o.label); b.classList.remove('on'); } else { picks[i].add(o.label); b.classList.add('on'); }
-          refresh();
-        } }, el('span', { text: o.label }), o.description ? el('small', { text: o.description }) : null);
-        return b;
-      }));
-      others[i] = el('input', { type: 'text', placeholder: 'Other (type your own answer)', oninput: refresh });
-      return el('div', {}, q.header ? el('span', { class: 'tag src' }, q.header) : null, el('div', { class: 'q', text: q.question }), opts, others[i]);
-    });
-    submit.addEventListener('click', () => {
-      const answers = {};
-      ev.questions.forEach((q, i) => {
-        const other = others[i].value.trim();
-        answers[q.question] = other || [...picks[i]].join(', ');
-      });
-      window.stage.chat.answer({ tabId: t.tabId, reqId: ev.reqId, answers });
-    });
-    const card = el('div', { class: 'card', role: 'group', 'aria-label': 'Question from Claude' },
-      el('div', { class: 'h' }, 'Claude has a question', el('span', { class: 'who', text: ev.who })), blocks, el('div', { class: 'actions' }, submit));
-    t.cards.set(ev.reqId, card);
-    t.asking++;
-    renderTabsLive();
-    appendMsg(t, card);
+  function itemNode(it, key, now) {
+    if (it.role === 'user') return el('div', { class: 'msg user', text: it.text });
+    if (it.role === 'assistant') return el('div', { class: 'msg assistant', html: Markdown.render(it.text) });
+    if (it.role === 'error') return el('div', { class: 'msg error', text: it.text });
+    if (it.role === 'thinking') {
+      const d = el('details', { class: 'thinking' }, el('summary', { text: 'Thinking' }), el('pre', { text: it.text }));
+      d.open = isOpen(`th:${key}`, false);
+      remember(d, `th:${key}`);
+      return d;
+    }
+    return toolRow(it, now);
   }
-  // ─────────────────────────────────────────────────────────
 
-  // ───── Transcript (watch-only sessions) ────────────────────────────────────────────────────
-  async function loadTranscript(s, keepScroll) {
-    S.transcript.key = s.key;
+  async function loadActivity(s, keepScroll) {
     if (!s.projectKey) {
-      S.transcript.view = el('div', { class: 'empty', text: 'This session has no transcript file yet.' });
+      S.activity.view = el('div', { class: 'empty', text: 'This session has no transcript file yet.' });
       renderPanel();
       return;
     }
-    const r = await window.stage.transcript({ projectKey: s.projectKey, sessionId: s.sessionId });
-    if (S.transcript.key !== s.key) return;
-    const oldBox = S.transcript.view && S.transcript.view.querySelector('.messages');
+    if (S.activity.busy) { S.activity.again = true; return; }
+    S.activity.busy = true;
+    let r;
+    try { r = await window.stage.transcript({ projectKey: s.projectKey, sessionId: s.sessionId }); } finally { S.activity.busy = false; }
+    if (S.activity.key !== s.key) return;
+    if (S.activity.again) { S.activity.again = false; scheduleActivityReload(); }
+    S.activity.plans = r.plans || [];
+    dirty();
+
+    const oldBox = S.activity.view && S.activity.view.querySelector('.messages');
     const wasBottom = !oldBox || oldBox.scrollHeight - oldBox.scrollTop - oldBox.clientHeight < 80;
     const oldTop = oldBox ? oldBox.scrollTop : 0;
-    const box = el('div', { class: 'messages' });
+    const now = Date.now();
+    const box = el('div', { class: 'messages', 'aria-live': 'off' });
     if (r.error) box.append(el('div', { class: 'msg error', text: r.error }));
     if (r.truncated) box.append(el('div', { class: 'msg note', text: 'Showing the most recent part of this session.' }));
-    for (const it of r.items) {
-      if (it.role === 'user') box.append(el('div', { class: 'msg user', text: it.text }));
-      else if (it.role === 'assistant') box.append(el('div', { class: 'msg assistant', html: Markdown.render(it.text) }));
-      else if (it.role === 'error') box.append(el('div', { class: 'msg error', text: it.text }));
-      else {
-        const def = stateDef(it.state);
-        box.append(el('div', { class: 'tool ok', style: `--accent:${def.color}` },
-          el('summary', {}, el('span', { class: 'status' }), el('span', { class: 'nm', text: it.tool }), el('span', { class: 'dt', text: it.text || '' }))));
-      }
-    }
+    r.items.forEach((it, i) => box.append(itemNode(it, String(i), now)));
+    if (!r.items.length && !r.error) box.append(el('div', { class: 'empty', text: 'Nothing in this session yet.' }));
+
+    const status = sessionStatus(s, now);
     const srcLabel = (SOURCES.find((x) => x.id === s.source) || { label: s.source }).label;
     const head = el('div', { class: 'chat-head' },
       el('div', { class: 'row' },
         el('span', { class: 'path', title: s.project || '', text: s.project || '' }),
         s.project ? el('button', { class: 'btn sm', onclick: () => window.stage.folders.open(s.project) }, 'Open folder') : null,
-        s.source === 'app' && s.project ? el('button', { class: 'btn sm primary', onclick: () => startChat(s.project, s.sessionId, s.title) }, 'Resume here') : null,
-        el('button', { class: 'btn sm', onclick: () => loadTranscript(s) }, 'Refresh')),
-      el('div', { class: 'small muted', text: `Read-only · this session belongs to ${srcLabel}. To chat, reply there${s.source === 'app' ? ' or resume it here' : ''}.` }));
-    S.transcript.view = el('div', { class: 'chat' }, head, box);
-    if (S.panelMode === 'transcript') renderPanel();
-    requestAnimationFrame(() => { box.scrollTop = wasBottom || !keepScroll ? box.scrollHeight : oldTop; });
+        el('button', { class: 'btn sm', onclick: () => loadActivity(s, true) }, 'Refresh')),
+      el('div', { class: 'row small muted' },
+        el('span', { class: `live${status === 'live' ? ' on' : status === 'ask' ? ' ask' : ''}` }),
+        el('span', { text: `${status === 'idle' ? 'Idle' : 'Live'} · ${srcLabel} session · updates as its agents work` })));
+    S.activity.view = el('div', { class: 'chat' }, head, box);
+    renderPanel();
+    requestAnimationFrame(() => {
+      box.scrollTop = wasBottom || !keepScroll ? box.scrollHeight : oldTop;
+      for (const sub of box.querySelectorAll('.subs')) sub.scrollTop = sub.scrollHeight;
+    });
   }
 
-  function scheduleTranscriptReload() {
-    if (S.panelMode !== 'transcript') return;
-    clearTimeout(S.transcript.timer);
-    S.transcript.timer = setTimeout(() => {
-      const s = S.sessions.get(S.transcript.key);
-      if (s) loadTranscript(s, true);
-    }, 1500);
+  function scheduleActivityReload() {
+    clearTimeout(S.activity.timer);
+    S.activity.timer = setTimeout(() => {
+      const s = S.sessions.get(S.activity.key);
+      if (s) loadActivity(s, true);
+    }, 400);
   }
   // ─────────────────────────────────────────────────────────
 
@@ -809,9 +849,7 @@
     if (sel && S.project && normPath(sel.project) !== normPath(S.project)) S.selected = null;
     closeMenus();
     $('#stage').dataset.sig = '';
-    renderTabs();
-    renderPanel();
-    dirty();
+    select(S.selected);
   }
 
   async function openProjectMenu(hint) {
@@ -837,12 +875,11 @@
     $('#btnProject').setAttribute('aria-expanded', 'false');
   }
 
-  async function browseAndChat() {
+  async function browseFolder() {
     const r = await window.stage.folders.pick(S.project);
     if (!r) return;
     if (!r.ok) { showBanner(r.error); return; }
     setProject(r.path);
-    startChat(r.path);
   }
 
   function renderSourceChips() {
@@ -875,7 +912,6 @@
     const i = S.info;
     $('#aboutInfo').replaceChildren(
       el('div', { text: `Version ${i.version}` }),
-      el('div', { text: `Claude CLI: ${i.claudePath || 'not found'}` }),
       el('div', { text: `Config: ${i.configPath}` }));
   }
 
@@ -903,7 +939,7 @@
   function applyInfo(info) {
     S.info = info;
     S.cfg = info.config;
-    const problems = [info.configError, info.claudeError].filter(Boolean);
+    const problems = [info.configError].filter(Boolean);
     showBanner(problems.join('  ·  '));
     applyTheme();
     renderLegend();
@@ -913,27 +949,22 @@
   }
 
   function wireUi() {
+    wireZoom();
     $('#btnProject').addEventListener('click', (e) => {
       e.stopPropagation();
       const open = $('#projectMenu').hidden;
       closeMenus();
       if (open) openProjectMenu();
     });
-    $('#btnBrowse').addEventListener('click', () => { closeMenus(); browseAndChat(); });
+    $('#btnBrowse').addEventListener('click', () => { closeMenus(); browseFolder(); });
     $('#pathForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const r = await window.stage.folders.validate($('#pathInput').value);
       if (!r.ok) { $('#pathError').style.color = ''; setText($('#pathError'), r.error); return; }
       $('#pathInput').value = '';
       setProject(r.path);
-      startChat(r.path);
     });
     $('#projectMenu').querySelector('[data-project=""]').addEventListener('click', () => setProject(null));
-    $('#btnNewChat').addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (S.project) startChat(S.project);
-      else { closeMenus(); openProjectMenu('Choose a folder for the new chat.'); }
-    });
     $('#btnSettings').addEventListener('click', (e) => {
       e.stopPropagation();
       const open = $('#settingsMenu').hidden;
@@ -953,6 +984,7 @@
     $('#btnGallery').addEventListener('click', () => { closeMenus(); openGallery(); });
     $('#btnOpenConfig').addEventListener('click', () => { closeMenus(); window.stage.config.open(); });
     $('#btnReloadConfig').addEventListener('click', async () => { closeMenus(); applyInfo(await window.stage.config.reload()); });
+    $('#btnShowPlans').addEventListener('click', () => { closeMenus(); store.set('hiddenPlans', []); $('#stageTabs').dataset.sig = ''; dirty(); });
     $('#btnOverview').addEventListener('click', () => select(null));
     $('#btnSidebar').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
     $('#search').addEventListener('input', (e) => { S.search = e.target.value; dirty(); });
@@ -965,20 +997,33 @@
     $('#logFilter').addEventListener('change', (e) => { S.logFilter = e.target.value; rebuildLog(); });
     $('#logSelected').addEventListener('change', (e) => { S.logSelected = e.target.checked; rebuildLog(); });
 
-    const w = store.get('panelW', null);
-    if (w) document.documentElement.style.setProperty('--panel-w', `${w}px`);
-    const rz = $('#resizer');
-    rz.addEventListener('pointerdown', (e) => {
-      rz.setPointerCapture(e.pointerId);
-      rz.classList.add('drag');
+    makeResizer($('#resizerSide'), '--side-w', 'sideW', (ev) => ev.clientX, () => 180, () => window.innerWidth * 0.45);
+    makeResizer($('#resizer'), '--panel-w', 'panelW', (ev) => window.innerWidth - ev.clientX, () => 300, () => window.innerWidth * 0.65);
+    makeResizer($('#resizerLog'), '--log-h', 'logH',
+      (ev) => window.innerHeight - ev.clientY - $('.log-head').offsetHeight, () => 60, () => window.innerHeight * 0.7,
+      () => { if ($('#log').classList.contains('collapsed')) setLog(true); });
+  }
+
+  // Drag handle for one panel edge: the size lives in a CSS variable and is remembered per edge.
+  // Double-click returns the edge to its stylesheet default.
+  function makeResizer(handle, cssVar, key, measure, min, max, onStart) {
+    const root = document.documentElement.style;
+    const saved = store.get(key, null);
+    if (saved) root.setProperty(cssVar, `${saved}px`);
+    handle.addEventListener('dblclick', () => { root.removeProperty(cssVar); store.set(key, null); });
+    handle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (onStart) onStart();
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add('drag');
       const move = (ev) => {
-        const px = Math.round(Math.min(window.innerWidth * 0.65, Math.max(300, window.innerWidth - ev.clientX)));
-        document.documentElement.style.setProperty('--panel-w', `${px}px`);
-        store.set('panelW', px);
+        const px = Math.round(Math.min(max(), Math.max(min(), measure(ev))));
+        root.setProperty(cssVar, `${px}px`);
+        store.set(key, px);
       };
-      const up = () => { rz.classList.remove('drag'); rz.removeEventListener('pointermove', move); rz.removeEventListener('pointerup', up); };
-      rz.addEventListener('pointermove', move);
-      rz.addEventListener('pointerup', up);
+      const up = () => { handle.classList.remove('drag'); handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up); };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up);
     });
   }
   // ─────────────────────────────────────────────────────────
@@ -988,8 +1033,6 @@
     switch (ev.kind) {
       case 'agent': onAgent(ev); break;
       case 'session': upsertSession(ev); dirty(); break;
-      case 'chat': onChat(ev); break;
-      case 'tab-closed': onTabClosed(ev.tabId); break;
       default: break;
     }
   }
@@ -1006,12 +1049,8 @@
     const snap = info.snapshot;
     for (const s of snap.sessions) upsertSession(s);
     for (const a of snap.agents) onAgent({ ...a, replay: true });
-    for (const t of snap.tabs) createTab(t);
-    for (const [, evs] of Object.entries(snap.chats)) evs.forEach(onChat);
-    if (snap.tabs.length) S.activeTab = snap.tabs[snap.tabs.length - 1].tabId;
     ready = true;
     early.forEach(handle);
-    renderTabs();
     renderPanel();
     dirty();
     setInterval(dirty, 1000);
@@ -1019,8 +1058,7 @@
 
   // Dev hook used by CAS_SCRIPT screenshots.
   window.__cas = {
-    startChat, select, setProject,
-    send(text) { const t = S.tabs.get(S.activeTab); if (t) { t.input.value = text; sendFromTab(t); } },
+    select, setProject,
     firstSession() { const x = visibleSessions(Date.now())[0]; return x && x.s.key; },
   };
 

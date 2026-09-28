@@ -1,20 +1,16 @@
-// Claude Agent Stage — Electron main process: window, IPC, and the event hub that merges
-// the transcript watcher (watch-only sessions) and the chat manager (sessions started here).
+// Claude Agent Stage — Electron main process: window, IPC, and the event hub that forwards
+// what the transcript watcher sees to the page.
 const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, nativeTheme } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const os = require('os');
-const { execFileSync } = require('child_process');
 const { loadConfig } = require('./config');
 const { makeClassifier } = require('./classify');
 const { Watcher } = require('./watcher');
-const { ChatManager } = require('./chat');
 const { Folders } = require('./folders');
 
 app.setPath('userData', path.join(app.getPath('appData'), 'ClaudeAgentStage'));
 const USER_DIR = app.getPath('userData');
 const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
-const CHAT_LOG_MAX = 1500;
 
 let win = null;
 let tray = null;
@@ -22,56 +18,30 @@ let quitting = false;
 let cfgInfo;
 let config;
 let classify;
-let claudePath = null;
-let claudeError = null;
 
-// ───── Config and Claude CLI discovery ────────────────────────────────────────────────────
-function detectClaude() {
-  claudeError = null;
-  if (config.claudePath) {
-    claudePath = config.claudePath;
-    if (!fs.existsSync(claudePath)) claudeError = `claudePath in config.json does not exist: ${claudePath}`;
-    return;
-  }
-  const candidates = [];
-  try {
-    candidates.push(...execFileSync('where', ['claude'], { encoding: 'utf8', windowsHide: true }).split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
-  } catch { /* not on PATH */ }
-  candidates.push(path.join(os.homedir(), '.local', 'bin', 'claude.exe'));
-  // The SDK spawns the path directly, so a .cmd shim needs to become the npm package's cli.js.
-  const npmCli = path.join(process.env.APPDATA || '', 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
-  claudePath = candidates.find((c) => /\.exe$/i.test(c) && fs.existsSync(c))
-    || (candidates.some((c) => /\.cmd$/i.test(c)) && fs.existsSync(npmCli) ? npmCli : null);
-  if (!claudePath) claudeError = 'Claude Code CLI not found. Install Claude Code, or set "claudePath" in config.json.';
-}
-
+// ───── Config ────────────────────────────────────────────────────
 function applyConfig() {
   cfgInfo = loadConfig(USER_DIR);
   config = cfgInfo.config;
   classify = makeClassifier(config);
-  detectClaude();
 }
 
 function publicConfig() {
   return {
     config, configPath: cfgInfo.path, configError: cfgInfo.error,
-    claudePath, claudeError, userDir: USER_DIR, version: app.getVersion(),
+    userDir: USER_DIR, version: app.getVersion(),
   };
 }
 // ─────────────────────────────────────────────────────────
 
 applyConfig();
 
-const chat = new ChatManager({
-  getConfig: () => config, getClassify: () => classify, getClaudePath: () => claudePath, userDir: USER_DIR,
-});
-const appSessionIds = chat.appSessionIds();
-const watcher = new Watcher({ config, classify, isOwned: (id) => chat.ownsSession(id), appSessionIds });
+const watcher = new Watcher({ config, classify });
 const folders = new Folders(USER_DIR, () => config);
 
 // ───── Event hub ────────────────────────────────────────────────────
-// Keeps the latest state per agent and a log per chat tab so a reloaded window can rebuild itself.
-const hub = { agents: new Map(), sessions: new Map(), chats: new Map(), pending: [], timer: null };
+// Keeps the latest state per agent so a reloaded window can rebuild itself.
+const hub = { agents: new Map(), sessions: new Map(), pending: [], timer: null };
 
 function onEvent(ev) {
   if (ev.kind === 'agent' || ev.kind === 'session') {
@@ -79,20 +49,9 @@ function onEvent(ev) {
     const prev = hub.sessions.get(sk) || {};
     hub.sessions.set(sk, {
       ...prev, kind: 'session', source: ev.source, sessionId: ev.sessionId, projectKey: ev.projectKey || prev.projectKey,
-      project: ev.project || prev.project, title: ev.title || prev.title, tabId: ev.tabId || prev.tabId,
-      realSessionId: ev.realSessionId || prev.realSessionId,
+      project: ev.project || prev.project, title: ev.title || prev.title,
     });
     if (ev.kind === 'agent') hub.agents.set(`${sk}|${ev.agentId}`, ev);
-  } else if (ev.kind === 'chat') {
-    const log = hub.chats.get(ev.tabId) || [];
-    log.push(ev);
-    if (log.length > CHAT_LOG_MAX) log.splice(0, log.length - CHAT_LOG_MAX);
-    hub.chats.set(ev.tabId, log);
-    if (ev.type === 'init' && ev.sessionId) appSessionIds.add(ev.sessionId);
-  } else if (ev.kind === 'tab-closed') {
-    hub.chats.delete(ev.tabId);
-    hub.sessions.delete(`app|${ev.tabId}`);
-    for (const k of [...hub.agents.keys()]) if (k.startsWith(`app|${ev.tabId}|`)) hub.agents.delete(k);
   }
   hub.pending.push(ev);
   if (!hub.timer) {
@@ -106,14 +65,11 @@ function onEvent(ev) {
 }
 
 watcher.on('event', onEvent);
-chat.on('event', onEvent);
 
 function snapshot() {
   return {
     sessions: [...hub.sessions.values()],
     agents: [...hub.agents.values()],
-    chats: Object.fromEntries(hub.chats),
-    tabs: [...chat.tabs.values()].map((t) => ({ tabId: t.tabId, cwd: t.cwd, title: t.title, sessionId: t.sessionId })),
   };
 }
 // ─────────────────────────────────────────────────────────
@@ -131,19 +87,30 @@ function registerIpc() {
     return v;
   });
 
-  ipcMain.handle('chat:start', (_e, { cwd, resume, title }) => {
-    const v = folders.validate(cwd);
-    if (!v.ok) return v;
-    folders.addRecent(v.path);
-    return { ok: true, ...chat.start({ cwd: v.path, resume, title }) };
-  });
-  ipcMain.handle('chat:send', (_e, { tabId, text }) => chat.send(tabId, String(text || '')));
-  ipcMain.handle('chat:interrupt', (_e, tabId) => chat.interrupt(tabId));
-  ipcMain.handle('chat:close', (_e, tabId) => chat.close(tabId));
-  ipcMain.handle('chat:answer', (_e, { tabId, reqId, decision, answers }) => chat.answer(tabId, reqId, decision, answers));
-  ipcMain.handle('chat:history', () => chat.history());
-
   ipcMain.handle('transcript', (_e, { projectKey, sessionId }) => watcher.transcript(projectKey, sessionId));
+
+  // Brings the user to a VS Code session that is waiting on them. The extension's documented handler
+  // (vscode://anthropic.claude-code/open?session=) only finds sessions of the workspace in the active
+  // window, so the session's folder is opened/focused first, then the session tab.
+  ipcMain.handle('vscode:session', async (_e, { project, sessionId }) => {
+    if (!/^[0-9a-f-]{36}$/i.test(String(sessionId || ''))) return { ok: false, error: 'Unknown session id.' };
+    const v = folders.validate(project);
+    if (!v.ok) return v;
+    try {
+      await shell.openExternal(`vscode://file/${encodeURI(v.path.replace(/\\/g, '/'))}`);
+      await new Promise((r) => setTimeout(r, 1500));
+      await shell.openExternal(`vscode://anthropic.claude-code/open?session=${encodeURIComponent(sessionId)}`);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: `Could not open VS Code: ${e.message}` };
+    }
+  });
+
+  ipcMain.handle('page:zoom', (_e, dir) => {
+    if (!win) return;
+    const wc = win.webContents;
+    wc.setZoomLevel(dir === 'reset' ? 0 : Math.max(-3, Math.min(3, wc.getZoomLevel() + (dir === 'in' ? 0.5 : -0.5))));
+  });
 
   ipcMain.handle('config:open', () => shell.openPath(cfgInfo.path));
   ipcMain.handle('config:reload', () => {
@@ -189,6 +156,16 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+
+  // Ctrl +/−/0 go to the page instead of the default menu's whole-window zoom: the page zooms the
+  // Agents view when it is showing and asks for the window zoom otherwise (page:zoom).
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown' || !input.control || input.alt) return;
+    const dir = { '=': 'in', '+': 'in', '-': 'out', '_': 'out', '0': 'reset' }[input.key];
+    if (!dir) return;
+    e.preventDefault();
+    win.webContents.send('stage:zoom', dir);
+  });
 
   win.on('close', (e) => {
     try {
@@ -245,7 +222,6 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', () => {
     quitting = true;
     watcher.stop();
-    chat.closeAll();
   });
   app.on('window-all-closed', () => app.quit());
 }

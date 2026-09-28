@@ -1,5 +1,4 @@
-// Shared by the transcript watcher and the chat: one transcript/SDK record -> agent state changes.
-// Transcript lines and SDK messages carry the same { type, message: { content, stop_reason } } shape.
+// One transcript record -> agent state changes, plus the tool-input preview the activity pane shows.
 const { clip } = require('./classify');
 
 function newSessionState() {
@@ -60,4 +59,65 @@ function interpret(sess, agentId, rec, classify) {
   return out;
 }
 
-module.exports = { newSessionState, interpret, textOf };
+// Readable body for a tool call: the diff, the file written, the command run, or the raw input.
+// Line breaks are kept (unlike clip) so diffs and file bodies stay readable.
+function cut(s, n) {
+  s = String(s || '');
+  return s.length > n ? s.slice(0, n) + '\n…' : s;
+}
+
+function previewOf(name, input) {
+  input = input || {};
+  if (name === 'Edit' || name === 'MultiEdit') {
+    const edits = input.edits || [{ old_string: input.old_string, new_string: input.new_string }];
+    const mark = (sign, t) => cut(t, 1500).split('\n').map((l) => `${sign} ${l}`).join('\n');
+    return [input.file_path || '', ...edits.map((e) => `${mark('-', e.old_string)}\n${mark('+', e.new_string)}`)].join('\n');
+  }
+  if (name === 'Write') return `${input.file_path || ''}\n${cut(input.content, 3000)}`;
+  if (name === 'Bash' || name === 'PowerShell') return String(input.command || '');
+  if (name === 'ExitPlanMode') return cut(input.plan, 8000);
+  return cut(JSON.stringify(input, null, 2), 2000);
+}
+
+// How the activity pane draws a tool call's input: code for commands and diffs, formatted text for
+// plans and prompts, a checklist for todos, the options for a question, labelled fields otherwise.
+const CODE_TOOLS = ['Edit', 'MultiEdit', 'Write', 'Bash', 'PowerShell'];
+function viewOf(name, input) {
+  input = input || {};
+  if (CODE_TOOLS.includes(name)) return { type: 'code', text: previewOf(name, input) };
+  if (name === 'ExitPlanMode') return { type: 'md', text: cut(input.plan, 12000) };
+  if (name === 'Agent' || name === 'Task') {
+    return { type: 'md', title: [input.subagent_type, input.description].filter(Boolean).join(' · '), text: cut(input.prompt, 6000) };
+  }
+  if (name === 'TodoWrite' && Array.isArray(input.todos)) {
+    return { type: 'todos', items: input.todos.map((t) => ({ text: t.content || t.activeForm || '', status: t.status || 'pending' })) };
+  }
+  if (name === 'AskUserQuestion' && Array.isArray(input.questions)) {
+    return {
+      type: 'questions',
+      items: input.questions.map((q) => ({
+        header: q.header || '', question: q.question || '',
+        options: (q.options || []).map((o) => ({ label: o.label || '', description: o.description || '' })),
+      })),
+    };
+  }
+  const items = Object.entries(input)
+    .filter(([, v]) => v !== null && v !== undefined && v !== '')
+    .map(([key, v]) => ({ key, value: typeof v === 'string' ? cut(v, 1500) : cut(JSON.stringify(v, null, 2), 1500) }));
+  return { type: 'fields', items };
+}
+
+// Tools whose result is prose (a subagent's report, a fetched page) rather than program output.
+const PROSE_RESULTS = ['Agent', 'Task', 'ExitPlanMode', 'Skill', 'WebFetch', 'WebSearch', 'SendMessage'];
+
+// A subagent's report arrives wrapped by the harness: a preamble, then every line indented. Keep the report.
+function cleanReply(text) {
+  const m = /^\s*\[Subagent hand-back\][\s\S]*?The report follows:[^\n]*\n/.exec(text);
+  if (m) text = text.slice(m[0].length);
+  const lines = text.split('\n');
+  const indents = lines.filter((l) => l.trim()).map((l) => /^ */.exec(l)[0].length);
+  const pad = indents.length ? Math.min(...indents) : 0;
+  return pad ? lines.map((l) => l.slice(Math.min(pad, /^ */.exec(l)[0].length))).join('\n') : text;
+}
+
+module.exports = { newSessionState, interpret, textOf, previewOf, viewOf, PROSE_RESULTS, cleanReply, cut };

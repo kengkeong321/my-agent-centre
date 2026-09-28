@@ -2,7 +2,7 @@
   "name": "claude-agent-stage",
   "productName": "Claude Agent Stage",
   "version": "1.0.0",
-  "description": "Watch Claude agents as animated characters and chat with Claude in any project folder.",
+  "description": "Watch Claude agents as animated characters and follow what each one is doing, live.",
   "main": "main/main.js",
   "author": "kengkeong321",
   "license": "UNLICENSED",
@@ -12,9 +12,6 @@
     "icon": "node scripts/make-icon.js",
     "dist": "electron-builder --win portable",
     "dist:installer": "electron-builder --win nsis"
-  },
-  "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.283"
   },
   "devDependencies": {
     "electron": "^44.4.5",
@@ -32,11 +29,7 @@
       "config.json",
       "build/icon.png",
       "package.json",
-      "node_modules/**/*",
-      "!node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/**"
-    ],
-    "asarUnpack": [
-      "node_modules/@anthropic-ai/claude-agent-sdk/**"
+      "node_modules/**/*"
     ],
     "win": {
       "icon": "build/icon.png",

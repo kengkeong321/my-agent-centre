@@ -10,19 +10,18 @@ contextBridge.exposeInMainWorld('stage', {
     ipcRenderer.on('stage:events', h);
     return () => ipcRenderer.removeListener('stage:events', h);
   },
+  onZoom(cb) {
+    const h = (_e, dir) => cb(dir);
+    ipcRenderer.on('stage:zoom', h);
+    return () => ipcRenderer.removeListener('stage:zoom', h);
+  },
+  zoomPage: call('page:zoom'),
+  openVsSession: call('vscode:session'),
   folders: {
     pick: call('folders:pick'),
     validate: call('folders:validate'),
     known: call('folders:known'),
     open: call('folders:open'),
-  },
-  chat: {
-    start: call('chat:start'),
-    send: call('chat:send'),
-    interrupt: call('chat:interrupt'),
-    close: call('chat:close'),
-    answer: call('chat:answer'),
-    history: call('chat:history'),
   },
   transcript: call('transcript'),
   config: {

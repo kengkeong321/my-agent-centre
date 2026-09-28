@@ -21,6 +21,26 @@
       body.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
   }
 
+  // Bullets nest by indentation: a deeper item opens a list inside the previous item.
+  function list(items) {
+    const stack = [];
+    let html = '';
+    for (const it of items) {
+      while (stack.length && it.indent < stack[stack.length - 1].indent) html += `</li></${stack.pop().tag}>`;
+      const top = stack[stack.length - 1];
+      if (!top || it.indent > top.indent) {
+        const tag = it.ordered ? 'ol' : 'ul';
+        stack.push({ indent: it.indent, tag });
+        html += `<${tag}><li>`;
+      } else {
+        html += '</li><li>';
+      }
+      html += inline(it.text);
+    }
+    while (stack.length) html += `</li></${stack.pop().tag}>`;
+    return html;
+  }
+
   function render(src) {
     const lines = String(src).replace(/\r\n/g, '\n').split('\n');
     const out = [];
@@ -45,13 +65,15 @@
       const h = /^(#{1,4})\s+(.*)$/.exec(line);
       if (h) { out.push(`<h${h[1].length + 2}>${inline(h[2])}</h${h[1].length + 2}>`); i++; continue; }
       if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
-        const ordered = /^\s*\d+\./.test(line);
         const buf = [];
-        while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) buf.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ''));
-        const tag = ordered ? 'ol' : 'ul';
-        out.push(`<${tag}>${buf.map((b) => `<li>${inline(b)}</li>`).join('')}</${tag}>`);
+        while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
+          const m = /^(\s*)([-*]|\d+\.)\s+(.*)$/.exec(lines[i++]);
+          buf.push({ indent: m[1].length, ordered: /\d/.test(m[2]), text: m[3] });
+        }
+        out.push(list(buf));
         continue;
       }
+      if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
       if (!line.trim()) { i++; continue; }
       const buf = [];
       while (i < lines.length && lines[i].trim() && !/^\s*(```|\||#{1,4}\s|[-*]\s|\d+\.\s)/.test(lines[i])) buf.push(lines[i++]);

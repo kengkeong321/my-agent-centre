@@ -1,21 +1,13 @@
 {
   "_help": "Edit this file to change states, rules, colors and folders. Settings > Reload config applies it without a rebuild. Unknown keys are ignored.",
 
-  "claudePath": "",
-
-  "chat": {
-    "permissionMode": "default",
-    "model": null,
-    "forwardSubagentText": true
-  },
-
   "watcher": {
     "enabled": true,
     "lookbackHours": 12,
     "tailBytes": 400000,
     "pollMs": 1000,
     "scanMs": 5000,
-    "sources": ["vscode", "cli", "sdk", "app"],
+    "sources": ["vscode", "cli", "sdk"],
     "ignoreProjectRegex": "AppData-Local-Temp"
   },
 
@@ -30,18 +22,8 @@
     "theme": "system"
   },
 
-  "repos": [
-    { "name": "Bantu Pandu", "path": "C:\\Users\\bantu\\Downloads\\bantupanduv2" },
-    { "name": "Driver App", "path": "C:\\Users\\bantu\\Downloads\\BantuRescueDriver_v2" },
-    { "name": "Workshop Panel App", "path": "C:\\Users\\bantu\\Downloads\\BantuAutoPanel_v2" },
-    { "name": "Advisor App", "path": "C:\\Users\\bantu\\Downloads\\advisorv2" },
-    { "name": "Merchant App", "path": "C:\\Users\\bantu\\Downloads\\bantu2u_merchant" },
-    { "name": "Admin Web", "path": "C:\\Users\\bantu\\Downloads\\Bantu2U_Center-Module" },
-    { "name": "Workshop Panel Web", "path": "C:\\Users\\bantu\\Downloads\\BantuAutoPanelWeb_v2" },
-    { "name": "Tracking Web", "path": "C:\\Users\\bantu\\Downloads\\Bantu2U_Tracking-Web" },
-    { "name": "SecureAPI", "path": "C:\\Users\\bantu\\Downloads\\Bantu2u_APIGateway" },
-    { "name": "API", "path": "C:\\Users\\bantu\\Downloads\\myInsurAPI" }
-  ],
+  "_reposHelp": "Folders pinned in the project picker, e.g. { \"name\": \"My API\", \"path\": \"C:\\\\code\\\\my-api\" }. Folders that already have Claude sessions are listed automatically.",
+  "repos": [],
 
   "_statesHelp": "prop: book, magnifier, wrench, laptop, gear, flask, branch, dots, speech, arrow, hand, zzz, check, alert, plug, clipboard, or 'emoji:<any emoji>'. anim: bob, ponder, flip, sweep, tap, type, spin, bubble, point, talk, wave, sleep, hop, shake. eyes: open, look, closed, happy, x. active=false means the agent is not working.",
   "states": {
@@ -84,17 +66,9 @@
 
   "detailFields": ["file_path", "notebook_path", "pattern", "command", "url", "query", "description", "to", "skill", "subagent_type", "prompt"],
 
-  "_agentsHelp": "Body color and short badge per agent type. Types not listed get a color from their name.",
+  "_agentsHelp": "Body color and short badge per agent type (the subagent_type name, e.g. your own ~/.claude/agents/my-api.md is \"my-api\"). Types not listed get a color from their name.",
   "agents": {
     "main":              { "color": "#5c7cfa", "badge": "Lead" },
-    "bantu-flutter":     { "color": "#1e88e5", "badge": "Flutter" },
-    "bantu-api":         { "color": "#8e24aa", "badge": "API" },
-    "bantu-db":          { "color": "#f4511e", "badge": "DB" },
-    "bantu-secureapi":   { "color": "#3949ab", "badge": "Gateway" },
-    "bantu-web":         { "color": "#00897b", "badge": "Web" },
-    "bantu-qa":          { "color": "#43a047", "badge": "QA" },
-    "bantu-trace":       { "color": "#fb8c00", "badge": "Trace" },
-    "bantu-dispatch":    { "color": "#d81b60", "badge": "Dispatch" },
     "Explore":           { "color": "#00acc1", "badge": "Explore" },
     "Plan":              { "color": "#7cb342", "badge": "Plan" },
     "general-purpose":   { "color": "#78909c", "badge": "General" },

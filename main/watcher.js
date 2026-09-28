@@ -4,11 +4,12 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { EventEmitter } = require('events');
-const { newSessionState, interpret, textOf } = require('./interpret');
+const { newSessionState, interpret, textOf, viewOf, PROSE_RESULTS, cleanReply, cut } = require('./interpret');
 const { clip } = require('./classify');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROJECTS_ROOT = path.join(os.homedir(), '.claude', 'projects');
+const PLAN_FILE = /[\\/]\.claude[\\/]plans[\\/][^\\/]+\.md$/i;
 const TITLE_RE = /"type":"(ai-title|custom-title)".*?"(?:aiTitle|customTitle)":"((?:[^"\\]|\\.)*)"/g;
 
 function readRange(file, start, end) {
@@ -33,12 +34,10 @@ function unescapeJson(s) {
 }
 
 class Watcher extends EventEmitter {
-  constructor({ config, classify, isOwned, appSessionIds }) {
+  constructor({ config, classify }) {
     super();
     this.config = config;
     this.classify = classify;
-    this.isOwned = isOwned;
-    this.appSessionIds = appSessionIds; // Set of session ids this app started in earlier runs
     this.files = new Map();
     this.sessions = new Map();
     this.timers = [];
@@ -168,7 +167,6 @@ class Watcher extends EventEmitter {
   }
 
   sourceOf(s) {
-    if (this.appSessionIds.has(s.sessionId)) return 'app';
     if (s.entrypoint === 'claude-vscode') return 'vscode';
     if (s.entrypoint === 'cli') return 'cli';
     return s.entrypoint ? 'sdk' : 'cli';
@@ -186,7 +184,6 @@ class Watcher extends EventEmitter {
 
   handle(f, o, replay) {
     const { sessionId, projectKey, agentId } = f.ctx;
-    if (this.isOwned(sessionId)) return;
     const s = this.session(sessionId, projectKey);
     if (o.cwd) s.cwd = o.cwd;
     if (o.entrypoint && agentId === 'main') s.entrypoint = o.entrypoint;
@@ -236,11 +233,64 @@ class Watcher extends EventEmitter {
   }
   // ─────────────────────────────────────────────────────────
 
-  // ───── Transcript for the read-only panel ────────────────────────────────────────────────────
+  // ───── Transcript for the activity pane ────────────────────────────────────────────────────
+  // The whole session as the pane shows it: prompts, replies, thinking, and every tool call with its
+  // input preview and result. Subagent transcripts are nested under the Agent call that started them.
   transcript(projectKey, sessionId, limit = 400) {
     const file = path.join(PROJECTS_ROOT, projectKey, `${sessionId}.jsonl`);
     let raw;
     try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return { error: e.message, items: [] }; }
+    const tools = new Map();
+    const items = this.parseLines(raw, tools);
+
+    const sdir = path.join(PROJECTS_ROOT, projectKey, sessionId, 'subagents');
+    let subs = [];
+    try { subs = fs.readdirSync(sdir).filter((n) => /^agent-.+\.jsonl$/.test(n)); } catch { /* no subagents */ }
+    const nested = [];
+    for (const n of subs) {
+      let meta = {};
+      try { meta = JSON.parse(fs.readFileSync(path.join(sdir, n.replace(/\.jsonl$/, '.meta.json')), 'utf8')); } catch { /* not written yet */ }
+      let body;
+      try { body = fs.readFileSync(path.join(sdir, n), 'utf8'); } catch { continue; }
+      nested.push({ toolUseId: meta.toolUseId, items: this.parseLines(body, tools) });
+    }
+    // Attach after every file is parsed, so a subagent spawned by another subagent still finds its parent.
+    for (const sub of nested) {
+      const parent = sub.toolUseId && tools.get(sub.toolUseId);
+      if (parent) parent.children = sub.items.slice(-limit);
+    }
+    return { items: items.slice(-limit), truncated: items.length > limit, plans: this.plansOf(items) };
+  }
+
+  // The session's plans, oldest first: each plan put up for approval, then any plan file whose
+  // current text was never put up (a draft still being written, or edited after approval).
+  plansOf(items) {
+    const plans = [];
+    const seen = new Set();
+    const files = new Map();
+    for (const it of items) {
+      if (it.role !== 'tool') continue;
+      if (it.plan && !seen.has(it.plan.trim())) {
+        seen.add(it.plan.trim());
+        const status = !it.done ? 'Awaiting approval' : it.error ? 'Not approved' : 'Approved';
+        plans.push({ id: it.id, text: it.plan, ts: it.ts, kind: 'plan', status });
+      }
+      if (it.planPath) files.set(it.planPath, it.ts);
+    }
+    for (const [file, ts] of files) {
+      let text;
+      try {
+        if (fs.statSync(file).size > 500000) continue;
+        text = fs.readFileSync(file, 'utf8');
+      } catch { continue; }
+      if (!text.trim() || seen.has(text.trim())) continue;
+      plans.push({ id: `file:${file}`, text, ts, kind: 'draft', status: 'Draft', path: file });
+    }
+    for (const p of plans) p.title = ((/^#\s+(.+)$/m.exec(p.text) || [])[1] || 'Plan').trim();
+    return plans;
+  }
+
+  parseLines(raw, tools) {
     const items = [];
     for (const line of raw.split('\n')) {
       if (!line.trim()) continue;
@@ -251,7 +301,13 @@ class Watcher extends EventEmitter {
       if (o.type === 'user' && !o.isMeta) {
         if (Array.isArray(c) && c.some((b) => b.type === 'tool_result')) {
           for (const b of c) {
-            if (b.type === 'tool_result' && b.is_error) items.push({ role: 'error', text: clip(textOf(b.content), 400), ts });
+            if (b.type !== 'tool_result') continue;
+            const t = tools.get(b.tool_use_id);
+            const prose = !!t && !b.is_error && PROSE_RESULTS.includes(t.tool);
+            const body = textOf(b.content).trim();
+            const text = prose ? cut(cleanReply(body).trim(), 8000) : cut(body, 1500);
+            if (t) { t.done = true; t.error = !!b.is_error; t.result = text; t.resultMd = prose; }
+            else if (b.is_error) items.push({ role: 'error', text, ts });
           }
         } else {
           const t = textOf(c).trim();
@@ -260,14 +316,23 @@ class Watcher extends EventEmitter {
       } else if (o.type === 'assistant' && Array.isArray(c)) {
         for (const b of c) {
           if (b.type === 'text' && b.text.trim()) items.push({ role: 'assistant', text: b.text, ts });
+          else if (b.type === 'thinking' && (b.thinking || '').trim()) items.push({ role: 'thinking', text: cut(b.thinking.trim(), 2000), ts });
           else if (b.type === 'tool_use') {
             const r = this.classify(b.name, b.input);
-            items.push({ role: 'tool', tool: b.name, state: r.state, text: r.detail, ts });
+            const t = {
+              role: 'tool', id: b.id, tool: b.name, state: r.state, text: r.detail,
+              view: viewOf(b.name, b.input), done: false, error: false, result: '', resultMd: false, ts,
+            };
+            const input = b.input || {};
+            if (b.name === 'ExitPlanMode' && input.plan) t.plan = String(input.plan);
+            if (['Write', 'Edit', 'MultiEdit'].includes(b.name) && PLAN_FILE.test(input.file_path || '')) t.planPath = input.file_path;
+            tools.set(b.id, t);
+            items.push(t);
           }
         }
       }
     }
-    return { items: items.slice(-limit), truncated: items.length > limit };
+    return items;
   }
   // ─────────────────────────────────────────────────────────
 }

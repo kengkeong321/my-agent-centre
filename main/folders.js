@@ -5,8 +5,6 @@ const path = require('path');
 const { dialog } = require('electron');
 const { PROJECTS_ROOT, ignoreRegex } = require('./watcher');
 
-const RECENT_MAX = 15;
-
 class Folders {
   constructor(userDir, getConfig) {
     this.recentPath = path.join(userDir, 'recent.json');
@@ -16,7 +14,7 @@ class Folders {
 
   async pick(win, defaultPath) {
     const r = await dialog.showOpenDialog(win, {
-      title: 'Choose a project folder for Claude',
+      title: 'Choose a project folder to watch',
       defaultPath: defaultPath || undefined,
       properties: ['openDirectory'],
     });
@@ -38,12 +36,6 @@ class Folders {
 
   recent() {
     try { return JSON.parse(fs.readFileSync(this.recentPath, 'utf8')).filter((x) => typeof x === 'string'); } catch { return []; }
-  }
-
-  addRecent(p) {
-    const list = [p, ...this.recent().filter((x) => x.toLowerCase() !== p.toLowerCase())].slice(0, RECENT_MAX);
-    try { fs.writeFileSync(this.recentPath, JSON.stringify(list, null, 2)); } catch { /* non-fatal */ }
-    return list;
   }
 
   // A transcript folder name loses information (every ':' '\' '/' becomes '-'), so read the real

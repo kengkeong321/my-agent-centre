@@ -24,10 +24,9 @@
         <span id="projectLabel" class="label">All projects</span><span class="chev">▾</span>
       </button>
       <div id="projectMenu" class="menu" hidden>
-        <button id="btnBrowse" class="menu-item"><b>Select folder…</b><span class="sub">Opens the Windows folder picker and starts a chat there</span></button>
         <form id="pathForm" class="path-form">
-          <input id="pathInput" type="text" placeholder="…or paste a folder path" spellcheck="false" aria-label="Folder path">
-          <button class="btn sm" type="submit">Use</button>
+          <input id="pathInput" type="text" placeholder="Paste a folder path ↵" title="Press Enter to use this path" spellcheck="false" aria-label="Folder path">
+          <button id="btnBrowse" class="btn" type="button" title="Opens the Windows folder picker and shows only that folder's sessions">Choose folder…</button>
         </form>
         <div id="pathError" class="form-error"></div>
         <hr>
@@ -37,10 +36,6 @@
       </div>
     </div>
 
-    <button id="btnNewChat" class="btn primary">
-      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-      New chat
-    </button>
     <div class="spacer"></div>
     <div id="sourceChips" class="chips" aria-label="Session sources"></div>
     <div class="picker">
@@ -56,6 +51,7 @@
         <button id="btnGallery" class="menu-item">State gallery (preview every character)</button>
         <button id="btnOpenConfig" class="menu-item">Open config.json</button>
         <button id="btnReloadConfig" class="menu-item">Reload config</button>
+        <button id="btnShowPlans" class="menu-item">Show hidden plan tabs</button>
         <hr>
         <div id="aboutInfo" class="menu-row small muted" style="flex-direction:column;align-items:flex-start"></div>
       </div>
@@ -73,25 +69,28 @@
       <div id="sessionList" class="session-list"></div>
     </aside>
 
+    <div id="resizerSide" class="resizer" role="separator" aria-label="Resize sessions list" title="Drag to resize · double-click to reset"></div>
+
     <section class="stage-wrap">
       <div class="stage-head">
         <button id="btnOverview" class="btn sm" hidden>← All sessions</button>
         <div id="stageTitle" class="t">All sessions</div>
         <div class="stage-tools" id="stageTools"></div>
       </div>
+      <div id="stageTabs" class="stage-tabbar" hidden><div class="stage-tabs" role="tablist" aria-label="Stage view"></div></div>
       <div id="stage" class="stage"></div>
       <div id="legend" class="legend"></div>
     </section>
 
-    <div id="resizer" class="resizer" role="separator" aria-label="Resize chat panel"></div>
+    <div id="resizer" class="resizer" role="separator" aria-label="Resize activity panel" title="Drag to resize · double-click to reset"></div>
 
-    <aside id="panel" class="panel" aria-label="Chat">
-      <div id="tabs" class="tabs" role="tablist"></div>
+    <aside id="panel" class="panel" aria-label="Live activity">
       <div id="panelBody" class="panel-body"></div>
     </aside>
   </main>
 
   <footer class="log-wrap">
+    <div id="resizerLog" class="resizer row" role="separator" aria-label="Resize activity log" title="Drag to resize · double-click to reset"></div>
     <div class="log-head">
       <button id="btnLog" class="ttl">▾ Activity</button>
       <select id="logFilter" aria-label="Filter activity by state"><option value="">All states</option></select>
