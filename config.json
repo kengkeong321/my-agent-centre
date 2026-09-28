@@ -1,0 +1,103 @@
+{
+  "_help": "Edit this file to change states, rules, colors and folders. Settings > Reload config applies it without a rebuild. Unknown keys are ignored.",
+
+  "claudePath": "",
+
+  "chat": {
+    "permissionMode": "default",
+    "model": null,
+    "forwardSubagentText": true
+  },
+
+  "watcher": {
+    "enabled": true,
+    "lookbackHours": 12,
+    "tailBytes": 400000,
+    "pollMs": 1000,
+    "scanMs": 5000,
+    "sources": ["vscode", "cli", "sdk", "app"],
+    "ignoreProjectRegex": "AppData-Local-Temp"
+  },
+
+  "ui": {
+    "idleSeconds": 20,
+    "staleMinutes": 30,
+    "historyDots": 16,
+    "logLimit": 400,
+    "layout": "tree",
+    "mascotSize": "large",
+    "showFinished": true,
+    "theme": "system"
+  },
+
+  "repos": [
+    { "name": "Bantu Pandu", "path": "C:\\Users\\bantu\\Downloads\\bantupanduv2" },
+    { "name": "Driver App", "path": "C:\\Users\\bantu\\Downloads\\BantuRescueDriver_v2" },
+    { "name": "Workshop Panel App", "path": "C:\\Users\\bantu\\Downloads\\BantuAutoPanel_v2" },
+    { "name": "Advisor App", "path": "C:\\Users\\bantu\\Downloads\\advisorv2" },
+    { "name": "Merchant App", "path": "C:\\Users\\bantu\\Downloads\\bantu2u_merchant" },
+    { "name": "Admin Web", "path": "C:\\Users\\bantu\\Downloads\\Bantu2U_Center-Module" },
+    { "name": "Workshop Panel Web", "path": "C:\\Users\\bantu\\Downloads\\BantuAutoPanelWeb_v2" },
+    { "name": "Tracking Web", "path": "C:\\Users\\bantu\\Downloads\\Bantu2U_Tracking-Web" },
+    { "name": "SecureAPI", "path": "C:\\Users\\bantu\\Downloads\\Bantu2u_APIGateway" },
+    { "name": "API", "path": "C:\\Users\\bantu\\Downloads\\myInsurAPI" }
+  ],
+
+  "_statesHelp": "prop: book, magnifier, wrench, laptop, gear, flask, branch, dots, speech, arrow, hand, zzz, check, alert, plug, clipboard, or 'emoji:<any emoji>'. anim: bob, ponder, flip, sweep, tap, type, spin, bubble, point, talk, wave, sleep, hop, shake. eyes: open, look, closed, happy, x. active=false means the agent is not working.",
+  "states": {
+    "thinking":   { "label": "Thinking",   "color": "#9775fa", "prop": "dots",      "anim": "ponder", "eyes": "look" },
+    "reading":    { "label": "Reading",    "color": "#4c8dff", "prop": "book",      "anim": "flip",   "eyes": "open" },
+    "searching":  { "label": "Searching",  "color": "#15aabf", "prop": "magnifier", "anim": "sweep",  "eyes": "look" },
+    "fixing":     { "label": "Fixing",     "color": "#f08c00", "prop": "wrench",    "anim": "tap",    "eyes": "open" },
+    "developing": { "label": "Developing", "color": "#2f9e44", "prop": "laptop",    "anim": "type",   "eyes": "open" },
+    "running":    { "label": "Running",    "color": "#748ffc", "prop": "gear",      "anim": "spin",   "eyes": "open" },
+    "testing":    { "label": "Testing",    "color": "#0ca678", "prop": "flask",     "anim": "bubble", "eyes": "open" },
+    "git":        { "label": "Git",        "color": "#e8590c", "prop": "branch",    "anim": "bob",    "eyes": "open" },
+    "planning":   { "label": "Planning",   "color": "#1c7ed6", "prop": "clipboard", "anim": "ponder", "eyes": "look" },
+    "delegating": { "label": "Delegating", "color": "#ae3ec9", "prop": "arrow",     "anim": "point",  "eyes": "open" },
+    "talking":    { "label": "Talking",    "color": "#d6336c", "prop": "speech",    "anim": "talk",   "eyes": "open" },
+    "connector":  { "label": "Connector",  "color": "#7048e8", "prop": "plug",      "anim": "bob",    "eyes": "open" },
+    "needs-you":  { "label": "Needs you",  "color": "#f59f00", "prop": "hand",      "anim": "wave",   "eyes": "open",   "attention": true },
+    "waiting":    { "label": "Waiting",    "color": "#868e96", "prop": "zzz",       "anim": "sleep",  "eyes": "closed", "active": false },
+    "done":       { "label": "Done",       "color": "#37b24d", "prop": "check",     "anim": "hop",    "eyes": "happy",  "active": false },
+    "error":      { "label": "Error",      "color": "#f03e3e", "prop": "alert",     "anim": "shake",  "eyes": "x",      "active": false }
+  },
+
+  "_rulesHelp": "Checked top to bottom, first match wins. match.tool = name or list, match.toolPrefix = start of the tool name, match.inputField + match.regex = test one input field (case-insensitive).",
+  "stateRules": [
+    { "match": { "tool": ["AskUserQuestion"] }, "state": "needs-you" },
+    { "match": { "tool": ["ExitPlanMode", "EnterPlanMode", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"] }, "state": "planning" },
+    { "match": { "tool": ["Read", "NotebookRead", "Skill"] }, "state": "reading" },
+    { "match": { "tool": ["Grep", "Glob", "LS", "WebSearch", "WebFetch", "ToolSearch", "ListAgents"] }, "state": "searching" },
+    { "match": { "tool": ["Edit", "MultiEdit", "NotebookEdit"] }, "state": "fixing" },
+    { "match": { "tool": ["Write", "Artifact"] }, "state": "developing" },
+    { "match": { "tool": ["Agent", "Task", "Workflow"] }, "state": "delegating" },
+    { "match": { "tool": ["SendMessage"] }, "state": "talking" },
+    { "match": { "tool": ["Bash", "PowerShell"], "inputField": "command", "regex": "(dotnet\\s+(build|test)|flutter\\s+(analyze|test)|npm\\s+(run\\s+)?test|pytest|jest|vitest)" }, "state": "testing" },
+    { "match": { "tool": ["Bash", "PowerShell"], "inputField": "command", "regex": "(^|&&|;|\\|)\\s*git\\s" }, "state": "git" },
+    { "match": { "tool": ["Bash", "PowerShell"], "inputField": "command", "regex": "^\\s*(cat|head|tail|sed -n|Get-Content|type)\\s" }, "state": "reading" },
+    { "match": { "tool": ["Bash", "PowerShell"], "inputField": "command", "regex": "^\\s*(grep|rg|find|ls|Select-String|Get-ChildItem|where)\\b" }, "state": "searching" },
+    { "match": { "tool": ["Bash", "PowerShell"] }, "state": "running" },
+    { "match": { "toolPrefix": "mcp__" }, "state": "connector" }
+  ],
+  "fallbackState": "running",
+
+  "detailFields": ["file_path", "notebook_path", "pattern", "command", "url", "query", "description", "to", "skill", "subagent_type", "prompt"],
+
+  "_agentsHelp": "Body color and short badge per agent type. Types not listed get a color from their name.",
+  "agents": {
+    "main":              { "color": "#5c7cfa", "badge": "Lead" },
+    "bantu-flutter":     { "color": "#1e88e5", "badge": "Flutter" },
+    "bantu-api":         { "color": "#8e24aa", "badge": "API" },
+    "bantu-db":          { "color": "#f4511e", "badge": "DB" },
+    "bantu-secureapi":   { "color": "#3949ab", "badge": "Gateway" },
+    "bantu-web":         { "color": "#00897b", "badge": "Web" },
+    "bantu-qa":          { "color": "#43a047", "badge": "QA" },
+    "bantu-trace":       { "color": "#fb8c00", "badge": "Trace" },
+    "bantu-dispatch":    { "color": "#d81b60", "badge": "Dispatch" },
+    "Explore":           { "color": "#00acc1", "badge": "Explore" },
+    "Plan":              { "color": "#7cb342", "badge": "Plan" },
+    "general-purpose":   { "color": "#78909c", "badge": "General" },
+    "claude-code-guide": { "color": "#c2185b", "badge": "Guide" }
+  }
+}

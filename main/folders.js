@@ -1,0 +1,96 @@
+// Project folder choice: native dialog, path validation, and the quick list (config repos,
+// folders that already have Claude transcripts, recently used).
+const fs = require('fs');
+const path = require('path');
+const { dialog } = require('electron');
+const { PROJECTS_ROOT, ignoreRegex } = require('./watcher');
+
+const RECENT_MAX = 15;
+
+class Folders {
+  constructor(userDir, getConfig) {
+    this.recentPath = path.join(userDir, 'recent.json');
+    this.getConfig = getConfig;
+    this.cwdCache = new Map();
+  }
+
+  async pick(win, defaultPath) {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Choose a project folder for Claude',
+      defaultPath: defaultPath || undefined,
+      properties: ['openDirectory'],
+    });
+    if (r.canceled || !r.filePaths.length) return null;
+    return this.validate(r.filePaths[0]);
+  }
+
+  validate(p) {
+    const raw = String(p || '').trim().replace(/^"(.*)"$/, '$1');
+    if (!raw) return { ok: false, error: 'Enter a folder path.' };
+    try {
+      const full = fs.realpathSync.native(path.resolve(raw));
+      if (!fs.statSync(full).isDirectory()) return { ok: false, error: 'That path is a file, not a folder.' };
+      return { ok: true, path: full, name: path.basename(full) };
+    } catch {
+      return { ok: false, error: 'That folder does not exist.' };
+    }
+  }
+
+  recent() {
+    try { return JSON.parse(fs.readFileSync(this.recentPath, 'utf8')).filter((x) => typeof x === 'string'); } catch { return []; }
+  }
+
+  addRecent(p) {
+    const list = [p, ...this.recent().filter((x) => x.toLowerCase() !== p.toLowerCase())].slice(0, RECENT_MAX);
+    try { fs.writeFileSync(this.recentPath, JSON.stringify(list, null, 2)); } catch { /* non-fatal */ }
+    return list;
+  }
+
+  // A transcript folder name loses information (every ':' '\' '/' becomes '-'), so read the real
+  // cwd out of the newest transcript instead of decoding the name.
+  cwdOfProjectDir(dirName) {
+    if (this.cwdCache.has(dirName)) return this.cwdCache.get(dirName);
+    let cwd = null;
+    try {
+      const dir = path.join(PROJECTS_ROOT, dirName);
+      const newest = fs.readdirSync(dir)
+        .filter((n) => n.endsWith('.jsonl'))
+        .map((n) => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs }))
+        .sort((a, b) => b.t - a.t)[0];
+      if (newest) {
+        const fd = fs.openSync(path.join(dir, newest.n), 'r');
+        const buf = Buffer.alloc(65536);
+        const len = fs.readSync(fd, buf, 0, buf.length, 0);
+        fs.closeSync(fd);
+        const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(buf.toString('utf8', 0, len));
+        if (m) cwd = JSON.parse(`"${m[1]}"`);
+      }
+    } catch { /* unreadable project dir */ }
+    this.cwdCache.set(dirName, cwd);
+    return cwd;
+  }
+
+  known() {
+    const seen = new Set();
+    const out = [];
+    const add = (p, name, kind) => {
+      if (!p) return;
+      const key = p.toLowerCase().replace(/[\\/]+$/, '');
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ path: p, name: name || path.basename(p), kind, exists: fs.existsSync(p) });
+    };
+    for (const p of this.recent()) add(p, null, 'recent');
+    for (const r of this.getConfig().repos || []) add(r.path, r.name, 'repo');
+    const ignore = ignoreRegex(this.getConfig());
+    try {
+      for (const d of fs.readdirSync(PROJECTS_ROOT, { withFileTypes: true })) {
+        if (d.isDirectory() && !(ignore && ignore.test(d.name))) add(this.cwdOfProjectDir(d.name), null, 'claude');
+      }
+    } catch { /* no projects yet */ }
+    return out;
+  }
+}
+
+
+module.exports = { Folders };

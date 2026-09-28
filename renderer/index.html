@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'">
+  <title>Claude Agent Stage</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <button id="btnSidebar" class="icon-btn only-narrow" aria-label="Show sessions">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    </button>
+    <div class="brand">
+      <svg viewBox="0 0 120 132" aria-hidden="true"><rect x="21" y="24" width="78" height="52" rx="20" fill="#5c7cfa"/><rect x="31" y="33" width="58" height="34" rx="12" fill="#1c2230"/><circle cx="48" cy="49" r="5.5" fill="#7ce0ff"/><circle cx="72" cy="49" r="5.5" fill="#7ce0ff"/><rect x="29" y="80" width="62" height="40" rx="15" fill="#5c7cfa"/><line x1="60" y1="12" x2="60" y2="24" stroke="#5c7cfa" stroke-width="4"/><circle cx="60" cy="10" r="6" fill="#f59f00"/></svg>
+      <span class="name">Claude Agent Stage</span>
+    </div>
+
+    <div class="picker">
+      <button id="btnProject" class="btn picker-btn" aria-haspopup="true" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span id="projectLabel" class="label">All projects</span><span class="chev">▾</span>
+      </button>
+      <div id="projectMenu" class="menu" hidden>
+        <button id="btnBrowse" class="menu-item"><b>Select folder…</b><span class="sub">Opens the Windows folder picker and starts a chat there</span></button>
+        <form id="pathForm" class="path-form">
+          <input id="pathInput" type="text" placeholder="…or paste a folder path" spellcheck="false" aria-label="Folder path">
+          <button class="btn sm" type="submit">Use</button>
+        </form>
+        <div id="pathError" class="form-error"></div>
+        <hr>
+        <button class="menu-item" data-project=""><span class="grow"><span>All projects</span><span class="sub">Show every session</span></span></button>
+        <div class="menu-section">Recent &amp; known folders</div>
+        <div id="knownList"></div>
+      </div>
+    </div>
+
+    <button id="btnNewChat" class="btn primary">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      New chat
+    </button>
+    <div class="spacer"></div>
+    <div id="sourceChips" class="chips" aria-label="Session sources"></div>
+    <div class="picker">
+      <button id="btnSettings" class="icon-btn" aria-label="Settings" aria-haspopup="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      </button>
+      <div id="settingsMenu" class="menu right" hidden>
+        <div class="menu-row"><span>Theme</span><div class="seg" id="segTheme"><button data-v="system">System</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
+        <div class="menu-row"><span>Layout</span><div class="seg" id="segLayout"><button data-v="tree">Tree</button><button data-v="grid">Grid</button></div></div>
+        <div class="menu-row"><span>Characters</span><div class="seg" id="segSize"><button data-v="large">Large</button><button data-v="compact">Compact</button></div></div>
+        <label class="menu-row"><span>Show finished agents</span><input id="chkFinished" type="checkbox"></label>
+        <hr>
+        <button id="btnGallery" class="menu-item">State gallery (preview every character)</button>
+        <button id="btnOpenConfig" class="menu-item">Open config.json</button>
+        <button id="btnReloadConfig" class="menu-item">Reload config</button>
+        <hr>
+        <div id="aboutInfo" class="menu-row small muted" style="flex-direction:column;align-items:flex-start"></div>
+      </div>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Sessions">
+      <div class="side-head">
+        <input id="search" type="search" placeholder="Search sessions" aria-label="Search sessions">
+        <label><input id="activeOnly" type="checkbox"> Active only</label>
+      </div>
+      <div id="sessionList" class="session-list"></div>
+    </aside>
+
+    <section class="stage-wrap">
+      <div class="stage-head">
+        <button id="btnOverview" class="btn sm" hidden>← All sessions</button>
+        <div id="stageTitle" class="t">All sessions</div>
+        <div class="stage-tools" id="stageTools"></div>
+      </div>
+      <div id="stage" class="stage"></div>
+      <div id="legend" class="legend"></div>
+    </section>
+
+    <div id="resizer" class="resizer" role="separator" aria-label="Resize chat panel"></div>
+
+    <aside id="panel" class="panel" aria-label="Chat">
+      <div id="tabs" class="tabs" role="tablist"></div>
+      <div id="panelBody" class="panel-body"></div>
+    </aside>
+  </main>
+
+  <footer class="log-wrap">
+    <div class="log-head">
+      <button id="btnLog" class="ttl">▾ Activity</button>
+      <select id="logFilter" aria-label="Filter activity by state"><option value="">All states</option></select>
+      <label class="small muted"><input id="logSelected" type="checkbox"> Selected session only</label>
+    </div>
+    <div id="log" class="log"></div>
+  </footer>
+</div>
+
+<script src="mascot.js"></script>
+<script src="markdown.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
