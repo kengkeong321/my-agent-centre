@@ -160,6 +160,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 .seg button + button { border-left: 1px solid var(--border); }
 .seg button.on { background: var(--brand); color: var(--brand-ink); }
 
+.open-vs svg { width: 14px; height: 14px; }
 .chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .chip {
   display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px;
@@ -190,7 +191,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 .session-item .meta .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live { width: 9px; height: 9px; border-radius: 50%; background: var(--line); }
 .live.on { background: var(--ok); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent); animation: live 1.6s infinite; }
-.live.ask { background: var(--warn); animation: live 1s infinite; }
+/* --ask is the configured "Needs you" state color, set from config.json on load. */
+.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ask, var(--warn)) 60%, transparent); animation: live 1s infinite; }
 @keyframes live { 70% { box-shadow: 0 0 0 6px transparent; } }
 .src { font-size: 10.5px; font-weight: 650; letter-spacing: .03em; padding: 1px 6px; border-radius: 5px; background: var(--surface-3); color: var(--muted); text-transform: uppercase; }
 .src.vscode { background: color-mix(in srgb, #1e88e5 16%, var(--surface)); color: #1e88e5; }
@@ -582,6 +584,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 @media (max-width: 520px) {
   .topbar { padding: 8px 10px; gap: 6px; }
   .brand .name { display: none; }
+  .open-vs .label { display: none; }
   .picker-btn { max-width: 52vw; }
   .agent { width: 150px; }
 }

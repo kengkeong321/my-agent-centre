@@ -10,6 +10,9 @@ const { Folders } = require('./folders');
 
 app.setPath('userData', path.join(app.getPath('appData'), 'ClaudeAgentStage'));
 const USER_DIR = app.getPath('userData');
+// Same id as build.appId, so Windows groups and pins the window as this app.
+const APP_ID = 'com.bantu2u.claude-agent-stage';
+app.setAppUserModelId(APP_ID);
 const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
 
 let win = null;
@@ -147,6 +150,18 @@ function createWindow() {
     },
   });
   if (b.maximized) win.maximize();
+  // The portable exe runs from a temp folder that changes every build; point a taskbar pin at the
+  // portable exe itself so it keeps working after a rebuild.
+  const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
+  if (process.platform === 'win32' && portableExe) {
+    win.setAppDetails({
+      appId: APP_ID,
+      relaunchCommand: `"${portableExe}"`,
+      relaunchDisplayName: 'Claude Agent Stage',
+      appIconPath: portableExe,
+      appIconIndex: 0,
+    });
+  }
   win.once('ready-to-show', () => win.show());
   if (process.env.CAS_SCREENSHOT) devScreenshot(win);
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));

@@ -47,8 +47,8 @@
 
   "_rulesHelp": "Checked top to bottom, first match wins. match.tool = name or list, match.toolPrefix = start of the tool name, match.inputField + match.regex = test one input field (case-insensitive).",
   "stateRules": [
-    { "match": { "tool": ["AskUserQuestion"] }, "state": "needs-you" },
-    { "match": { "tool": ["ExitPlanMode", "EnterPlanMode", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"] }, "state": "planning" },
+    { "match": { "tool": ["AskUserQuestion", "ExitPlanMode"] }, "state": "needs-you" },
+    { "match": { "tool": ["EnterPlanMode", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"] }, "state": "planning" },
     { "match": { "tool": ["Read", "NotebookRead", "Skill"] }, "state": "reading" },
     { "match": { "tool": ["Grep", "Glob", "LS", "WebSearch", "WebFetch", "ToolSearch", "ListAgents"] }, "state": "searching" },
     { "match": { "tool": ["Edit", "MultiEdit", "NotebookEdit"] }, "state": "fixing" },

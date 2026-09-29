@@ -86,7 +86,8 @@
     sources: new Set(store.get('sources', ['vscode', 'cli'])),
     search: '',
     activeOnly: false,
-    activity: { key: null, view: null, timer: null, busy: false, again: false, open: new Set(), plans: [] },
+    // stick: the chat pane follows the newest item until the user scrolls up.
+    activity: { key: null, view: null, timer: null, busy: false, again: false, open: new Set(), plans: [], stick: true },
     stageTab: 'agents', // 'agents' or the id of a plan shown as a page in the stage
     zoom: 1, // Agents view zoom, set from storage in wireUi
     pan: { x: 0, y: 0 }, // Agents view offset in screen pixels; reset per session
@@ -150,11 +151,15 @@
 
   // What to draw: sessions fall back to "waiting" when the transcript goes quiet,
   // because a pending permission prompt in VS Code never reaches the transcript.
+  // Thinking is exempt until staleMinutes: a long think or reply writes nothing until it finishes,
+  // and a permission prompt only follows a tool call, never a think.
   function display(s, a, now) {
     const ui = S.cfg.ui;
     const quiet = now - a.ts;
-    if (isActiveState(a.state) && a.state !== 'needs-you' && quiet > (ui.idleSeconds || 20) * 1000) {
-      const stale = quiet > (ui.staleMinutes || 30) * 60000;
+    const staleMs = (ui.staleMinutes || 30) * 60000;
+    const limit = a.state === 'thinking' ? staleMs : (ui.idleSeconds || 20) * 1000;
+    if (isActiveState(a.state) && a.state !== 'needs-you' && quiet > limit) {
+      const stale = quiet > staleMs;
       return {
         state: 'waiting',
         detail: stale ? 'Asleep — no activity for a long time'
@@ -202,6 +207,16 @@
     const list = visibleSessions(now);
     renderSessionList(list, now);
     renderStage(list, now);
+    renderOpenVs();
+  }
+
+  // Top-bar "Open in VS Code": opens the selected session, only for VS Code sessions with a folder.
+  function renderOpenVs() {
+    const s = S.selected && S.sessions.get(S.selected);
+    const can = !!(s && s.source === 'vscode' && s.project);
+    const b = $('#btnOpenVs');
+    if (b.disabled !== !can) b.disabled = !can;
+    b.title = can ? `Open this session in VS Code (${baseName(s.project)})` : 'Select a VS Code session to open it';
   }
 
   function renderSessionList(list, now) {
@@ -632,6 +647,7 @@
       S.activity.key = s.key;
       S.activity.open = new Map();
       S.activity.plans = [];
+      S.activity.stick = true;
       S.stageTab = 'agents';
       S.pan = { x: 0, y: 0 };
       applyView();
@@ -756,8 +772,8 @@
     dirty();
 
     const oldBox = S.activity.view && S.activity.view.querySelector('.messages');
-    const wasBottom = !oldBox || oldBox.scrollHeight - oldBox.scrollTop - oldBox.clientHeight < 80;
     const oldTop = oldBox ? oldBox.scrollTop : 0;
+    if (!keepScroll) S.activity.stick = true;
     const now = Date.now();
     const box = el('div', { class: 'messages', 'aria-live': 'off' });
     if (r.error) box.append(el('div', { class: 'msg error', text: r.error }));
@@ -775,11 +791,24 @@
       el('div', { class: 'row small muted' },
         el('span', { class: `live${status === 'live' ? ' on' : status === 'ask' ? ' ask' : ''}` }),
         el('span', { text: `${status === 'idle' ? 'Idle' : 'Live'} · ${srcLabel} session · updates as its agents work` })));
+    if (S.activity.view && S.activity.view._ro) S.activity.view._ro.disconnect();
     S.activity.view = el('div', { class: 'chat' }, head, box);
     renderPanel();
+    // Follow the newest item while stuck; content that grows after the first frame (markdown,
+    // opened details) is caught by the observer. Scrolling up stops following, the bottom resumes it.
+    const toBottom = () => { box.scrollTop = box.scrollHeight; };
+    let settled = false;
+    box.addEventListener('scroll', () => {
+      if (settled) S.activity.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    });
+    const ro = new ResizeObserver(() => { if (S.activity.stick) toBottom(); });
+    ro.observe(box);
+    for (const c of box.children) ro.observe(c);
+    S.activity.view._ro = ro;
     requestAnimationFrame(() => {
-      box.scrollTop = wasBottom || !keepScroll ? box.scrollHeight : oldTop;
+      if (S.activity.stick) toBottom(); else box.scrollTop = oldTop;
       for (const sub of box.querySelectorAll('.subs')) sub.scrollTop = sub.scrollHeight;
+      requestAnimationFrame(() => { settled = true; });
     });
   }
 
@@ -939,6 +968,9 @@
   function applyInfo(info) {
     S.info = info;
     S.cfg = info.config;
+    const ask = ((S.cfg.states || {})['needs-you'] || {}).color;
+    if (ask) document.documentElement.style.setProperty('--ask', ask);
+    else document.documentElement.style.removeProperty('--ask');
     const problems = [info.configError].filter(Boolean);
     showBanner(problems.join('  ·  '));
     applyTheme();
@@ -965,6 +997,10 @@
       setProject(r.path);
     });
     $('#projectMenu').querySelector('[data-project=""]').addEventListener('click', () => setProject(null));
+    $('#btnOpenVs').addEventListener('click', () => {
+      const s = S.selected && S.sessions.get(S.selected);
+      if (s) openInVsCode(s);
+    });
     $('#btnSettings').addEventListener('click', (e) => {
       e.stopPropagation();
       const open = $('#settingsMenu').hidden;

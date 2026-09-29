@@ -63,7 +63,8 @@ login, API key or network access. Sessions from the last 12 hours appear automat
 | Hide the plan tab | Click its **×**. Bring it back with Settings (gear) → **Show hidden plan tabs**. |
 | Zoom | Ctrl + scroll, Ctrl + `+` / Ctrl + `-`, Ctrl + `0` to reset, or the buttons at the top right. |
 | Move around | Drag with the mouse, or scroll (Shift + scroll moves sideways). **Fit** centres the whole team. |
-| Answer a question | Click a robot that says **Needs you**; VS Code opens that session. |
+| Answer a question | Click a robot that says **Needs you**; VS Code opens that session. A question or a plan waiting for approval turns the session's dot in the left list the **Needs you** color. |
+| Open in VS Code | Select a VS Code session and click **Open in VS Code** in the top bar. |
 | Resize panels | Drag the edges between panels; double-click an edge to reset it. |
 
 A permission prompt in VS Code is not written to the session log, so an agent waiting on one shows as
@@ -81,7 +82,7 @@ Edit that copy, then use **Settings → Reload config**. **Settings → State ga
 | `agents` | Body color and badge for each agent type. |
 | `repos` | Folders pinned in the project picker. |
 | `watcher` | Look-back window, which sources to watch (`vscode`, `cli`, `sdk`), and a regex for ignored projects. |
-| `ui` | How long before a quiet agent shows "waiting", history length, default layout and size. |
+| `ui` | How long before a quiet agent shows "waiting" (`idleSeconds`; a thinking agent waits `staleMinutes`), history length, default layout and size. |
 
 For example, to give your own agents (`~/.claude/agents/my-api.md`, `my-qa.md`) their own colour and
 badge, and pin two project folders:
