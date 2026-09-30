@@ -189,7 +189,23 @@
     return { state: a.state, detail: a.detail };
   }
 
+  // A session marked inactive from its right-click menu draws as idle until newer activity arrives.
+  // Only the drawing changes: composeMode still reads rawStatus, so a busy session is never sent to twice.
   function sessionStatus(s, now) {
+    const st = rawStatus(s, now);
+    return st === 'live' && isMarkedInactive(s) ? 'idle' : st;
+  }
+  const isMarkedInactive = (s) => (store.get('inactiveSessions', {})[s.key] || -1) >= s.lastTs;
+  function markInactive(key, on) {
+    const s = S.sessions.get(key);
+    const marks = { ...store.get('inactiveSessions', {}) };
+    delete marks[key];
+    if (on && s) marks[key] = s.lastTs;
+    store.set('inactiveSessions', Object.fromEntries(Object.entries(marks).slice(-300)));
+    dirty();
+  }
+
+  function rawStatus(s, now) {
     if (pendingFor(s.sessionId)) return 'ask';
     let live = false;
     for (const a of s.agents.values()) {
@@ -248,7 +264,10 @@
       return;
     }
     sync(box, list, (it) => it.s.key, () => {
-      const b = el('button', { class: 'session-item', onclick: () => select(b.dataset.k) },
+      const b = el('button', {
+        class: 'session-item', onclick: () => select(b.dataset.k),
+        oncontextmenu: (e) => { e.preventDefault(); sessionMenu(e, b.dataset.k); },
+      },
         el('span', { class: 'live' }), el('span', { class: 'title' }), el('span', { class: 'appr', hidden: true, text: 'Approve' }), el('span', { class: 'count' }),
         el('div', { class: 'meta' }, el('span', { class: 'src' }), el('span', { class: 'txt' })));
       return b;
@@ -590,6 +609,21 @@
       AREAS.filter((a) => a !== area).map((a) => el('button', { class: 'menu-item', role: 'menuitem', onclick: () => { closeCtx(); moveTab(id, a); } }, `${AREA_NAMES[a]} area`)),
       el('hr'),
       el('button', { class: 'menu-item', role: 'menuitem', onclick: () => { closeCtx(); resetLayout(); } }, 'Reset layout'));
+    document.body.append(m);
+    const r = m.getBoundingClientRect();
+    if (r.right > window.innerWidth) m.style.left = `${Math.max(4, window.innerWidth - r.width - 4)}px`;
+    if (r.bottom > window.innerHeight) m.style.top = `${Math.max(4, window.innerHeight - r.height - 4)}px`;
+    m.querySelector('.menu-item').focus();
+  }
+  // Right-click on a session in the list: mark it inactive (or undo that).
+  function sessionMenu(e, key) {
+    const s = S.sessions.get(key);
+    if (!s) return;
+    closeCtx();
+    const marked = isMarkedInactive(s);
+    const m = el('div', { class: 'menu ctx', role: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` },
+      el('div', { class: 'menu-section', text: s.title || 'Untitled session' }),
+      el('button', { class: 'menu-item', role: 'menuitem', onclick: () => { closeCtx(); markInactive(key, !marked); } }, marked ? 'Mark active' : 'Mark inactive'));
     document.body.append(m);
     const r = m.getBoundingClientRect();
     if (r.right > window.innerWidth) m.style.left = `${Math.max(4, window.innerWidth - r.width - 4)}px`;
@@ -1475,7 +1509,7 @@
   // 'locked' — a terminal is busy in it and nothing can reach that process.
   function composeMode(t) {
     if (!t || !t.s || liveChat(t)) return 'app';
-    if (sessionStatus(t.s, Date.now()) === 'idle' && !pendingFor(t.sessionId)) return 'app';
+    if (rawStatus(t.s, Date.now()) === 'idle' && !pendingFor(t.sessionId)) return 'app';
     return t.s.source === 'vscode' && t.s.project ? 'vscode' : 'locked';
   }
 
