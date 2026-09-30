@@ -129,6 +129,8 @@ class Watcher extends EventEmitter {
     }
     const cwd = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(head);
     if (cwd) s.cwd = unescapeJson(cwd[1]);
+    const ep = /"entrypoint":"([^"]+)"/.exec(head);
+    if (ep && !s.entrypoint) s.entrypoint = ep[1];
   }
 
   poll() {
@@ -186,7 +188,9 @@ class Watcher extends EventEmitter {
     const { sessionId, projectKey, agentId } = f.ctx;
     const s = this.session(sessionId, projectKey);
     if (o.cwd) s.cwd = o.cwd;
-    if (o.entrypoint && agentId === 'main') s.entrypoint = o.entrypoint;
+    // The first entrypoint wins: a VS Code session continued from this app (entrypoint sdk-ts) stays
+    // a VS Code session instead of turning into a second, SDK copy of itself.
+    if (o.entrypoint && agentId === 'main' && !s.entrypoint) s.entrypoint = o.entrypoint;
     if (o.type === 'ai-title' && o.aiTitle) { s.aiTitle = o.aiTitle; this.emitSession(s); return; }
     if (o.type === 'custom-title' && o.customTitle) { s.customTitle = o.customTitle; this.emitSession(s); return; }
     if (o.type !== 'assistant' && o.type !== 'user') return;
@@ -259,7 +263,35 @@ class Watcher extends EventEmitter {
       const parent = sub.toolUseId && tools.get(sub.toolUseId);
       if (parent) parent.children = sub.items.slice(-limit);
     }
-    return { items: items.slice(-limit), truncated: items.length > limit, plans: this.plansOf(items) };
+    const models = raw.match(/"model":"(claude-[^"]+)"/g);
+    const model = models ? models[models.length - 1].slice(9, -1) : null;
+    return { items: items.slice(-limit), truncated: items.length > limit, plans: this.plansOf(items), sql: this.sqlOf(items), model };
+  }
+
+  // The SQL shown in the chat, oldest first: every sql code block in a reply, subagent replies included.
+  sqlOf(items) {
+    const out = [];
+    const seen = new Set();
+    const add = (e) => {
+      const key = e.sql.trim();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      out.push(e);
+    };
+    const walk = (list, agent) => {
+      list.forEach((it, i) => {
+        if (it.role === 'assistant') {
+          const re = /```sql[^\n]*\n([\s\S]*?)```/gi;
+          let m;
+          let n = 0;
+          while ((m = re.exec(it.text))) add({ id: `${agent}|${i}|${n++}`, kind: 'proposed', sql: m[1].trimEnd(), ts: it.ts, agent });
+        } else if (it.role === 'tool' && it.children) {
+          walk(it.children, (it.view && it.view.title) || 'subagent');
+        }
+      });
+    };
+    walk(items, 'Main agent');
+    return out;
   }
 
   // The session's plans, oldest first: each plan put up for approval, then any plan file whose
@@ -325,8 +357,7 @@ class Watcher extends EventEmitter {
             };
             const input = b.input || {};
             if (b.name === 'ExitPlanMode' && input.plan) t.plan = String(input.plan);
-            if (['Write', 'Edit', 'MultiEdit'].includes(b.name) && PLAN_FILE.test(input.file_path || '')) t.planPath = input.file_path;
-            tools.set(b.id, t);
+            if (['Write', 'Edit', 'MultiEdit'].includes(b.name) && PLAN_FILE.test(input.file_path || '')) t.planPath = input.file_path;            tools.set(b.id, t);
             items.push(t);
           }
         }

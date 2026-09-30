@@ -22,6 +22,14 @@
     "theme": "system"
   },
 
+  "_notifyHelp": "Windows toasts while the window is in the background. done = a session finished its turn, needsYou = it asks a question or waits for approval, errors = a chat run by this app failed. Settings can override these per machine.",
+  "notify": {
+    "done": true,
+    "needsYou": true,
+    "errors": true,
+    "sound": true
+  },
+
   "_reposHelp": "Folders pinned in the project picker, e.g. { \"name\": \"My API\", \"path\": \"C:\\\\code\\\\my-api\" }. Folders that already have Claude sessions are listed automatically.",
   "repos": [],
 

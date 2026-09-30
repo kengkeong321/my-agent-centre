@@ -1,14 +1,21 @@
 // Claude Agent Stage — Electron main process: window, IPC, and the event hub that forwards
 // what the transcript watcher sees to the page.
-const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, nativeTheme, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { loadConfig } = require('./config');
 const { makeClassifier } = require('./classify');
 const { Watcher } = require('./watcher');
 const { Folders } = require('./folders');
+const { Chats } = require('./claude');
+const { Flutter } = require('./flutter');
+const { Mirror } = require('./mirror');
+const { Updates } = require('./updates');
+const { Attachments } = require('./attachments');
+const { Notifier } = require('./notify');
 
-app.setPath('userData', path.join(app.getPath('appData'), 'ClaudeAgentStage'));
+// CAS_USER_DIR (dev aid) runs a second copy beside the installed one; the single-instance lock is per folder.
+app.setPath('userData', process.env.CAS_USER_DIR || path.join(app.getPath('appData'), 'ClaudeAgentStage'));
 const USER_DIR = app.getPath('userData');
 // Same id as build.appId, so Windows groups and pins the window as this app.
 const APP_ID = 'com.bantu2u.claude-agent-stage';
@@ -69,6 +76,36 @@ function onEvent(ev) {
 
 watcher.on('event', onEvent);
 
+// Built before the IPC and window exist; it looks them up when a toast is due.
+const notifier = new Notifier({
+  getConfig: () => config.notify,
+  getWindow: () => win,
+  icon: ICON_PATH,
+  sessionInfo: (id) => {
+    for (const s of hub.sessions.values()) if (s.sessionId === id) return s;
+    return null;
+  },
+});
+watcher.on('event', (ev) => notifier.onWatcherEvent(ev));
+
+const chats = new Chats();
+const flutter = new Flutter();
+const mirror = new Mirror();
+const updates = new Updates();
+const attachments = new Attachments(USER_DIR);
+const toPage = (ch) => (payload) => { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); };
+chats.on('chat', toPage('chat:event'));
+chats.on('permission', toPage('chat:permission'));
+chats.on('chat', (ev) => notifier.onChatEvent(ev));
+chats.on('permission', (p) => notifier.onPermission(p));
+chats.on('permission-done', toPage('chat:permission-done'));
+flutter.on('output', toPage('flutter:output'));
+flutter.on('state', toPage('flutter:state'));
+mirror.on('state', toPage('mirror:state'));
+updates.on('status', toPage('update:status'));
+updates.on('progress', toPage('update:progress'));
+updates.on('installed', toPage('update:installed'));
+
 function snapshot() {
   return {
     sessions: [...hub.sessions.values()],
@@ -95,14 +132,17 @@ function registerIpc() {
   // Brings the user to a VS Code session that is waiting on them. The extension's documented handler
   // (vscode://anthropic.claude-code/open?session=) only finds sessions of the workspace in the active
   // window, so the session's folder is opened/focused first, then the session tab.
-  ipcMain.handle('vscode:session', async (_e, { project, sessionId }) => {
+  // A prompt rides along in the same URI (the extension's /open takes session and prompt), which is how
+  // the app hands a message to a session VS Code is busy running.
+  ipcMain.handle('vscode:session', async (_e, { project, sessionId, prompt }) => {
     if (!/^[0-9a-f-]{36}$/i.test(String(sessionId || ''))) return { ok: false, error: 'Unknown session id.' };
     const v = folders.validate(project);
     if (!v.ok) return v;
+    const p = prompt ? `&prompt=${encodeURIComponent(String(prompt).slice(0, 8000))}` : '';
     try {
       await shell.openExternal(`vscode://file/${encodeURI(v.path.replace(/\\/g, '/'))}`);
       await new Promise((r) => setTimeout(r, 1500));
-      await shell.openExternal(`vscode://anthropic.claude-code/open?session=${encodeURIComponent(sessionId)}`);
+      await shell.openExternal(`vscode://anthropic.claude-code/open?session=${encodeURIComponent(sessionId)}${p}`);
       return { ok: true };
     } catch (e) {
       return { ok: false, error: `Could not open VS Code: ${e.message}` };
@@ -113,6 +153,54 @@ function registerIpc() {
     if (!win) return;
     const wc = win.webContents;
     wc.setZoomLevel(dir === 'reset' ? 0 : Math.max(-3, Math.min(3, wc.getZoomLevel() + (dir === 'in' ? 0.5 : -0.5))));
+  });
+
+  ipcMain.handle('chat:runtime', () => chats.runtime());
+  ipcMain.handle('chat:lists', async (_e, cwd) => {
+    try { return { ok: true, ...(await chats.lists(cwd)) }; } catch (e) { return { ok: false, error: e.message, models: [], commands: [] }; }
+  });
+  ipcMain.handle('chat:send', async (_e, req) => {
+    try { return await chats.send(req || {}); } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('chat:options', (_e, req) => chats.setOptions(req || {}));
+  ipcMain.handle('chat:interrupt', (_e, req) => chats.interrupt(req || {}));
+  ipcMain.handle('chat:reply', (_e, req) => chats.reply(req || {}));
+  ipcMain.handle('chat:state', () => chats.state());
+  ipcMain.handle('chat:control', (_e, req) => chats.control(req || {}));
+
+  // The sandboxed page has no clipboard module; Copy buttons go through here.
+  ipcMain.handle('clipboard:write', (_e, text) => { clipboard.writeText(String(text || '')); return true; });
+
+  // Taskbar flash while an approval waits and the window is in the background; focus clears it.
+  ipcMain.handle('window:attention', (_e, on) => {
+    if (win && !win.isDestroyed() && !win.isFocused()) win.flashFrame(!!on);
+  });
+  // The Settings menu's notification switches; config.json "notify" holds the defaults.
+  ipcMain.handle('notify:prefs', (_e, p) => { notifier.setPrefs(p); return true; });
+
+  ipcMain.handle('flutter:detect', (_e, cwd) => flutter.detect(cwd));
+  ipcMain.handle('flutter:devices', (_e, cwd) => flutter.devices(cwd));
+  ipcMain.handle('flutter:cleanGet', (_e, cwd) => flutter.cleanGet(cwd));
+  ipcMain.handle('flutter:run', (_e, { cwd, deviceId }) => flutter.launch(cwd, deviceId));
+  ipcMain.handle('flutter:input', (_e, { cwd, key }) => flutter.input(cwd, key));
+  ipcMain.handle('flutter:stop', (_e, cwd, channel) => flutter.stop(cwd, channel));
+  ipcMain.handle('flutter:logs', (_e, { cwd, deviceId }) => flutter.logs(cwd, deviceId));
+  ipcMain.handle('mirror:start', (_e, { deviceId, name }) => mirror.start(deviceId, name));
+  ipcMain.handle('mirror:stop', (_e, deviceId) => mirror.stop(deviceId));
+  ipcMain.handle('mirror:running', () => mirror.running());
+
+  ipcMain.handle('update:status', () => updates.status(false));
+  ipcMain.handle('update:check', () => updates.poll(true));
+  ipcMain.handle('update:run', () => updates.upgrade());
+
+  ipcMain.handle('attach:save', (_e, item) => {
+    try { return attachments.save(item || {}); } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('attach:info', (_e, p) => attachments.info(String(p || '')));
+  ipcMain.handle('attach:open', (_e, p) => {
+    const i = attachments.info(String(p || ''));
+    if (i.ok) shell.showItemInFolder(i.path);
+    return i;
   });
 
   ipcMain.handle('config:open', () => shell.openPath(cfgInfo.path));
@@ -191,6 +279,7 @@ function createWindow() {
       win.hide();
     }
   });
+  win.on('focus', () => { win.flashFrame(false); updates.onFocus(); });
   win.on('closed', () => { win = null; });
 }
 
@@ -233,10 +322,16 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     createTray();
     watcher.start();
+    updates.start();
+    attachments.prune();
   });
   app.on('before-quit', () => {
     quitting = true;
     watcher.stop();
+    chats.closeAll();
+    flutter.stopAll();
+    mirror.stopAll();
+    updates.stop();
   });
   app.on('window-all-closed', () => app.quit());
 }

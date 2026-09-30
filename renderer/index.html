@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'">
   <title>Claude Agent Stage</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <div class="shell">
   <header class="topbar">
-    <button id="btnSidebar" class="icon-btn only-narrow" aria-label="Show sessions">
+    <button id="btnSidebar" class="icon-btn" aria-label="Toggle sidebar" aria-pressed="true" title="Toggle sidebar (Ctrl+B)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
     </button>
     <div class="brand">
@@ -42,6 +42,7 @@
       <span class="label">Open in VS Code</span>
     </button>
     <div id="sourceChips" class="chips" aria-label="Session sources"></div>
+    <button id="btnUpdate" class="update-pill" hidden></button>
     <div class="picker">
       <button id="btnSettings" class="icon-btn" aria-label="Settings" aria-haspopup="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
@@ -51,11 +52,16 @@
         <div class="menu-row"><span>Layout</span><div class="seg" id="segLayout"><button data-v="tree">Tree</button><button data-v="grid">Grid</button></div></div>
         <div class="menu-row"><span>Characters</span><div class="seg" id="segSize"><button data-v="large">Large</button><button data-v="compact">Compact</button></div></div>
         <label class="menu-row"><span>Show finished agents</span><input id="chkFinished" type="checkbox"></label>
+        <label class="menu-row"><span>Notify when a session finishes</span><input id="chkNotify-done" type="checkbox"></label>
+        <label class="menu-row"><span>Notify when Claude needs you</span><input id="chkNotify-needsYou" type="checkbox"></label>
+        <label class="menu-row"><span>Notification sound</span><input id="chkNotify-sound" type="checkbox"></label>
         <hr>
         <button id="btnGallery" class="menu-item">State gallery (preview every character)</button>
         <button id="btnOpenConfig" class="menu-item">Open config.json</button>
         <button id="btnReloadConfig" class="menu-item">Reload config</button>
         <button id="btnShowPlans" class="menu-item">Show hidden plan tabs</button>
+        <button id="btnResetLayout" class="menu-item">Reset layout (tabs back to their default areas)</button>
+        <button id="btnCheckUpdate" class="menu-item"><span class="grow"><span>Check for Claude update</span><span id="updateInfo" class="sub"></span></span></button>
         <hr>
         <div id="aboutInfo" class="menu-row small muted" style="flex-direction:column;align-items:flex-start"></div>
       </div>
@@ -64,44 +70,77 @@
 
   <div id="banner" class="banner" hidden></div>
 
-  <main class="layout">
-    <aside id="sidebar" class="sidebar" aria-label="Sessions">
+  <!-- Dock: four areas, each a tab bar over a body. Panels live in #panelPool until the layout
+       (app.js, renderDock) moves them into an area; dragging a tab moves the panel. -->
+  <main id="dock" class="layout">
+    <section class="area" data-area="left" aria-label="Left area">
+      <div class="dock-tabs" role="tablist"></div>
+      <div class="area-body"></div>
+    </section>
+    <div id="resizerSide" class="resizer" data-edge="left" role="separator" aria-label="Resize the left area" title="Drag to resize · double-click to reset"></div>
+    <section class="area" data-area="center" aria-label="Middle area">
+      <div class="dock-tabs" role="tablist"></div>
+      <div class="area-body"></div>
+    </section>
+    <div id="resizer" class="resizer" data-edge="right" role="separator" aria-label="Resize the right area" title="Drag to resize · double-click to reset"></div>
+    <section class="area" data-area="right" aria-label="Right area">
+      <div class="dock-tabs" role="tablist"></div>
+      <div class="area-body"></div>
+    </section>
+  </main>
+
+  <footer class="log-wrap">
+    <div id="resizerLog" class="resizer row" role="separator" aria-label="Resize the bottom area" title="Drag to resize · double-click to reset"></div>
+    <section class="area" data-area="bottom" aria-label="Bottom area">
+      <div class="dock-head">
+        <button id="btnLog" class="ttl chev" aria-label="Collapse the bottom area">▾</button>
+        <div class="dock-tabs" role="tablist"></div>
+      </div>
+      <div class="area-body"></div>
+    </section>
+  </footer>
+
+  <div id="panelPool" hidden>
+    <div class="dpanel sidebar" id="sidebar" data-panel="sessions">
       <div class="side-head">
+        <button id="btnNewSession" class="btn primary sm" title="Start a new Claude session in a folder">＋ New session</button>
         <input id="search" type="search" placeholder="Search sessions" aria-label="Search sessions">
         <label><input id="activeOnly" type="checkbox"> Active only</label>
       </div>
       <div id="sessionList" class="session-list"></div>
-    </aside>
+    </div>
 
-    <div id="resizerSide" class="resizer" role="separator" aria-label="Resize sessions list" title="Drag to resize · double-click to reset"></div>
-
-    <section class="stage-wrap">
+    <div class="dpanel stage-wrap" data-panel="agents">
       <div class="stage-head">
         <button id="btnOverview" class="btn sm" hidden>← All sessions</button>
         <div id="stageTitle" class="t">All sessions</div>
         <div class="stage-tools" id="stageTools"></div>
       </div>
-      <div id="stageTabs" class="stage-tabbar" hidden><div class="stage-tabs" role="tablist" aria-label="Stage view"></div></div>
       <div id="stage" class="stage"></div>
       <div id="legend" class="legend"></div>
-    </section>
-
-    <div id="resizer" class="resizer" role="separator" aria-label="Resize activity panel" title="Drag to resize · double-click to reset"></div>
-
-    <aside id="panel" class="panel" aria-label="Live activity">
-      <div id="panelBody" class="panel-body"></div>
-    </aside>
-  </main>
-
-  <footer class="log-wrap">
-    <div id="resizerLog" class="resizer row" role="separator" aria-label="Resize activity log" title="Drag to resize · double-click to reset"></div>
-    <div class="log-head">
-      <button id="btnLog" class="ttl">▾ Activity</button>
-      <select id="logFilter" aria-label="Filter activity by state"><option value="">All states</option></select>
-      <label class="small muted"><input id="logSelected" type="checkbox"> Selected session only</label>
     </div>
-    <div id="log" class="log"></div>
-  </footer>
+
+    <div class="dpanel page-panel" data-panel="plan"><div id="planView" class="stage page-view"></div></div>
+    <div class="dpanel page-panel" data-panel="sql"><div id="sqlView" class="stage page-view"></div></div>
+
+    <div class="dpanel panel-body" id="panelBody" data-panel="chat">
+      <div id="panelView" class="panel-view"></div>
+      <div id="composerSlot"></div>
+    </div>
+
+    <div class="dpanel log-panel" data-panel="activity">
+      <div class="panel-tools">
+        <select id="logFilter" aria-label="Filter activity by state"><option value="">All states</option></select>
+        <label class="small muted"><input id="logSelected" type="checkbox"> Selected session only</label>
+      </div>
+      <div id="log" class="log"></div>
+    </div>
+
+    <div class="dpanel log-panel" data-panel="flutter">
+      <div id="flutterBar" class="panel-tools fl-bar"></div>
+      <pre id="flutterLog" class="log fl-log"></pre>
+    </div>
+  </div>
 </div>
 
 <script src="mascot.js"></script>
