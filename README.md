@@ -1,7 +1,7 @@
 # Claude Agent Stage
 
 A Windows desktop app that shows every Claude Code agent as an animated robot, so you can watch what
-each one is doing, live. It is watch-only: it never starts, prompts or changes a Claude session.
+each one is doing, live, chat with a session from the app, and browse and edit the session's files.
 
 - **A robot per agent.** The main agent and every subagent it starts appear as a tree of robots. Each
   robot's pose and colour show what it is doing right now: reading, searching, fixing, running, testing,
@@ -12,7 +12,19 @@ each one is doing, live. It is watch-only: it never starts, prompts or changes a
 - **Plans as pages.** When a session has a plan, a tab above the robots opens it as a formatted page.
 - **Zoom and move.** Ctrl + scroll or Ctrl + `+`/`-` zooms the robots, dragging moves them, and **Fit**
   shows the whole team.
-- **Jump to VS Code.** When a robot says **Needs you**, click it to open that session in VS Code and answer.
+- **Answer from the app.** With the approvals bridge on, a plan waiting for approval, a question, or a
+  permission prompt from a VS Code or terminal session shows up as a card in the chat panel and on the
+  plan page, with the same buttons as a chat started here. VS Code keeps showing its own prompt too;
+  the first answer wins. Click a robot that says **Needs you** to get to the card.
+- **Explorer and editor.** The first icon in the activity bar opens the selected session's folder as a
+  file tree with git badges (M, U, A…), like VS Code's Explorer. Click a file to open it in an editor tab
+  (Monaco, the editor VS Code is built on), edit, and save with Ctrl+S. Right-click for New File, New
+  Folder, Rename, Delete (Recycle Bin), Open in VS Code, Reveal in File Explorer and Copy Path. The tree
+  and the badges refresh by themselves when files change on disk.
+- **Keeps the tools current.** Checks the Marketplace for the Claude extension and VS Code's update
+  service for VS Code itself; a dot at the bottom of the activity bar means something can be updated. A
+  new VS Code is downloaded into VS Code's own update cache and installed beside the running copy by
+  itself; restart VS Code to switch, or let the app do it from the Updates window.
 
 ## Access
 
@@ -51,24 +63,35 @@ first (the VS Code extension sets it): `Remove-Item Env:ELECTRON_RUN_AS_NODE` in
 - Claude Code, used on the same computer, in the VS Code extension or the CLI.
 
 The app only reads the session logs Claude Code writes under `%USERPROFILE%\.claude\projects`. It needs no
-login, API key or network access. Sessions from the last 12 hours appear automatically.
+login or API key. Its only network calls are the update checks: VS Code's update service
+(`update.code.visualstudio.com`, plus the download of a new VS Code setup) and the Visual Studio
+Marketplace (the Claude extension). Sessions from the last 12 hours appear automatically.
 
 ## Using it
 
 | To | Do this |
 |---|---|
-| Watch a session | Click it in the left list. Its robots show in the middle; its steps show on the right. |
-| Filter by project | Use the folder button at the top: pick a listed folder, paste a path and press Enter, or **Choose folder…**. |
-| Open the plan | Click the plan tab above the robots. Only the newest plan has a tab. |
-| Hide the plan tab | Click its **×**. Bring it back with Settings (gear) → **Show hidden plan tabs**. |
+| Watch a session | Click the clock at the top right of the chat and pick it (type to search). It opens as a tab. |
+| See the robots | Click **Agents** at the top of the chat, or the "N agents" pill under the text box: the Agents view opens in its own window and follows the selected session. |
+| Filter by project | The folder button inside the sessions pop-up: pick a listed folder, paste a path and press Enter, or **Choose folder…**. |
+| Reorder tabs | Drag a tab to where you want it. |
+| Open the plan or SQL | Click **Plan** or **SQL** at the top of the chat; each opens as a pop-up (Esc or Close closes it). Only the newest plan is shown. |
+| Session tabs | Every session you open gets a tab in the strip, like VS Code editors. Close one with its **×**; the session stays in the list. |
 | Zoom | Ctrl + scroll, Ctrl + `+` / Ctrl + `-`, Ctrl + `0` to reset, or the buttons at the top right. |
 | Move around | Drag with the mouse, or scroll (Shift + scroll moves sideways). **Fit** centres the whole team. |
-| Answer a question | Click a robot that says **Needs you**; VS Code opens that session. A question or a plan waiting for approval turns the session's dot in the left list the **Needs you** color. |
-| Open in VS Code | Select a VS Code session and click **Open in VS Code** in the top bar. |
-| Resize panels | Drag the edges between panels; double-click an edge to reset it. |
+| Answer a question or approve a plan | Click a robot that says **Needs you**: with the approvals bridge on, the chat panel opens on the card (Allow / Deny, the plan buttons, or the question's options); without it, VS Code opens that session. A prompt turns the session's dot in the left list the **Needs you** color. **Answer in VS Code instead ↗** on a card drops it here and jumps to VS Code. |
+| Approvals bridge | Settings → **Answer VS Code / terminal prompts here** (offered once on first start). It writes one `PermissionRequest` hook of type `http` into `~/.claude/settings.json`, pointing at this app on `127.0.0.1:47811`; switching it off removes exactly that entry. Claude Code POSTs each prompt to the app and takes the first answer, from here or from VS Code. With the app closed the POST fails at once and VS Code prompts as before. Chats started in this app never go through it. `config.json` → `bridge` sets the port, which hosts to take prompts from, and how long a prompt is held. |
+| Open in VS Code | Select a VS Code session and click the **↗** button at the top right. |
+| Side panel | The top icon on the left opens the Explorer; click it again (or press Ctrl+B) to collapse the panel. Drag its edge to resize; double-click the edge to reset. |
+| Bottom panel | The Activity and Flutter icons open under the editor, like VS Code's panel. Each opened view is a tab there; the tab's **×** closes that view, and the panel collapses when the last tab closes. The **×** at the right end (or Ctrl+J, or the open icon) only hides the panel; its tabs come back next time. Drag its top edge to resize; double-click the edge to reset. The Flutter icon is always there; its panel says so when the selected folder has no `pubspec.yaml`. |
+| Explorer | Ctrl+Shift+E opens it on the selected session's folder. Click a folder to expand it, a file to preview it (italic tab; double-click or edit to keep it). Arrow keys move, F2 renames, Delete moves to the Recycle Bin, right-click for the full menu. |
+| Edit a file | Type in the editor tab and press Ctrl+S. A dot on the tab means unsaved changes; closing asks to save. If the file changed on disk meanwhile, a bar offers Reload or Overwrite. |
+| Tab shortcuts | Ctrl+W closes the active tab, Ctrl+T starts a new session, Ctrl+1 … Ctrl+9 jump to a tab by position (Ctrl+9 is the last one). |
+| Update VS Code | The dot at the bottom of the activity bar, or Settings → **Check for VS Code update**. **Update VS Code** downloads the new version and installs it beside the current one while VS Code keeps running; **Restart VS Code to finish** closes VS Code (open files come back) and reopens it on the new version. With **Update VS Code automatically** on (the default), the download and install happen by themselves and only the restart is left to you. System-wide and zip installs get a download link instead. |
 
-A permission prompt in VS Code is not written to the session log, so an agent waiting on one shows as
-**Waiting** ("Quiet — waiting for approval…"), not **Needs you**, and is not clickable.
+A permission prompt in VS Code is not written to the session log. With the approvals bridge off, an
+agent waiting on one shows as **Waiting** ("Quiet — waiting for approval…"), not **Needs you**, and is
+not clickable; with it on, the prompt reaches the app and the agent shows **Needs you**.
 
 ## Customize
 
@@ -82,7 +105,8 @@ Edit that copy, then use **Settings → Reload config**. **Settings → State ga
 | `agents` | Body color and badge for each agent type. |
 | `repos` | Folders pinned in the project picker. |
 | `watcher` | Look-back window, which sources to watch (`vscode`, `cli`, `sdk`), and a regex for ignored projects. |
-| `ui` | How long before a quiet agent shows "waiting" (`idleSeconds`; a thinking agent waits `staleMinutes`), history length, default layout and size. |
+| `ui` | How long before a quiet agent shows "waiting" (`idleSeconds`; a thinking agent waits `staleMinutes`), history length, default robot layout and size. |
+| `vscode` | `autoUpdate`: download and install new stable VS Code releases by themselves (Windows user setup only; the app never closes VS Code on its own). Settings can override it per machine. |
 
 For example, to give your own agents (`~/.claude/agents/my-api.md`, `my-qa.md`) their own colour and
 badge, and pin two project folders:
@@ -109,7 +133,8 @@ and attaches it to a Release for that tag. Collaborators can then download it.
 ## Layout
 
 ```text
-main/       Electron main: watcher.js (transcript tailing + activity pane data), interpret.js, classify.js, folders.js
+main/       Electron main: watcher.js (transcript tailing + activity pane data), interpret.js, classify.js, folders.js,
+            updates.js (Claude extension updates), vscode.js (VS Code detection and update)
 renderer/   index.html, styles.css, mascot.js (SVG character), markdown.js, app.js
 scripts/    make-icon.js (regenerates build/icon.png)
 ```

@@ -49,6 +49,15 @@
     const name = m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}` : String(id);
     return one ? `${name} (1M)` : name;
   }
+  // Compact age for the sessions list: now, 8m, 18h, 2d.
+  function ago(ts) {
+    if (!ts) return '';
+    const s = Math.floor((Date.now() - ts) / 1000);
+    if (s < 60) return 'now';
+    if (s < 3600) return `${Math.floor(s / 60)}m`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h`;
+    return `${Math.floor(s / 86400)}d`;
+  }
   const fmtClock = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
   function hashColor(str) {
     let h = 0;
@@ -84,6 +93,10 @@
     { id: 'sdk', label: 'SDK' },
   ];
 
+  // Agents mode: this page runs in the separate Agents window (?view=agents&session=key) and shows
+  // only the Agents panel. It never writes the shell state the main window relies on.
+  const A = (() => { const q = new URLSearchParams(location.search); return { mode: q.get('view') === 'agents', key: q.get('session') || null }; })();
+
   const S = {
     info: null,
     cfg: null,
@@ -92,15 +105,15 @@
     project: store.get('project', null),
     sources: new Set(store.get('sources', ['vscode', 'cli'])),
     search: '',
-    activeOnly: false,
     // stick: the chat pane follows the newest item until the user scrolls up.
     activity: { key: null, view: null, timer: null, busy: false, again: false, open: new Set(), plans: [], sql: [], model: null, stick: true },
-    layout: null, // dock layout: which panel tabs sit in which area (see Dock)
+    ui: null, // shell: which side view is open and which editor tab is active (see Shell)
+    popup: null, // 'plan' | 'sql' while that page is open as a pop-up
     zoom: 1, // Agents view zoom, set from storage in wireUi
     pan: { x: 0, y: 0 }, // Agents view offset in screen pixels; reset per session
     log: [],
     logFilter: '',
-    logSelected: false,
+    logSelected: true, // the Activity panel starts on the selected session only (the checkbox is checked in index.html)
     known: [],
   };
 
@@ -108,7 +121,7 @@
     const v = store.get(k, null);
     if (v != null) return v;
     const ui = (S.cfg && S.cfg.ui) || {};
-    return { theme: ui.theme || 'system', layout: ui.layout || 'tree', size: ui.mascotSize || 'large', showFinished: ui.showFinished !== false }[k];
+    return { layout: ui.layout || 'tree', size: ui.mascotSize || 'large', showFinished: ui.showFinished !== false }[k];
   };
   // Notification switches: config.json "notify" is the default, the Settings menu overrides per machine.
   const NOTIFY_KEYS = ['done', 'needsYou', 'sound'];
@@ -118,6 +131,13 @@
     return ((S.cfg && S.cfg.notify) || {})[k] !== false;
   };
   const sendNotifyPrefs = () => window.stage.notifyPrefs(Object.fromEntries(NOTIFY_KEYS.map((k) => [k, notifyPref(k)])));
+  // Same for VS Code's automatic update: config.json "vscode.autoUpdate" is the default, Settings overrides.
+  const vsPref = () => {
+    const v = store.get('vscode.autoUpdate', null);
+    if (v != null) return v;
+    return ((S.cfg && S.cfg.vscode) || {}).autoUpdate !== false;
+  };
+  const sendVsPrefs = () => window.stage.vscode.prefs({ autoUpdate: vsPref() });
 
   function stateDef(name) {
     const d = S.cfg.states[name];
@@ -169,6 +189,10 @@
   // Thinking is exempt until staleMinutes: a long think or reply writes nothing until it finishes,
   // and a permission prompt only follows a tool call, never a think.
   function display(s, a, now) {
+    // A prompt this app holds for this agent — its own chat's, or one bridged from VS Code / a
+    // terminal — is "needs you" however quiet the transcript is.
+    const held = heldFor(s.sessionId, a.id);
+    if (held) return { state: 'needs-you', detail: `${held.tool} — answer in the chat panel` };
     const ui = S.cfg.ui;
     const quiet = now - a.ts;
     const staleMs = (ui.staleMinutes || 30) * 60000;
@@ -224,7 +248,6 @@
       if (S.project && normPath(s.project) !== normPath(S.project)) continue;
       if (q && !`${s.title || ''} ${s.project || ''}`.toLowerCase().includes(q)) continue;
       const status = sessionStatus(s, now);
-      if (S.activeOnly && status === 'idle') continue;
       out.push({ s, status });
     }
     const rank = { ask: 0, live: 1, idle: 2 };
@@ -245,16 +268,19 @@
     renderSessionList(list, now);
     renderStage(list, now);
     renderOpenVs();
+    renderTitleRow();
     updateComposer();
   }
 
-  // Top-bar "Open in VS Code": opens the selected session, only for VS Code sessions with a folder.
+  // Tab-strip "Open in VS Code": the active file tab, or the selected session (VS Code sessions with a
+  // folder only).
   function renderOpenVs() {
+    const file = S.ui && editorTab() === 'editor' ? S.ui.file : null;
     const s = S.selected && S.sessions.get(S.selected);
-    const can = !!(s && s.source === 'vscode' && s.project);
+    const can = !!file || !!(s && s.source === 'vscode' && s.project);
     const b = $('#btnOpenVs');
     if (b.disabled !== !can) b.disabled = !can;
-    b.title = can ? `Open this session in VS Code (${baseName(s.project)})` : 'Select a VS Code session to open it';
+    b.title = file ? `Open ${baseName(file)} in VS Code` : can ? `Open this session in VS Code (${baseName(s.project)})` : 'Select a VS Code session to open it';
   }
 
   function renderSessionList(list, now) {
@@ -263,32 +289,29 @@
       box.replaceChildren(el('div', { class: 'empty', text: S.sessions.size ? 'No sessions match these filters.' : 'No Claude sessions in the last few hours yet.' }));
       return;
     }
+    // One row per session: status dot, title, folder, age. Clicking opens it as a tab and closes the pop-up.
     sync(box, list, (it) => it.s.key, () => {
       const b = el('button', {
-        class: 'session-item', onclick: () => select(b.dataset.k),
+        class: 'session-item', onclick: () => { select(b.dataset.k); showChatTab(); closeMenus(); },
         oncontextmenu: (e) => { e.preventDefault(); sessionMenu(e, b.dataset.k); },
       },
-        el('span', { class: 'live' }), el('span', { class: 'title' }), el('span', { class: 'appr', hidden: true, text: 'Approve' }), el('span', { class: 'count' }),
-        el('div', { class: 'meta' }, el('span', { class: 'src' }), el('span', { class: 'txt' })));
+        el('span', { class: 'dot' }), el('span', { class: 'title' }), el('span', { class: 'appr', hidden: true, text: 'Approve' }),
+        el('span', { class: 'folder' }), el('span', { class: 'age' }));
       return b;
     }, (node, it) => {
       const s = it.s;
       toggle(node, 'sel', S.selected === s.key);
-      const live = node.querySelector('.live');
-      toggle(live, 'on', it.status === 'live');
-      toggle(live, 'ask', it.status === 'ask');
+      const dot = node.querySelector('.dot');
+      toggle(dot, 'on', it.status === 'live');
+      toggle(dot, 'ask', it.status === 'ask');
       setText(node.querySelector('.title'), s.title || 'Untitled session');
       const appr = node.querySelector('.appr');
       const waiting = pendingFor(s.sessionId);
       if (appr.hidden !== !waiting) appr.hidden = !waiting;
       appr.title = waiting ? `${waiting} approval${waiting > 1 ? 's' : ''} waiting in this app` : '';
-      const working = [...s.agents.values()].filter((a) => isActiveState(display(s, a, now).state)).length;
-      setText(node.querySelector('.count'), s.agents.size > 1 ? `${working}/${s.agents.size}` : '');
-      const src = node.querySelector('.src');
-      setText(src, (SOURCES.find((x) => x.id === s.source) || { label: s.source }).label);
-      src.className = `src ${s.source}`;
-      setText(node.querySelector('.txt'), `${baseName(s.project)} · ${timeAgo(s.lastTs)}`);
-      node.title = s.project || '';
+      setText(node.querySelector('.folder'), baseName(s.project));
+      setText(node.querySelector('.age'), ago(s.lastTs));
+      node.title = `${s.project || ''}${s.project ? ' · ' : ''}${(SOURCES.find((x) => x.id === s.source) || { label: s.source }).label} · ${timeAgo(s.lastTs)}`;
     });
   }
 
@@ -304,7 +327,7 @@
     if (plan) alertPlan(plan);
     if (plan && shown('plan')) { markPlanSeen(plan); renderPlan($('#planView'), plan); }
     if (sql.length && shown('sql')) { markSqlSeen(s, sql.length); renderSql($('#sqlView'), sql); }
-    renderDock();
+    renderShell();
     if (!shown('agents')) return;
     $('#stageTools').hidden = !s;
     toggle(stage, 'canvas', !!s);
@@ -319,189 +342,281 @@
     renderSession(stage, s, now);
   }
 
-  // ───── Dock: movable tabs ────────────────────────────────────────────────────
-  // Every panel is a tab in one of four areas. Dragging a tab onto another area (or its right-click
-  // menu) moves it there, and the layout is remembered. Plan, SQL and Flutter only show a tab when the
-  // selected session has something for them; an area with no tabs leaves the grid.
-  const AREAS = ['left', 'center', 'right', 'bottom'];
-  const AREA_NAMES = { left: 'Left', center: 'Middle', right: 'Right', bottom: 'Bottom' };
-  const DEFAULT_LAYOUT = {
-    left: ['sessions'], center: ['chat', 'agents', 'plan', 'sql'], right: [], bottom: ['activity', 'flutter'],
-    active: { left: 'sessions', center: 'chat', bottom: 'activity' },
-  };
-
+  // ───── Shell: activity bar, side panel, editor tabs ────────────────────────────────────
+  // A fixed VS Code-style shell. Explorer, Activity and Flutter are side views picked in the activity
+  // bar (one at a time; its icon collapses the panel); Chat, Agents, Plan and SQL are tabs in the editor
+  // area. Plan, SQL and Flutter only appear when the selected session has something for them.
   const curSession = () => (S.selected && S.sessions.get(S.selected)) || null;
   function visiblePlan() {
     const s = curSession();
     if (!s || S.activity.key !== s.key) return null;
     const p = S.activity.plans[S.activity.plans.length - 1];
-    return p && !store.get('hiddenPlans', []).includes(p.id) ? p : null;
+    if (p) return p;
+    // A plan this app's chat is waiting on, before the watcher has parsed its transcript line.
+    const ask = planAsk();
+    if (!ask || !ask.plan) return null;
+    return { id: `ask:${ask.reqId}`, text: ask.plan, title: planTitleOf(ask.plan), ts: ask.ts || null, kind: 'plan', status: 'Awaiting approval' };
   }
+  const planTitleOf = (text) => ((/^#\s+(.+)$/m.exec(text || '') || [])[1] || 'Plan').trim();
   const curSql = () => { const s = curSession(); return s && S.activity.key === s.key ? S.activity.sql : []; };
 
   const PANELS = {
-    sessions: { label: () => 'Sessions', icon: 'list' },
-    chat: { label: () => 'Chat', icon: 'chat' },
-    agents: { label: () => 'Agents', icon: 'agents' },
-    plan: {
-      label: () => (visiblePlan() || {}).title || 'Plan', icon: 'doc', closable: true,
-      visible: () => !!visiblePlan(),
-      title: () => { const p = visiblePlan(); return p ? `${p.title} · ${p.status}` : 'Plan'; },
-      flags: () => { const p = visiblePlan(); return p ? [planFlag(p), p.status === 'Awaiting approval' ? 'ask' : null] : []; },
-    },
-    sql: {
-      label: () => `SQL (${curSql().length})`, icon: 'db', title: () => 'SQL written in this chat',
-      visible: () => curSql().length > 0,
-      flags: () => { const n = curSql().length - sqlSeen(curSession()); return [n > 0 ? `${n} NEW` : null]; },
-    },
-    activity: { label: () => 'Activity', icon: 'pulse' },
-    flutter: { label: () => 'Flutter', icon: 'phone', visible: () => !!F.on },
+    chat: { label: () => 'Claude Code', icon: 'claude', where: 'tab' },
+    agents: { label: () => 'Agents', icon: 'agents', where: 'tab', visible: () => A.mode }, // shown only in the Agents window
+    // A file opened from the Explorer: one Monaco editor behind every file tab (see Editor).
+    editor: { label: () => 'Editor', icon: 'doc', where: 'tab', visible: () => fileTabs().length > 0 },
+    // Plan and SQL open as pop-ups from the buttons in the chat's title row.
+    plan: { label: () => (visiblePlan() || {}).title || 'Plan', icon: 'doc', where: 'popup', visible: () => !!visiblePlan() },
+    sql: { label: () => 'SQL written in this chat', icon: 'db', where: 'popup', visible: () => curSql().length > 0 },
+    explorer: { label: () => 'Explorer', icon: 'files', where: 'side' },
+    // Activity and Flutter open in the bottom panel under the editor; the Flutter icon is always there
+    // and its panel says so when the selected folder is not a Flutter project.
+    activity: { label: () => 'Activity', icon: 'pulse', where: 'dock' },
+    flutter: { label: () => 'Flutter', icon: 'phone', where: 'dock' },
   };
 
-  // A saved layout keeps its order; panels it doesn't know (added in a later version) go to their default area.
-  function loadLayout() {
-    const saved = store.get('layout', null);
-    const seen = new Set();
-    const L = {};
-    for (const a of AREAS) {
-      const want = saved && Array.isArray(saved[a]) ? saved[a] : DEFAULT_LAYOUT[a];
-      L[a] = want.filter((id) => PANELS[id] && !seen.has(id) && seen.add(id));
-    }
-    for (const a of AREAS) for (const id of DEFAULT_LAYOUT[a]) if (!seen.has(id)) { L[a].push(id); seen.add(id); }
-    L.active = { ...DEFAULT_LAYOUT.active, ...((saved && saved.active) || {}) };
-    return L;
+  // side: the view in the side panel. dock/docks: the bottom panel's shown tab and its open tabs in strip
+  // order (dockOpen is never true with no tabs). tabs: open session and file tabs in strip order
+  // ("file:<path>" entries are files); file: the active file; preview: the file opened by a single click,
+  // replaced by the next single-click open.
+  const DEFAULT_UI = { side: 'explorer', sideOpen: false, dock: 'activity', docks: [], dockOpen: false, tab: 'chat', tabs: [], file: null, preview: null };
+  // Remembered under 'shell'; a saved choice that no longer exists falls back to the default.
+  function loadShell() {
+    if (A.mode) return { side: 'explorer', sideOpen: false, dock: 'activity', docks: [], dockOpen: false, tab: 'agents', tabs: [], file: null, preview: null };
+    const s = store.get('shell', null) || {};
+    const ok = (id, w) => !!PANELS[id] && PANELS[id].where === w;
+    const tabs = Array.isArray(s.tabs) ? s.tabs.filter((k) => typeof k === 'string') : [];
+    const fileIn = (p) => (typeof p === 'string' && tabs.includes(FILE + p) ? p : null);
+    const docks = (Array.isArray(s.docks) ? s.docks : []).filter((id, i, a) => ok(id, 'dock') && a.indexOf(id) === i);
+    return {
+      side: ok(s.side, 'side') ? s.side : DEFAULT_UI.side, sideOpen: s.sideOpen !== false,
+      dock: ok(s.dock, 'dock') ? s.dock : DEFAULT_UI.dock, docks, dockOpen: !!s.dockOpen && docks.length > 0,
+      tab: ok(s.tab, 'tab') ? s.tab : DEFAULT_UI.tab,
+      tabs, file: fileIn(s.file), preview: fileIn(s.preview),
+    };
   }
-  const saveLayout = () => store.set('layout', S.layout);
-  const areaOf = (id) => AREAS.find((a) => S.layout[a].includes(id)) || null;
+  const saveShell = () => { if (!A.mode) store.set('shell', S.ui); };
   const isVisible = (id) => !PANELS[id].visible || PANELS[id].visible();
   const panelEl = (id) => document.querySelector(`.dpanel[data-panel="${id}"]`);
-  const bottomCollapsed = () => $('.log-wrap').classList.contains('collapsed');
-  // The left area (Sessions by default) can be hidden with the ☰ button or Ctrl+B; remembered.
-  const leftCollapsed = () => !store.get('sideOpen', true);
-  function setSideOpen(open) {
-    store.set('sideOpen', !!open);
-    const b = $('#btnSidebar');
-    toggle(b, 'on', !!open);
-    b.setAttribute('aria-pressed', String(!!open));
-    renderDock();
-    dirty();
-  }
+  const idsWhere = (w) => Object.keys(PANELS).filter((id) => PANELS[id].where === w && isVisible(id));
+  // The side view, bottom view and editor tab to draw: the saved one while it is available (Plan and the
+  // Editor tab come and go).
+  const sideView = () => (idsWhere('side').includes(S.ui.side) ? S.ui.side : DEFAULT_UI.side);
+  // The bottom panel's open tabs, and the one on screen: the saved one while it is still a tab, else the first.
+  const dockTabs = () => S.ui.docks.filter((id) => idsWhere('dock').includes(id));
+  const dockView = () => (dockTabs().includes(S.ui.dock) ? S.ui.dock : dockTabs()[0] || DEFAULT_UI.dock);
+  const editorTab = () => (idsWhere('tab').includes(S.ui.tab) ? S.ui.tab : DEFAULT_UI.tab);
 
-  function activeIn(a) {
-    const vis = S.layout[a].filter(isVisible);
-    return vis.includes(S.layout.active[a]) ? S.layout.active[a] : vis[0] || null;
-  }
-  // On screen right now: the active tab of its area, and not inside a collapsed bottom area.
+  // On screen right now: the open side view, the open bottom view, or the active editor tab.
   function shown(id) {
-    const a = areaOf(id);
-    return !!a && activeIn(a) === id && !(a === 'bottom' && bottomCollapsed()) && !(a === 'left' && leftCollapsed());
+    const p = PANELS[id];
+    if (!p || !S.ui || !isVisible(id)) return false;
+    if (p.where === 'popup') return S.popup === id;
+    if (p.where === 'side') return S.ui.sideOpen && sideView() === id;
+    if (p.where === 'dock') return S.ui.dockOpen && dockView() === id;
+    return editorTab() === id;
   }
 
   function activate(id) {
-    const a = areaOf(id);
-    if (!a) return;
-    S.layout.active[a] = id;
-    if (a === 'bottom' && bottomCollapsed()) setLogOpen(true);
-    if (a === 'left' && leftCollapsed()) setSideOpen(true);
-    saveLayout();
-    renderDock();
+    const p = PANELS[id];
+    if (!p || !S.ui) return;
+    if (p.where === 'popup') { openPagePopup(id); return; }
+    if (p.where === 'side') { S.ui.side = id; S.ui.sideOpen = true; }
+    else if (p.where === 'dock') { if (!S.ui.docks.includes(id)) S.ui.docks.push(id); S.ui.dock = id; S.ui.dockOpen = true; }
+    else S.ui.tab = id;
+    saveShell();
+    renderShell();
     dirty();
   }
-
-  function moveTab(id, area, index) {
-    if (!PANELS[id] || !AREAS.includes(area)) return;
-    for (const a of AREAS) S.layout[a] = S.layout[a].filter((x) => x !== id);
-    const list = S.layout[area];
-    list.splice(index == null ? list.length : Math.max(0, Math.min(index, list.length)), 0, id);
-    S.layout.active[area] = id;
-    if (area === 'bottom' && bottomCollapsed()) setLogOpen(true);
-    if (area === 'left' && leftCollapsed()) setSideOpen(true);
-    saveLayout();
-    $('#stage').dataset.sig = '';
-    renderDock();
-    dirty();
-  }
-
-  function resetLayout() {
-    store.set('layout', null);
-    S.layout = loadLayout();
-    $('#stage').dataset.sig = '';
-    renderDock();
-    dirty();
-  }
-
-  function renderDock() {
-    if (!S.layout) return;
-    for (const a of AREAS) {
-      const area = $(`.area[data-area="${a}"]`);
-      const body = area.querySelector('.area-body');
-      const act = activeIn(a);
-      for (const id of S.layout[a]) {
-        const p = panelEl(id);
-        if (p.parentElement !== body) body.append(p);
-        if (p.hidden !== (id !== act)) p.hidden = id !== act;
-      }
-      const vis = S.layout[a].filter(isVisible);
-      toggle(area, 'empty', !vis.length);
-      renderTabs(area.querySelector('.dock-tabs'), a, vis, act);
+  // The Agents view lives in its own window (main/main.js openAgentsWindow), on the selected session.
+  function openAgents() { window.stage.agents.open({ key: S.selected }); }
+  // The × on a session tab: the session stays in the list; closing the active one moves to its neighbour.
+  function closeSessionTab(key) {
+    const i = S.ui.tabs.indexOf(key);
+    if (i < 0) return;
+    S.ui.tabs.splice(i, 1);
+    saveShell();
+    if (S.selected === key) {
+      const next = S.ui.tabs.slice(0, i).reverse().concat(S.ui.tabs.slice(i)).find((k) => S.sessions.has(k));
+      select(next || null);
+      return;
     }
-    const has = (a) => S.layout[a].some(isVisible);
-    const left = has('left') && !leftCollapsed();
-    const right = has('right');
-    const cols = [left ? 'var(--side-w) 6px' : '', 'minmax(0, 1fr)', right ? '6px var(--panel-w)' : ''].join(' ').trim();
-    const dock = $('#dock');
-    if (dock.style.gridTemplateColumns !== cols) dock.style.gridTemplateColumns = cols;
-    $('.area[data-area="left"]').hidden = !left;
-    $('#resizerSide').hidden = !left;
-    $('.area[data-area="right"]').hidden = !right;
-    $('#resizer').hidden = !right;
-    $('.log-wrap').hidden = !has('bottom');
+    renderShell();
+    dirty();
   }
 
-  function renderTabs(bar, area, ids, act) {
-    if (drag) return; // never rebuild the tab being dragged (it holds the pointer capture)
-    const items = ids.map((id) => {
-      const p = PANELS[id];
-      return { id, label: p.label(), icon: p.icon, flags: (p.flags ? p.flags() : []).filter(Boolean), title: p.title ? p.title() : p.label(), closable: !!p.closable };
-    });
-    const sig = JSON.stringify([items, act]);
+  function setSideOpen(open) {
+    S.ui.sideOpen = !!open;
+    saveShell();
+    renderShell();
+    dirty();
+  }
+  // Hides or shows the bottom panel; its tabs stay. Opening an empty panel starts it on the default view.
+  function setDockOpen(open) {
+    S.ui.dockOpen = !!open;
+    if (S.ui.dockOpen && !dockTabs().length) S.ui.docks.push(dockView());
+    saveShell();
+    renderShell();
+    dirty();
+  }
+  // The × on a bottom tab: closing the shown one moves to its neighbour; closing the last one hides the panel.
+  function closeDockTab(id) {
+    const i = S.ui.docks.indexOf(id);
+    if (i < 0) return;
+    const shownBefore = dockView() === id;
+    S.ui.docks.splice(i, 1);
+    if (shownBefore) S.ui.dock = S.ui.docks.slice(0, i).reverse().concat(S.ui.docks.slice(i))[0] || DEFAULT_UI.dock;
+    if (!dockTabs().length) S.ui.dockOpen = false;
+    saveShell();
+    renderShell();
+    dirty();
+  }
+  // Activity bar click: the open view's icon collapses its panel (side or bottom), any other opens that view.
+  function toggleView(id) {
+    const p = PANELS[id];
+    if (!p) return;
+    if (p.where === 'dock') { if (S.ui.dockOpen && dockView() === id) setDockOpen(false); else activate(id); return; }
+    if (S.ui.sideOpen && sideView() === id) setSideOpen(false); else activate(id);
+  }
+
+  // Where a panel lives: the side panel, the bottom panel, or the editor body.
+  const HOMES = { side: '#sideBody', dock: '#dockBody', tab: '#editorBody' };
+  function renderShell() {
+    if (!S.ui) return;
+    const side = sideView();
+    const dock = dockView();
+    const tab = editorTab();
+    const current = { side, dock, tab };
+    for (const id of Object.keys(PANELS)) {
+      const w = PANELS[id].where;
+      if (w === 'popup') continue; // lives in the pool, or in the open pop-up sheet
+      const p = panelEl(id);
+      const home = $(HOMES[w]);
+      if (p.parentElement !== home) home.append(p);
+      const on = id === current[w];
+      if (p.hidden !== !on) p.hidden = !on;
+    }
+    toggle($('#shell'), 'side-open', S.ui.sideOpen);
+    toggle($('#shell'), 'dock-open', S.ui.dockOpen);
+    setText($('#sideTitle'), PANELS[side].label());
+    renderDockTabs(dock);
+    renderActbar(side, dock);
+    renderTabstrip(tab);
+    renderTitleRow();
+    syncExplorerRoot();
+    renderExplorer();
+    renderEditor();
+  }
+
+  // The bottom panel's tab strip: one tab per open view, as in VS Code's panel. A tab's × closes that
+  // view only; the × at the right end of the bar hides the whole panel. Middle-click closes a tab too.
+  function renderDockTabs(act) {
+    const bar = $('#dockTabs');
+    const items = dockTabs().map((id) => ({ id, label: PANELS[id].label(), on: id === act }));
+    const sig = JSON.stringify(items);
     if (bar.dataset.sig === sig) return;
     bar.dataset.sig = sig;
     bar.replaceChildren(...items.map((x) => el('button', {
-      class: `stab${x.id === act ? ' on' : ''}${x.flags.some((f) => f !== 'ask') ? ' fresh' : ''}${x.flags.includes('ask') ? ' asks' : ''}`,
-      role: 'tab', 'aria-selected': String(x.id === act), 'data-id': x.id,
-      title: `${x.title} — drag to another area to move it · right-click for more`,
+      class: `dtab${x.on ? ' on' : ''}`, role: 'tab', 'aria-selected': String(x.on), 'data-id': x.id, title: x.label,
       onclick: () => activate(x.id),
-      oncontextmenu: (e) => { e.preventDefault(); tabMenu(e, x.id, area); },
-      onpointerdown: (e) => onTabPointerDown(e, x.id),
-    }, el('span', { class: `ic ${x.icon}`, 'aria-hidden': 'true' }), el('span', { class: 'lbl', text: x.label }),
-    ...x.flags.map((f) => el('span', { class: `flag${f === 'ask' ? ' ask' : ''}`, text: f === 'ask' ? 'Needs approval' : f })),
-    x.closable ? el('span', {
-      class: 'x', role: 'button', tabindex: '0', title: 'Hide this tab', 'aria-label': `Hide tab ${x.label}`,
-      onclick: (e) => { e.stopPropagation(); const p = visiblePlan(); if (p) hidePlanTab(p.id); },
-    }, '×') : null)));
+      onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); closeDockTab(x.id); } },
+    },
+    el('span', { class: 'lbl', text: x.label }),
+    el('span', {
+      class: 'x', role: 'button', tabindex: '0', title: `Close ${x.label}`, 'aria-label': `Close ${x.label}`,
+      onclick: (e) => { e.stopPropagation(); closeDockTab(x.id); },
+    }))));
   }
 
-  // ── Tab dragging, on pointer events. A copy of the tab follows the cursor on a transform (one
-  // style write per frame), drop targets are rects measured once at drag start, and the grid never
-  // changes mid-drag: areas with no tabs appear as fixed drop strips laid over the dock's edges.
-  let drag = null;
-  const DRAG_START_PX = 5;
-  const inRect = (r, x, y) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  function renderActbar(side, dock) {
+    for (const b of $('#actbar').querySelectorAll('.act[data-view]')) {
+      const id = b.dataset.view;
+      const vis = isVisible(id);
+      if (b.hidden !== !vis) b.hidden = !vis;
+      const on = PANELS[id].where === 'dock' ? S.ui.dockOpen && id === dock : S.ui.sideOpen && id === side;
+      toggle(b, 'on', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
+  }
 
-  function onTabPointerDown(e, id) {
+  // VS Code-style tabs: one per opened session (closable), the untitled "Claude Code" tab while nothing
+  // is selected, and the Agents tab when it is open. Plan and SQL are pop-ups, not tabs.
+  // A session that finished while it was not on screen shows a green dot on its tab until it is viewed;
+  // "viewed" is remembered per session as the last activity time seen.
+  function markSeenDone(s) {
+    const all = store.get('seenDone', {});
+    if (all[s.key] === s.lastTs) return;
+    all[s.key] = s.lastTs;
+    const keys = Object.keys(all);
+    if (keys.length > 300) for (const k of keys.slice(0, keys.length - 300)) delete all[k];
+    store.set('seenDone', all);
+  }
+
+  function renderTabstrip(act) {
+    if (drag) return; // never rebuild the tab being dragged (it holds the pointer capture)
+    const bar = $('#tabs');
+    const now = Date.now();
+    const cur = curSession();
+    if (cur && act === 'chat') markSeenDone(cur);
+    const seen = store.get('seenDone', {});
+    const items = [];
+    if (!S.selected) items.push({ id: 'chat', label: 'Claude Code', icon: 'claude', st: '', ask: false, title: C.newFor ? `New session in ${C.newFor}` : 'Claude Code', on: act === 'chat' });
+    for (const key of S.ui.tabs) {
+      if (isFileTab(key)) {
+        const p = key.slice(FILE.length);
+        const d = E.docs.get(exKey(p));
+        const name = baseName(p);
+        const git = X.root ? X.git.files[exRel(p)] || null : null;
+        items.push({ id: key, label: name, kind: fileKind(name), file: true, path: p, dirty: !!(d && d.dirty), preview: S.ui.preview === p, git: git && git !== 'I' ? git : null, title: p, closable: true, on: act === 'editor' && S.ui.file === p });
+        continue;
+      }
+      const s = S.sessions.get(key);
+      if (!s) continue; // kept in the list; drawn again if the session reappears
+      const st = sessionStatus(s, now);
+      const label = s.title || 'Untitled session';
+      const dot = st === 'ask' ? 'ask' : st === 'idle' && s.lastTs > (seen[key] || 0) ? 'done' : '';
+      items.push({ id: key, label, icon: 'claude', st, dot, ask: st === 'ask', title: s.project ? `${label} · ${s.project}` : label, closable: true, session: true, on: act === 'chat' && S.selected === key });
+    }
+    const sig = JSON.stringify(items);
+    if (bar.dataset.sig === sig) return;
+    bar.dataset.sig = sig;
+    // File tabs: italic while a preview, a dot in place of × while unsaved, the git colour on the name.
+    // The × itself is drawn by CSS (.stab .x::before). Middle-click closes any tab, as in VS Code.
+    const closeTab = (x) => (x.file ? closeFileTab(x.path) : closeSessionTab(x.id));
+    bar.replaceChildren(...items.map((x) => el('button', {
+      class: `stab${x.on ? ' on' : ''}${x.ask ? ' asks' : ''}${x.file ? ' file' : ''}${x.preview ? ' preview' : ''}${x.git ? ` g-${x.git}` : ''}`,
+      role: 'tab', 'aria-selected': String(x.on), 'data-id': x.id, title: x.title, 'data-session': x.session || x.file ? '1' : null,
+      onclick: () => { if (x.file) showFileTab(x.path, true); else { if (x.id === 'chat') select(null); else select(x.id); showChatTab(); } },
+      ondblclick: x.file ? () => pinTab(x.path) : null,
+      onauxclick: x.closable ? (e) => { if (e.button === 1) { e.preventDefault(); closeTab(x); } } : null,
+      onpointerdown: x.session || x.file ? (e) => onTabPointerDown(e, x.id) : null,
+    }, // finished and not yet viewed → green dot, needs you → sky-blue dot, working → the coral sunburst
+    x.file ? el('span', { class: 'ex-ic', 'data-kind': x.kind, 'data-glyph': GLYPH[x.kind] || '', 'aria-hidden': 'true' })
+      : x.dot ? el('span', { class: `tdot ${x.dot}`, 'aria-hidden': 'true' })
+        : el('span', { class: `ic ${x.icon}${x.st === 'live' ? ' st-live' : ''}`, 'aria-hidden': 'true' }),
+    el('span', { class: 'lbl', text: x.label }),
+    x.ask ? el('span', { class: 'flag ask', text: 'Needs approval' }) : null,
+    x.closable ? el('span', {
+      class: `x${x.dirty ? ' dirty' : ''}`, role: 'button', tabindex: '0', title: x.dirty ? 'Unsaved changes · close' : 'Close this tab', 'aria-label': `Close tab ${x.label}`,
+      onclick: (e) => { e.stopPropagation(); closeTab(x); },
+    }) : null)));
+  }
+
+  // ── Drag a session tab to another position: a copy follows the pointer, a marker shows the slot, and
+  // the order lands in S.ui.tabs on release. Escape cancels.
+  let drag = null;
+  function onTabPointerDown(e, key) {
     if (e.button !== 0 || e.target.closest('.x')) return;
     const tab = e.currentTarget;
     const sx = e.clientX;
     const sy = e.clientY;
     const move = (ev) => {
       if (!drag) {
-        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < DRAG_START_PX) return;
-        beginDrag(tab, id, ev, sx, sy);
+        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
+        const r = tab.getBoundingClientRect();
+        beginDrag(tab, key, sx - r.left, sy - r.top);
       }
-      drag.x = ev.clientX;
-      drag.y = ev.clientY;
-      if (!drag.raf) drag.raf = requestAnimationFrame(dragFrame);
+      dragMove(ev.clientX, ev.clientY);
     };
     const stop = (commit) => {
       tab.removeEventListener('pointermove', move);
@@ -516,105 +631,85 @@
     tab.addEventListener('pointerup', up);
     tab.addEventListener('pointercancel', cancel);
   }
-
-  function beginDrag(tab, id, ev, sx, sy) {
+  function beginDrag(tab, key, ox, oy) {
     closeCtx();
-    const r = tab.getBoundingClientRect();
     const ghost = tab.cloneNode(true);
     ghost.className = 'stab drag-ghost';
-    ghost.style.width = `${r.width}px`;
-    document.body.append(ghost);
-    const dock = $('#dock').getBoundingClientRect();
-    const targets = [];
-    for (const a of AREAS) {
-      const area = $(`.area[data-area="${a}"]`);
-      const onScreen = a === 'center' || (!area.hidden && !(a === 'bottom' && $('.log-wrap').hidden));
-      if (onScreen) {
-        const bar = area.querySelector('.dock-tabs');
-        targets.push({
-          area: a, el: area, r: area.getBoundingClientRect(), bar: bar.getBoundingClientRect(),
-          tabs: [...bar.querySelectorAll('.stab')].map((t) => ({ id: t.dataset.id, r: t.getBoundingClientRect() })),
-        });
-      } else {
-        const zr = a === 'left' ? { left: dock.left + 8, top: dock.top + 8, width: 150, height: dock.height - 16 }
-          : a === 'right' ? { left: dock.right - 158, top: dock.top + 8, width: 150, height: dock.height - 16 }
-            : { left: dock.left + 8, top: dock.bottom - 88, width: dock.width - 16, height: 80 };
-        const zone = el('div', { class: 'drop-zone', text: `${AREA_NAMES[a]} area` });
-        Object.assign(zone.style, { left: `${zr.left}px`, top: `${zr.top}px`, width: `${zr.width}px`, height: `${zr.height}px` });
-        document.body.append(zone);
-        const zb = { left: zr.left, top: zr.top, right: zr.left + zr.width, bottom: zr.top + zr.height };
-        targets.push({ area: a, el: zone, r: zb, zone: true, tabs: [] });
-      }
-    }
+    ghost.style.width = `${tab.offsetWidth}px`;
     const marker = el('div', { class: 'drop-marker', hidden: true });
-    document.body.append(marker);
+    document.body.append(ghost, marker);
     tab.classList.add('drag-src');
     document.body.classList.add('tab-dragging');
-    drag = { id, tab, ghost, marker, targets, ox: sx - r.left, oy: sy - r.top, x: ev.clientX, y: ev.clientY, raf: 0, key: null, target: null };
-    dragFrame();
+    const slots = [...$('#tabs').querySelectorAll('.stab[data-session]')].map((t) => ({ id: t.dataset.id, r: t.getBoundingClientRect() }));
+    drag = { key, tab, ghost, marker, ox, oy, slots, bar: $('#tabs').getBoundingClientRect(), index: null };
   }
-
-  function dragFrame() {
+  function dragMove(x, y) {
     const d = drag;
-    if (!d) return;
-    d.raf = 0;
-    d.ghost.style.transform = `translate3d(${d.x - d.ox}px, ${d.y - d.oy}px, 0)`;
-    // Drop strips sit on top of the areas, so they win.
-    const hit = d.targets.find((t) => t.zone && inRect(t.r, d.x, d.y)) || d.targets.find((t) => !t.zone && inRect(t.r, d.x, d.y));
-    let index = null;
-    let mark = null;
-    if (hit && !hit.zone) {
-      const others = hit.tabs.filter((t) => t.id !== d.id);
-      const full = S.layout[hit.area].filter((x) => x !== d.id);
-      const before = others.find((t) => d.x < t.r.left + t.r.width / 2);
-      if (before) { index = full.indexOf(before.id); mark = before.r.left - 2; }
-      else if (others.length) { const last = others[others.length - 1]; index = full.indexOf(last.id) + 1; mark = last.r.right + 1; }
-      else mark = hit.bar.left + 8;
-    }
-    const key = hit ? `${hit.area}|${index}` : '';
-    if (key === d.key) return;
-    d.key = key;
-    for (const t of d.targets) toggle(t.el, 'drop', t === hit);
-    d.target = hit ? { area: hit.area, index } : null;
-    if (mark == null) { d.marker.hidden = true; return; }
+    d.ghost.style.transform = `translate3d(${x - d.ox}px, ${y - d.oy}px, 0)`;
+    const others = d.slots.filter((s) => s.id !== d.key);
+    const order = S.ui.tabs.filter((k) => k !== d.key);
+    const before = others.find((s) => x < s.r.left + s.r.width / 2);
+    let mark;
+    if (before) { d.index = order.indexOf(before.id); mark = before.r.left - 2; }
+    else if (others.length) { const last = others[others.length - 1]; d.index = order.indexOf(last.id) + 1; mark = last.r.right - 1; }
+    else { d.index = 0; mark = d.bar.left + 4; }
     d.marker.hidden = false;
-    d.marker.style.transform = `translate3d(${mark}px, ${hit.bar.top + 5}px, 0)`;
-    d.marker.style.height = `${hit.bar.height - 10}px`;
+    d.marker.style.transform = `translate3d(${mark}px, ${d.bar.top + 5}px, 0)`;
+    d.marker.style.height = `${d.bar.height - 10}px`;
   }
-
   function endDrag(commit) {
     const d = drag;
     drag = null;
-    if (d.raf) cancelAnimationFrame(d.raf);
     d.ghost.remove();
     d.marker.remove();
-    for (const t of d.targets) { t.el.classList.remove('drop'); if (t.zone) t.el.remove(); }
     d.tab.classList.remove('drag-src');
     document.body.classList.remove('tab-dragging');
-    if (commit && d.target) {
-      moveTab(d.id, d.target.area, d.target.index);
-      const landed = document.querySelector(`.dock-tabs .stab[data-id="${d.id}"]`);
-      if (landed) { landed.classList.add('landed'); setTimeout(() => landed.classList.remove('landed'), 450); }
-    } else {
-      renderDock();
+    if (commit && d.index != null) {
+      const order = S.ui.tabs.filter((k) => k !== d.key);
+      order.splice(d.index, 0, d.key);
+      S.ui.tabs = order;
+      saveShell();
     }
+    $('#tabs').dataset.sig = '';
+    renderShell();
   }
   const cancelDrag = () => { if (drag) endDrag(false); };
 
-  // Right-click on a tab: move it without dragging.
-  function tabMenu(e, id, area) {
-    closeCtx();
-    const m = el('div', { class: 'menu ctx', role: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` },
-      el('div', { class: 'menu-section', text: `Move “${PANELS[id].label()}” to` }),
-      AREAS.filter((a) => a !== area).map((a) => el('button', { class: 'menu-item', role: 'menuitem', onclick: () => { closeCtx(); moveTab(id, a); } }, `${AREA_NAMES[a]} area`)),
-      el('hr'),
-      el('button', { class: 'menu-item', role: 'menuitem', onclick: () => { closeCtx(); resetLayout(); } }, 'Reset layout'));
-    document.body.append(m);
-    const r = m.getBoundingClientRect();
-    if (r.right > window.innerWidth) m.style.left = `${Math.max(4, window.innerWidth - r.width - 4)}px`;
-    if (r.bottom > window.innerHeight) m.style.top = `${Math.max(4, window.innerHeight - r.height - 4)}px`;
-    m.querySelector('.menu-item').focus();
+  // The row above the chat: live dot, session title, "Live · VS Code · Opus 5.5 · folder", icon buttons.
+  function renderTitleRow() {
+    const row = $('#titlerow');
+    const show = !!S.ui && editorTab() === 'chat';
+    if (row.hidden !== !show) row.hidden = !show;
+    if (!show) return;
+    const s = curSession();
+    const folder = s ? s.project : C.newFor;
+    const of = $('#btnOpenFolder');
+    if (of.hidden !== !folder) of.hidden = !folder;
+    const rl = $('#btnReloadChat');
+    if (rl.hidden !== !s) rl.hidden = !s;
+    // Plan and SQL buttons: shown when the session has them, with the NEW / Needs approval pill.
+    const plan = visiblePlan();
+    const pb = $('#btnPlan');
+    if (pb.hidden !== !plan) pb.hidden = !plan;
+    if (plan) {
+      pb.title = `${plan.title} · ${plan.status}`;
+      paintFlag(pb, plan.status === 'Awaiting approval' ? 'ask' : planFlag(plan));
+    }
+    const sql = curSql();
+    const sb = $('#btnSql');
+    if (sb.hidden !== !sql.length) sb.hidden = !sql.length;
+    if (sql.length) {
+      setText(sb.querySelector('.lbl'), `SQL (${sql.length})`);
+      const n = sql.length - sqlSeen(s);
+      paintFlag(sb, n > 0 ? `${n} NEW` : null);
+    }
   }
+  function paintFlag(btn, f) {
+    const pill = btn.querySelector('.flag');
+    if (pill.hidden !== !f) pill.hidden = !f;
+    if (f) { setText(pill, f === 'ask' ? 'Needs approval' : f); toggle(pill, 'ask', f === 'ask'); }
+  }
+
   // Right-click on a session in the list: mark it inactive (or undo that).
   function sessionMenu(e, key) {
     const s = S.sessions.get(key);
@@ -808,13 +903,6 @@
     store.set('seenSql', all);
   }
 
-  // Hiding a plan tab is visual only: the plan stays in the session. Settings > Show hidden plan tabs undoes it.
-  function hidePlanTab(id) {
-    store.set('hiddenPlans', [...store.get('hiddenPlans', []).filter((x) => x !== id), id].slice(-300));
-    $('#stage').dataset.sig = '';
-    dirty();
-  }
-
   // The plan approval this app is holding for the selected session, if any (a chat started here).
   function planAsk() {
     const s = S.selected && S.sessions.get(S.selected);
@@ -823,19 +911,89 @@
     return null;
   }
 
-  // Approve / don't approve under the plan title. Answered here when this app runs the chat; a plan
-  // waiting in VS Code or a terminal can only be answered there, so the bar says where and links to it.
+  // ───── Approvals bridge ────────────────────────────────────────────────────
+  // Prompts from VS Code and terminal sessions reach this app through a Claude Code hook
+  // (main/bridge.js). They are ordinary asks with p.bridge set and p.host naming where they came from;
+  // the host keeps showing its own prompt too, and the first answer wins. B.status mirrors the bridge.
+  const B = { status: null };
+  const HOST_LABEL = { vscode: 'VS Code', cli: 'the terminal', sdk: 'another app', other: 'another app' };
+  const HOST_NAME = { vscode: 'VS Code', cli: 'terminal', sdk: 'SDK', other: 'other' };
+  const sessionOf = (id) => (id ? [...S.sessions.values()].find((x) => x.sessionId === id) || null : null);
+
+  function hostChip(p) {
+    if (!p.bridge) return null;
+    const from = HOST_LABEL[p.host] || 'another host';
+    return el('span', {
+      class: `src host${p.host === 'vscode' ? ' vscode' : ''}`, title: 'The host shows this prompt too; the first answer wins',
+      text: p.agentId ? `${p.agentType || 'subagent'} · ${from}` : `from ${from}`,
+    });
+  }
+
+  // Hands a bridge prompt back to its host: the card goes away here and the host keeps its own prompt.
+  function releaseButton(p, done, size) {
+    if (!p.bridge) return null;
+    const vs = p.host === 'vscode';
+    return el('button', {
+      class: `btn${size ? ` ${size}` : ''} release`,
+      title: vs ? 'Drop it here and answer in VS Code' : 'Drop it here and answer where the session runs',
+      onclick: () => {
+        done('release');
+        const s = sessionOf(p.sessionId);
+        if (vs && s && s.project) openInVsCode(s);
+      },
+    }, vs ? 'Answer in VS Code instead ↗' : 'Answer in the terminal instead');
+  }
+
+  async function setBridge(on) {
+    const r = await window.stage.bridge.enable(!!on);
+    store.set('bridge.asked', true);
+    onBridgeStatus(r);
+    if (!r.ok) showBanner(r.error || 'Could not change the approvals bridge.');
+  }
+
+  function onBridgeStatus(s) {
+    B.status = s;
+    if (!$('#settingsMenu').hidden) renderSettings();
+    renderBridgeBanner();
+    $('#planView').dataset.sig = '';
+    dirty();
+  }
+
+  function renderBridgeInfo() {
+    const b = B.status;
+    const box = $('#bridgeInfo');
+    if (!b) { setText(box, ''); return; }
+    const hosts = (b.hosts || []).map((h) => HOST_NAME[h] || h).join(' and ');
+    setText(box, b.error ? b.error
+      : b.enabled ? `On — prompts from ${hosts} sessions show here as cards. Hook: ${b.settingsPath}`
+        : b.running ? `Off — turning it on writes one PermissionRequest hook into ${b.settingsPath}` : 'Not running');
+    toggle(box, 'warn', !!b.error);
+  }
+
+  // A one-time offer on first run; afterwards the Settings switch is the way in.
+  function renderBridgeBanner() {
+    const b = B.status;
+    $('#bridgeBanner').hidden = !(b && b.running && !b.enabled && !store.get('bridge.asked', false) && !A.mode);
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // Approve / don't approve under the plan title, for a plan this app holds: its own chat's, or one
+  // bridged from VS Code / a terminal. A plan waiting elsewhere without a bridge prompt (raised before
+  // the bridge was on, or while the app was closed) gets a note that says where it is.
   function planActions(plan, ask) {
     if (plan.status !== 'Awaiting approval' && !ask) return null;
     const s = S.selected && S.sessions.get(S.selected);
     if (!ask) {
-      const hint = el('div', { class: 'muted small', text: 'To approve plans here, start the session — or continue it — from this app.' });
-      if (s && s.source === 'vscode' && s.project) {
-        return el('div', { class: 'plan-actions note' },
-          el('div', {}, el('div', { text: 'This plan is waiting for your approval in VS Code.' }), hint),
-          el('button', { class: 'btn sm primary', onclick: () => openInVsCode(s) }, 'Open in VS Code to approve ↗'));
-      }
-      return el('div', { class: 'plan-actions note' }, el('div', {}, el('div', { text: 'This plan is waiting for approval in the terminal running this session.' }), hint));
+      const vs = !!(s && s.source === 'vscode' && s.project);
+      const on = !!(B.status && B.status.enabled);
+      const hint = el('div', { class: 'muted small', text: on
+        ? 'It was raised while the bridge was off or this app was closed; the next one shows up here with buttons.'
+        : 'Turn on the approvals bridge to answer plans from VS Code and terminal sessions on this page.' });
+      const enable = on ? null : el('button', { class: 'btn sm primary', title: 'Prompts from VS Code and terminal sessions then show up here', onclick: () => setBridge(true) }, 'Enable approvals here');
+      const open = vs ? el('button', { class: `btn sm${on ? ' primary' : ''}`, onclick: () => openInVsCode(s) }, on ? 'Open in VS Code to approve ↗' : 'Open in VS Code ↗') : null;
+      return el('div', { class: 'plan-actions note' },
+        el('div', {}, el('div', { text: `This plan is waiting for your approval in ${vs ? 'VS Code' : 'the terminal running this session'}.` }), hint),
+        el('div', { class: 'row' }, enable, open));
     }
     let bar;
     const reply = (decision, message) => {
@@ -844,15 +1002,17 @@
       answerPlan(ask, decision, message);
     };
     bar = el('div', { class: 'plan-actions' },
-      el('div', { class: 'lbl', text: 'Claude is waiting for your decision on this plan' }),
-      planButtons(ask, reply, ''));
+      el('div', { class: 'lbl' }, 'Claude is waiting for your decision on this plan ', hostChip(ask)),
+      planButtons(ask, reply, ''),
+      releaseButton(ask, reply, 'sm'));
     return bar;
   }
 
   // The four answers to a plan, shared by the plan page and the composer's plan card:
-  // Approve (work, asking before each edit) · Bypass permissions (no prompts) · Reject (keep planning) ·
-  // Other (typed feedback, so Claude revises the plan).
-  const PLAN_REJECT = 'The user rejected this plan. Keep planning, and present a revised plan when it is ready.';
+  // Approve & Auto (start working in Auto mode) · Not approve (Claude stops and waits) ·
+  // Keep planning (Claude revises the plan) · Other (typed feedback, so Claude revises with it).
+  const PLAN_STOP = 'The user did not approve this plan. Stop here and wait for the user\'s next message. Do not revise the plan and do not start working.';
+  const PLAN_REVISE = 'The user wants you to keep planning. Revise the plan and present it again when it is ready.';
   function planButtons(ask, reply, size) {
     const sz = size ? ` ${size}` : '';
     const fb = el('textarea', { rows: 3, placeholder: 'What should change? Claude revises the plan with this.', hidden: true, 'aria-label': 'Plan feedback' });
@@ -867,13 +1027,9 @@
     fb.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send.click(); } });
     return [
       el('div', { class: 'row plan-btns' },
-        el('button', { class: `btn${sz} primary`, title: 'Start working — Claude asks before each edit and command', onclick: () => reply('plan-ask') }, '✓ Approve'),
-        el('button', {
-          class: `btn${sz} auto`,
-          title: 'Start working with no permission prompts (bypass permissions)',
-          onclick: () => reply('plan-bypass'),
-        }, '⚡ Bypass permissions'),
-        el('button', { class: `btn${sz} danger`, title: 'Don’t start — Claude keeps planning', onclick: () => reply('deny', PLAN_REJECT) }, '✕ Reject'),
+        el('button', { class: `btn${sz} primary`, title: 'Approve the plan and start working in Auto mode (no permission prompts)', onclick: () => reply('plan-bypass') }, '⚡ Approve & Auto'),
+        el('button', { class: `btn${sz} danger`, title: 'Don’t start — Claude stops and waits for your next message', onclick: () => reply('deny', PLAN_STOP) }, '✕ Not approve'),
+        el('button', { class: `btn${sz}`, title: 'Don’t start — Claude revises the plan and presents it again', onclick: () => reply('deny', PLAN_REVISE) }, '↻ Keep planning'),
         el('button', { class: `btn${sz}`, title: 'Tell Claude what to change', onclick: () => { fb.hidden = false; send.hidden = false; fb.focus(); } }, '✎ Other…')),
       fb, send,
     ];
@@ -990,17 +1146,18 @@
       el('div', { class: 'act', hidden: true }));
   }
 
-  // An agent waiting on the user can be clicked to jump to its session: VS Code sessions open there,
-  // terminal sessions can only be answered in their terminal, so they get a hint instead.
+  // An agent waiting on the user can be clicked: a prompt this app holds opens the chat panel, a VS Code
+  // session without one opens there, and a terminal session can only be answered in its terminal.
   function cardAction(card, s, d) {
     const asking = d.state === 'needs-you';
     const act = card.querySelector('.act');
-    const canOpen = asking && s.source === 'vscode' && !!s.project;
+    const here = asking && pendingFor(s.sessionId) > 0;
+    const canOpen = asking && !here && s.source === 'vscode' && !!s.project;
     act.hidden = !asking;
-    setText(act, canOpen ? 'Click to answer in VS Code ↗' : 'Answer it in the terminal running this session');
-    toggle(card, 'actionable', canOpen);
-    card.title = canOpen ? 'Open this session in VS Code to respond' : '';
-    card._open = canOpen ? () => openInVsCode(s) : null;
+    setText(act, here ? 'Click to answer here' : canOpen ? 'Click to answer in VS Code ↗' : 'Answer it in the terminal running this session');
+    toggle(card, 'actionable', here || canOpen);
+    card.title = here ? 'Answer it in the chat panel' : canOpen ? 'Open this session in VS Code to respond' : '';
+    card._open = here ? () => { select(s.key); showChatTab(); } : canOpen ? () => openInVsCode(s) : null;
   }
 
   async function openInVsCode(s) {
@@ -1143,9 +1300,17 @@
   // The right-hand pane follows the selected session: prompts, replies, and every tool call with its
   // input and result, subagents nested under the Agent call that started them. Watch-only.
   const RUNNING_MAX_MS = 15 * 60000; // an unanswered call older than this was interrupted, not running
-  const emptyView = el('div', { class: 'empty' },
-    el('div', { text: 'Select a session to watch what its agents are doing, live, and chat with it.' }),
-    el('button', { class: 'btn primary sm', style: 'margin-top:10px', onclick: () => newSession() }, '＋ New session'));
+  // The welcome screen: the wordmark, a small pixel robot and a hint. The composer below it is live.
+  const SUNBURST = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.5 13.3 8.8 19.4 4.6 15.2 10.7 22.5 12 15.2 13.3 19.4 19.4 13.3 15.2 12 22.5 10.7 15.2 4.6 19.4 8.8 13.3 1.5 12 8.8 10.7 4.6 4.6 10.7 8.8z"/></svg>';
+  const ROBOT = '<svg viewBox="0 0 22 18" shape-rendering="crispEdges" aria-hidden="true">'
+    + '<rect x="10" y="0" width="2" height="1"/><rect x="4" y="1" width="14" height="1"/><rect x="3" y="2" width="16" height="1"/>'
+    + '<rect x="2" y="3" width="18" height="7"/><rect class="eye" x="6" y="4" width="3" height="3"/><rect class="eye" x="13" y="4" width="3" height="3"/>'
+    + '<rect x="9" y="10" width="4" height="1"/><rect x="5" y="11" width="12" height="4"/><rect x="7" y="15" width="2" height="3"/><rect x="13" y="15" width="2" height="3"/></svg>';
+  const wordmark = () => el('div', { class: 'wordmark', html: `${SUNBURST}<span>Claude Code</span>` });
+  const emptyView = el('div', { class: 'welcome' }, wordmark(),
+    el('div', { class: 'hero' },
+      el('div', { class: 'robot', html: ROBOT }),
+      el('div', { class: 'hint', text: 'Type / to see commands and skills.' })));
 
   function select(key) {
     let s = key && S.sessions.get(key);
@@ -1153,6 +1318,9 @@
     const prev = S.selected;
     S.selected = s ? s.key : null;
     if (s) C.newFor = null;
+    if (A.mode) document.title = s ? `Agents · ${s.title || 'Untitled session'}` : 'Agents';
+    if (S.selected !== prev) closePagePopup();
+    if (s && S.ui && !S.ui.tabs.includes(s.key)) { S.ui.tabs.push(s.key); saveShell(); }
     if (S.logSelected && S.selected !== prev) rebuildLog();
     if (s && S.activity.key !== s.key) {
       S.activity.key = s.key;
@@ -1161,7 +1329,7 @@
       S.activity.sql = [];
       S.activity.model = null;
       S.activity.stick = true;
-      if (S.layout) S.layout.active[areaOf('chat')] = 'chat';
+      if (S.ui && S.ui.tab !== 'chat' && !A.mode) { S.ui.tab = 'chat'; saveShell(); }
       S.pan = { x: 0, y: 0 };
       applyView();
       S.activity.view = el('div', { class: 'empty', text: 'Loading activity…' });
@@ -1170,7 +1338,6 @@
       S.activity.key = null;
       S.activity.view = null;
     }
-    $('#sidebar').classList.remove('open');
     $('#stage').dataset.sig = '';
     renderPanel();
     dirty();
@@ -1182,6 +1349,7 @@
     const body = $('#panelView');
     const view = (S.selected && S.activity.view) || (C.newFor && newSessionView()) || emptyView;
     if (body.firstChild !== view) body.replaceChildren(view);
+    renderTitleRow();
     renderFlutter();
     renderComposer();
   }
@@ -1236,7 +1404,7 @@
   function resultNode(it) {
     if (!it.result) return null;
     return el('div', { class: 'result' },
-      el('div', { class: 'lbl', text: it.error ? 'Error' : it.resultMd ? 'Reply' : 'Output' }),
+      el('div', { class: 'lbl', text: it.error ? 'ERROR' : it.resultMd ? 'REPLY' : 'OUT' }),
       it.resultMd ? el('div', { class: 'md-body', html: Markdown.render(it.result) }) : el('pre', { text: it.result }));
   }
 
@@ -1245,27 +1413,30 @@
     const running = !it.done && it.ts && now - it.ts < RUNNING_MAX_MS;
     const status = it.error ? 'err' : it.done ? 'ok' : running ? 'run' : 'stale';
     const kids = it.children || [];
-    const d = el('details', { class: `tool ${status}`, style: `--accent:${def.color}` },
-      el('summary', {},
-        el('span', { class: 'status', title: { ok: 'Finished', err: 'Failed', run: 'Running', stale: 'No result' }[status] }),
+    const label = it.desc || it.text || '';
+    const input = inputNode(it);
+    const d = el('details', { class: `tool tl ${status}`, style: `--accent:${def.color}` },
+      el('summary', { title: [{ ok: 'Finished', err: 'Failed', run: 'Running', stale: 'No result' }[status], it.ts ? fmtClock(it.ts) : null].filter(Boolean).join(' · ') },
         el('span', { class: 'nm', text: it.tool }),
-        el('span', { class: 'dt', text: it.text || '', title: it.text || '' }),
-        it.ts ? el('span', { class: 'tm', text: fmtClock(it.ts) }) : null),
-      inputNode(it),
+        el('span', { class: 'dt', text: label, title: it.text && it.text !== label ? it.text : label })),
+      input ? el('div', { class: 'io-block' }, el('div', { class: 'lbl', text: 'IN' }), input) : null,
       resultNode(it),
-      kids.length ? el('div', { class: 'subs' }, kids.map((k, i) => itemNode(k, `${it.id}/${i}`, now))) : null);
+      kids.length ? el('div', { class: 'subs' }, kids.map((k, i) => itemNode(k, `${it.id}/${i}`, now, kids[i + 1]))) : null);
     // Running subagents stay open so their work is visible without clicking; errors open too.
     d.open = isOpen(it.id, (running && kids.length > 0) || it.error);
     remember(d, it.id);
     return d;
   }
 
-  function itemNode(it, key, now) {
+  // next: the item that follows, so a thinking block can say how long it took.
+  function itemNode(it, key, now, next) {
     if (it.role === 'user') return userBubble(it.text);
-    if (it.role === 'assistant') return el('div', { class: 'msg assistant', html: Markdown.render(it.text) });
+    if (it.role === 'assistant') return el('div', { class: 'msg assistant tl', html: Markdown.render(it.text) });
     if (it.role === 'error') return el('div', { class: 'msg error', text: it.text });
     if (it.role === 'thinking') {
-      const d = el('details', { class: 'thinking' }, el('summary', { text: 'Thinking' }), el('pre', { text: it.text }));
+      const dur = next && next.ts && it.ts && next.ts >= it.ts && next.ts - it.ts < 3600000 ? next.ts - it.ts : null;
+      const label = dur != null ? `Thought for ${dur < 1000 ? '1s' : fmtDur(dur)}` : 'Thinking…';
+      const d = el('details', { class: 'thinking tl' }, el('summary', { text: label }), el('pre', { text: it.text }));
       d.open = isOpen(`th:${key}`, false);
       remember(d, `th:${key}`);
       return d;
@@ -1299,26 +1470,9 @@
     const box = el('div', { class: 'messages', 'aria-live': 'off' });
     if (r.error) box.append(el('div', { class: 'msg error', text: r.error }));
     if (r.truncated) box.append(el('div', { class: 'msg note', text: 'Showing the most recent part of this session.' }));
-    r.items.forEach((it, i) => box.append(itemNode(it, String(i), now)));
+    r.items.forEach((it, i) => box.append(itemNode(it, String(i), now, r.items[i + 1])));
     if (!r.items.length && !r.error) box.append(el('div', { class: 'empty', text: 'Nothing in this session yet.' }));
 
-    const status = sessionStatus(s, now);
-    const srcLabel = (SOURCES.find((x) => x.id === s.source) || { label: s.source }).label;
-    // One slim line: status, source, model and folder name (full path on hover), then icon buttons.
-    const head = el('div', { class: 'chat-head' },
-      el('span', { class: `live${status === 'live' ? ' on' : status === 'ask' ? ' ask' : ''}` }),
-      el('span', {
-        class: 'meta',
-        text: [status === 'idle' ? 'Idle' : 'Live', srcLabel, r.model ? prettyModel(r.model) : null].filter(Boolean).join(' · '),
-        title: r.model ? `${srcLabel} session · latest reply came from ${r.model}` : `${srcLabel} session`,
-      }),
-      s.project ? el('span', { class: 'folder', text: `· ${baseName(s.project)}`, title: s.project }) : null,
-      el('span', { class: 'grow' }),
-      s.project ? el('button', {
-        class: 'icon-sm', title: `Open ${s.project}`, 'aria-label': 'Open folder',
-        onclick: () => window.stage.folders.open(s.project),
-      }, '📂') : null,
-      el('button', { class: 'icon-sm', title: 'Reload this session’s transcript', 'aria-label': 'Refresh', onclick: () => loadActivity(s, true) }, '↻'));
     // Items that arrived while the user reads further up turn the pill into "New messages".
     const count = r.items.length;
     if (!keepScroll) S.activity.unread = false;
@@ -1331,8 +1485,28 @@
       setText(jump, S.activity.unread ? '↓ New messages' : '↓ Jump to latest');
       toggle(jump, 'unread', !!S.activity.unread);
     };
+    // The latest prompt that scrolled out of view above stays pinned as one line; clicking it goes back there.
+    const pin = el('button', { class: 'pin', hidden: true, title: 'Scroll to this prompt' }, el('span', { class: 'pin-ic', text: '↑' }), el('span', { class: 'pin-t' }));
+    const boxTopOf = (c) => c.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    const updatePin = () => {
+      let cur = null;
+      for (const c of box.querySelectorAll(':scope > .msg.user')) { if (boxTopOf(c) < 0) cur = c; else break; }
+      const show = !!cur && boxTopOf(cur) + cur.offsetHeight < 0;
+      if (pin.hidden !== !show) pin.hidden = !show;
+      if (!show || pin._target === cur) return;
+      pin._target = cur;
+      const text = [...cur.childNodes].filter((n) => !(n.classList && n.classList.contains('att-row'))).map((n) => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
+      setText(pin.querySelector('.pin-t'), (text || 'Attached files').slice(0, 200));
+    };
+    pin.addEventListener('click', () => {
+      const c = pin._target;
+      if (!c) return;
+      chatInput.at = Date.now();
+      S.activity.stick = false;
+      box.scrollTo({ top: boxTopOf(c) + box.scrollTop - 8, behavior: 'smooth' });
+    });
     if (S.activity.view && S.activity.view._ro) S.activity.view._ro.disconnect();
-    S.activity.view = el('div', { class: 'chat' }, head, box, jump);
+    S.activity.view = el('div', { class: 'chat' }, box, pin, jump);
     renderPanel();
     // Follow the newest item while stuck; content that grows after the first frame (markdown,
     // opened details) is caught by the observer. Only the user scrolling up stops following —
@@ -1353,8 +1527,9 @@
         box._userTop = box.scrollTop;
       }
       showJump();
+      updatePin();
     });
-    const ro = new ResizeObserver(() => { if (S.activity.stick) toBottom(); });
+    const ro = new ResizeObserver(() => { if (S.activity.stick) toBottom(); updatePin(); });
     ro.observe(box);
     for (const c of box.children) ro.observe(c);
     S.activity.view._ro = ro;
@@ -1363,6 +1538,7 @@
       else { box._userTop = oldTop; box.scrollTop = oldTop; }
       for (const sub of box.querySelectorAll('.subs')) sub.scrollTop = sub.scrollHeight;
       showJump();
+      updatePin();
     });
   }
 
@@ -1420,11 +1596,12 @@
   // ─────────────────────────────────────────────────────────
 
   // ───── Chat composer ────────────────────────────────────────────────────
+  // Permission modes as the menu shows them: id is what the SDK takes, short is the pill text.
   const MODES = [
-    { id: 'default', label: 'Ask before edits' },
-    { id: 'acceptEdits', label: 'Edit automatically' },
-    { id: 'plan', label: 'Plan mode' },
-    { id: 'bypassPermissions', label: 'Bypass permissions' },
+    { id: 'default', label: 'Manual', short: 'Manual', icon: 'hand', desc: 'Claude asks for approval before each edit and command' },
+    { id: 'acceptEdits', label: 'Edit automatically', short: 'Edit auto', icon: 'code', desc: 'Claude edits files without asking; commands still ask' },
+    { id: 'plan', label: 'Plan', short: 'Plan', icon: 'plan', desc: 'Claude explores the code and presents a plan before editing' },
+    { id: 'bypassPermissions', label: 'Auto', short: '⚡ Auto', icon: 'bolt', desc: 'Claude will approve actions that pass a safety check and pause for anything risky' },
   ];
   const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
   // chats: chatId -> { chatId, sessionId, busy, mode } for chats this app runs; asks: reqId -> permission
@@ -1448,6 +1625,13 @@
     return n;
   }
 
+  // The oldest prompt held for one agent of a session (p.agentId is set on subagent prompts).
+  function heldFor(sessionId, agentId) {
+    if (!sessionId) return null;
+    for (const p of C.asks.values()) if (p.sessionId === sessionId && (p.agentId || 'main') === agentId) return p;
+    return null;
+  }
+
   function liveChat(t) {
     if (!t) return null;
     if (!t.sessionId) return (C.newChat && C.chats.get(C.newChat)) || null;
@@ -1459,20 +1643,25 @@
     if (S.sources.has('sdk')) return;
     S.sources.add('sdk');
     store.set('sources', [...S.sources]);
-    renderSourceChips();
+    renderSources();
     dirty();
   }
 
+  // The folder a new session starts in: the project filter, the selected session's folder, or one the
+  // user picks. Null when the picker is cancelled.
+  async function pickNewCwd() {
+    const cur = curSession();
+    const cwd = S.project || (cur && cur.project) || null;
+    if (cwd) return cwd;
+    const r = await window.stage.folders.pick(null);
+    if (!r) return null;
+    if (!r.ok) { showBanner(r.error); return null; }
+    return r.path;
+  }
+
   async function newSession() {
-    const cur = S.selected && S.sessions.get(S.selected);
-    let cwd = S.project || (cur && cur.project) || null;
-    if (!cwd) {
-      const r = await window.stage.folders.pick(null);
-      if (!r) return;
-      if (!r.ok) { showBanner(r.error); return; }
-      cwd = r.path;
-    }
-    startNewIn(cwd);
+    const cwd = await pickNewCwd();
+    if (cwd) startNewIn(cwd);
   }
 
   function startNewIn(cwd) {
@@ -1480,12 +1669,14 @@
     C.newChat = null;
     if (S.project && normPath(S.project) !== normPath(cwd)) setProject(cwd);
     select(null);
+    showChatTab(); // a file tab may be in front
     if (C.ui) C.ui.ta.focus();
   }
 
   function newSessionView() {
     if (C.newView && C.newView._for === C.newFor) return C.newView;
-    const v = el('div', { class: 'empty new-session' },
+    const v = el('div', { class: 'welcome new-session' }, wordmark(), el('div', { class: 'hero' },
+      el('div', { class: 'robot', html: ROBOT }),
       el('b', { text: 'New session' }),
       el('div', { class: 'path', text: C.newFor }),
       el('div', { class: 'row' },
@@ -1497,7 +1688,7 @@
           },
         }, 'Change folder…'),
         el('button', { class: 'btn sm', onclick: () => { C.newFor = null; renderPanel(); } }, 'Cancel')),
-      el('div', { class: 'small muted hint', text: 'Type the first message below. / lists commands and skills.' }));
+      el('div', { class: 'small muted hint', text: 'Type the first message below. / lists commands and skills.' })));
     v._for = C.newFor;
     v._hint = v.querySelector('.hint');
     C.newView = v;
@@ -1526,22 +1717,38 @@
     u.flash = el('div', { class: 'flash', hidden: true, role: 'alert' });
     u.menu = el('div', { class: 'slash-menu', hidden: true, role: 'listbox' });
     u.ta = el('textarea', { rows: 1, placeholder: 'Message Claude…', 'aria-label': 'Message Claude' });
-    u.model = el('select', { class: 'chip-sel', 'aria-label': 'Model', title: 'Model' });
-    u.effort = el('select', { class: 'chip-sel', 'aria-label': 'Effort', title: 'Effort' });
-    u.mode = el('select', { class: 'chip-sel mode', 'aria-label': 'Permission mode', title: 'Permission mode' },
+    // Model, effort and mode live in three hidden <select>s — everything that reads or sets a choice goes
+    // through select.value — and the two pills show them and open a menu that sets them.
+    u.model = el('select', { hidden: true, 'aria-label': 'Model', title: 'Model' });
+    u.effort = el('select', { hidden: true, 'aria-label': 'Effort', title: 'Effort' });
+    u.mode = el('select', { hidden: true, 'aria-label': 'Permission mode', title: 'Permission mode' },
       MODES.map((m) => el('option', { value: m.id, text: m.label })));
+    u.modelPill = el('button', { class: 'cpill model', title: 'Model and effort', 'aria-haspopup': 'true', onclick: (e) => { e.stopPropagation(); toggleMenu('model', openModelMenu); } }, 'Model');
+    u.modePill = el('button', { class: 'cpill mode', title: 'Permission mode', 'aria-haspopup': 'true', onclick: (e) => { e.stopPropagation(); toggleMenu('mode', openModeMenu); } }, 'Ask');
+    u.slash = el('button', {
+      class: 'slash', title: 'Commands and skills', 'aria-label': 'Commands and skills',
+      onclick: () => { u.ta.value = '/'; if (u.key) C.drafts.set(u.key, '/'); autosize(); u.ta.focus(); updateSlash(); updateComposer(); },
+    }, '/');
     u.send = el('button', { class: 'send', onclick: () => onSendButton() });
     u.status = el('span', { class: 'cstatus', 'aria-live': 'polite' });
     u.runtime = el('span', { class: 'runtime' });
     u.files = el('div', { class: 'att-strip', hidden: true });
     u.picker = el('input', { type: 'file', multiple: true, hidden: true });
-    u.attach = el('button', { class: 'attach-btn', title: 'Attach files — or paste / drop them here', 'aria-label': 'Attach files', onclick: () => u.picker.click() }, '📎');
-    u.card = el('div', { class: 'card' }, u.menu, u.files, u.ta,
-      el('div', { class: 'bar' }, u.attach, el('div', { class: 'chips' }, u.model, u.effort, u.mode), u.send), u.picker);
-    u.root = el('div', { class: 'composer' }, u.asks, u.other, u.work, u.note, u.flash, u.card,
-      el('div', { class: 'foot' },
-        el('span', { class: 'hint', text: 'Enter send · Shift+Enter new line · / commands · Esc stop' }),
-        el('span', { class: 'grow' }), u.status, u.runtime));
+    u.attach = el('button', { class: 'plus', title: 'Attach files — or paste / drop them here', 'aria-label': 'Attach files', onclick: () => u.picker.click() }, '+');
+    // "● 3 agents" sits in the bar left of the model pill and opens the Agents tab.
+    u.agents = el('button', { class: 'agents-pill', title: 'Open the Agents window', onclick: () => openAgents() },
+      el('span', { class: 'dot' }), el('span', { class: 'n', text: '0 agents' }));
+    // The bar: + / [spinner while working] [⏱ last activity] [● agents] [model] … [mode] [send]
+    u.busy = el('span', { class: 'spin busy', hidden: true, title: 'Claude is working — Esc stops it' });
+    u.clock = el('span', { class: 'clock-pill', hidden: true },
+      el('span', { class: 'ic-clock', 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>' }),
+      el('span', { class: 'n' }));
+    u.mic = el('span', { class: 'mic', 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>' });
+    u.card = el('div', { class: 'card' }, u.menu, u.files, el('div', { class: 'ta-row' }, u.ta, u.mic),
+      el('div', { class: 'bar' }, u.attach, u.slash, u.busy, u.clock, u.agents, u.modelPill, el('span', { class: 'grow' }), u.modePill, u.send),
+      u.model, u.effort, u.mode, u.picker);
+    u.root = el('div', { class: 'composer' }, u.asks, u.other, u.note, u.flash, u.card,
+      el('div', { class: 'foot' }, u.status, u.runtime));
 
     u.ta.addEventListener('input', () => {
       autosize();
@@ -1557,6 +1764,7 @@
         if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pickSlash(C.slash.i); return; }
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSlash(); return; }
       }
+      if (e.key === 'Tab' && e.shiftKey && !C.slash) { e.preventDefault(); cycleMode(); return; }
       if (e.key === 'Escape' && liveChat(chatTarget()) && liveChat(chatTarget()).busy) { e.preventDefault(); e.stopPropagation(); stopChat(); return; }
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendPrompt(); }
     });
@@ -1581,11 +1789,11 @@
       addFiles([...e.dataTransfer.files]);
     });
     u.model.addEventListener('change', () => { store.set('chatModel', u.model.value); fillEffort(); applyOptions(); });
-    u.effort.addEventListener('change', () => { store.set('chatEffort', u.effort.value); applyOptions(); });
+    u.effort.addEventListener('change', () => { store.set('chatEffort', u.effort.value); applyOptions(); paintPills(); });
     u.mode.addEventListener('change', () => {
       if (u.mode.value === 'bypassPermissions' && !store.get('bypassOk', false)) {
         // eslint-disable-next-line no-alert
-        if (!window.confirm('Bypass permissions: Claude will edit files and run commands without asking you first.\n\nUse it?')) {
+        if (!window.confirm('Auto mode: Claude will edit files and run commands without asking you first.\n\nUse it?')) {
           u.mode.value = (liveChat(chatTarget()) || {}).mode || store.get('chatMode', 'default');
           if (u.mode.value === 'bypassPermissions') u.mode.value = 'default';
           paintMode();
@@ -1601,10 +1809,139 @@
     return u;
   }
 
-  function paintMode() {
+  const capital = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
+  const EFFORT_LABEL = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+  const effortName = (l) => EFFORT_LABEL[l] || capital(l);
+  // The pills mirror the hidden selects: "Fable 5.1 Extra high" (the effort in effect, muted), and the mode's short name.
+  function paintPills() {
     const u = C.ui;
-    for (const m of MODES) toggle(u.mode, `m-${m.id}`, u.mode.value === m.id);
-    u.mode.title = u.mode.value === 'bypassPermissions' ? '⚠ Claude edits and runs commands without asking' : 'Permission mode';
+    if (!u) return;
+    const opt = u.model.options[u.model.selectedIndex];
+    const level = u.effort.disabled ? '' : u.effort.value || u.effortDefault || '';
+    u.modelPill.replaceChildren(...[el('span', { class: 'nm', text: opt ? opt.text : 'Model' }), level ? el('span', { class: 'eff', text: effortName(level) }) : null].filter(Boolean));
+    u.modelPill.title = [u.model.title, u.effort.disabled ? null : u.effort.title].filter(Boolean).join('\n');
+    const mode = MODES.find((m) => m.id === u.mode.value) || MODES[0];
+    setText(u.modePill, mode.short);
+    for (const m of MODES) { toggle(u.modePill, `m-${m.id}`, mode.id === m.id); toggle(u.root, `m-${m.id}`, mode.id === m.id); }
+    u.modePill.title = `${mode.label} — ${mode.desc}\nShift+Tab switches`;
+  }
+  function paintMode() { paintPills(); }
+
+  // The agents pill: the selected session's agent count, green while any is working.
+  function paintAgentsPill() {
+    const u = C.ui;
+    const s = curSession();
+    const n = s ? s.agents.size : 0;
+    setText(u.agents.querySelector('.n'), `${n} agent${n === 1 ? '' : 's'}`);
+    const status = s ? sessionStatus(s, Date.now()) : 'idle';
+    const dot = u.agents.querySelector('.dot');
+    toggle(dot, 'on', status === 'live');
+    toggle(dot, 'ask', status === 'ask');
+    if (u.clock.hidden !== !s) u.clock.hidden = !s;
+    if (s) { setText(u.clock.querySelector('.n'), ago(s.lastTs)); u.clock.title = `Last activity ${timeAgo(s.lastTs)}`; }
+  }
+
+  // Shift+Tab in the text box steps through the modes in menu order.
+  const CYCLE = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
+  function cycleMode() {
+    const u = C.ui;
+    const next = CYCLE[(CYCLE.indexOf(u.mode.value) + 1) % CYCLE.length];
+    u.mode.value = next;
+    u.mode.dispatchEvent(new Event('change'));
+    setStatus(`Mode: ${(MODES.find((m) => m.id === next) || MODES[0]).label}`);
+  }
+
+  // A pill click toggles its menu: open when closed, closed when it is the one showing.
+  function toggleMenu(key, open) {
+    const showing = !!document.querySelector(`.menu.ctx.pop[data-for="${key}"]`);
+    closeCtx();
+    if (!showing) open();
+  }
+  // A menu that opens upward from a composer control. closeCtx() — Escape, an outside click, a pick — removes it.
+  // width 'anchor': as wide as the anchor and flush on top of it (the model list over the composer card);
+  // align 'right': the menu's right edge on the anchor's right edge (a pill at the right of the bar).
+  function popoverAbove(anchor, kids, opts = {}) {
+    closeCtx();
+    const m = el('div', { class: `menu ctx pop${opts.cls ? ` ${opts.cls}` : ''}${opts.width === 'anchor' ? ' pop-flush' : ''}`, role: 'menu' }, ...kids);
+    if (opts.key) m.dataset.for = opts.key;
+    document.body.append(m);
+    const r = anchor.getBoundingClientRect();
+    if (opts.width === 'anchor') m.style.width = `${Math.round(r.width)}px`;
+    const mr = m.getBoundingClientRect();
+    const left = opts.width === 'anchor' ? r.left : opts.align === 'right' ? r.right - mr.width : r.left;
+    m.style.left = `${Math.max(4, Math.min(left, window.innerWidth - mr.width - 4))}px`;
+    m.style.top = `${Math.max(4, r.top - mr.height - (opts.width === 'anchor' ? 0 : 6))}px`;
+    return m;
+  }
+  const ICONS = {
+    hand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V6a1.5 1.5 0 0 1 3 0v6M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11V6a1.5 1.5 0 0 1 3 0v6.5M17 12a1.5 1.5 0 0 1 3 0v3a6 6 0 0 1-6 6h-1.6a6 6 0 0 1-4.8-2.4l-3-4a1.5 1.5 0 0 1 2.4-1.8L8 15"/></svg>',
+    code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg>',
+    plan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/></svg>',
+    bolt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>',
+    warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.5 20h19zM12 9v5M12 17h.01"/></svg>',
+  };
+  function popHead(title, hint) {
+    return el('div', { class: 'pop-head' }, el('span', { text: title }),
+      hint ? el('span', { class: 'keys', html: '<kbd>⇧</kbd> + <kbd>tab</kbd> to switch' }) : null);
+  }
+  function popItem({ icon, title, sub, on, onclick }) {
+    return el('button', { class: `pop-item${on ? ' on' : ''}`, role: 'menuitemradio', 'aria-checked': String(!!on), onclick },
+      icon ? el('span', { class: 'pi-icon', html: ICONS[icon] || '' }) : null,
+      el('span', { class: 'pi-text' }, el('span', { class: 'pi-title', text: title }), sub ? el('span', { class: 'pi-sub', text: sub }) : null),
+      el('span', { class: 'pi-check', text: '✓' }));
+  }
+  const pick = (sel, value) => () => { closeCtx(); sel.value = value; sel.dispatchEvent(new Event('change')); };
+
+  // "Effort (High)" with one dot per level the model supports; the effective level — chosen, else the
+  // default fillEffort worked out — is the big dot. Picking a dot keeps the menu open.
+  function effortRow() {
+    const u = C.ui;
+    const row = el('div', { class: 'pop-row effort' });
+    const paint = () => {
+      const levels = [...u.effort.options].map((o) => o.value).filter(Boolean);
+      const cur = u.effort.value || u.effortDefault || '';
+      row.replaceChildren(
+        el('span', { text: 'Effort' }),
+        el('span', { class: 'pi-sub', text: levels.length ? `(${cur ? effortName(cur) : 'Default'})` : 'No effort setting' }),
+        el('span', { class: 'grow' }),
+        el('span', { class: 'eff-dots' }, levels.map((l) => el('button', {
+          class: `eff-dot${l === cur ? ' on' : ''}`, title: effortName(l), 'aria-label': `Effort ${effortName(l)}`,
+          // The repaint detaches this dot before the click reaches the document, which would read it as an outside click.
+          onclick: (e) => { e.stopPropagation(); u.effort.value = l; u.effort.dispatchEvent(new Event('change')); paint(); },
+        }))));
+      toggle(row, 'off', !levels.length);
+    };
+    paint();
+    return row;
+  }
+  // Ultracode (dynamic multi-agent workflows) for chats this app runs: a session flag the SDK applies.
+  function ultracodeRow() {
+    const sw = el('button', { class: 'switch', role: 'switch', 'aria-label': 'Ultracode' });
+    const paint = () => sw.setAttribute('aria-checked', String(!!store.get('chatUltracode', false)));
+    sw.addEventListener('click', (e) => { e.stopPropagation(); store.set('chatUltracode', !store.get('chatUltracode', false)); paint(); applyOptions(); });
+    paint();
+    return el('div', { class: 'pop-row' }, el('span', { text: 'Ultracode' }), el('span', { class: 'grow' }), sw);
+  }
+  const popFoot = () => el('div', { class: 'pop-foot' }, effortRow(), ultracodeRow());
+
+  function openModelMenu() {
+    const u = C.ui;
+    const t = listsTarget();
+    const L = listsFor(t);
+    const def = modelLabel(L, defaultModelId(L, liveChat(t)));
+    const rows = L.loading
+      ? [el('div', { class: 'pop-item muted' }, el('span', { class: 'pi-text' }, el('span', { class: 'pi-title', text: 'Loading models…' })))]
+      : [popItem({ title: 'Default (recommended)', sub: def || 'The CLI default', on: u.model.value === '', onclick: pick(u.model, '') }),
+        ...L.models.filter((m) => m.value !== 'default').map((m) => popItem({
+          title: m.displayName || m.value, sub: m.description || '', on: u.model.value === m.value, onclick: pick(u.model, m.value),
+        }))];
+    popoverAbove(u.card, [popHead('Select a model'), el('div', { class: 'pop-list no-icon' }, rows), popFoot()], { width: 'anchor', cls: 'models', key: 'model' });
+  }
+  function openModeMenu() {
+    const u = C.ui;
+    popoverAbove(u.modePill, [popHead('Modes', true),
+      el('div', { class: 'pop-list' }, MODES.map((m) => popItem({ icon: m.icon, title: m.label, sub: m.desc, on: u.mode.value === m.id, onclick: pick(u.mode, m.id) }))),
+      popFoot()], { align: 'right', key: 'mode' });
   }
 
   function autosize() {
@@ -1628,15 +1965,17 @@
     u.status.title = text || '';
   }
 
+  // The composer is always there. With nothing selected it starts a session on send (sendPrompt), and
+  // until then its draft and files are kept under the 'none' key.
   function renderComposer() {
     const slot = $('#composerSlot');
     const t = chatTarget();
-    if (!t || !t.cwd) { if (slot.firstChild) slot.replaceChildren(); return; }
     const u = composerUi();
     if (slot.firstChild !== u.root) slot.replaceChildren(u.root);
-    if (u.key !== t.key) {
-      u.key = t.key;
-      u.ta.value = C.drafts.get(t.key) || '';
+    const key = t ? t.key : 'none';
+    if (u.key !== key) {
+      u.key = key;
+      u.ta.value = C.drafts.get(key) || '';
       renderFiles();
       autosize();
       closeSlash();
@@ -1644,8 +1983,10 @@
       requestAnimationFrame(() => u.ta.focus());
     }
     ensureRuntime();
-    ensureLists(t.cwd);
-    fillPickers(t);
+    // With nothing selected the pickers show the project filter's folder, so the model pill still reads right.
+    const lt = listsTarget();
+    if (lt) ensureLists(lt.cwd);
+    fillPickers(lt);
     renderAsks(t);
     updateComposer();
   }
@@ -1654,22 +1995,28 @@
   function updateComposer() {
     const u = C.ui;
     const t = chatTarget();
-    if (!u || !t || !u.root.isConnected) return;
+    if (!u || !u.root.isConnected) return;
     const c = liveChat(t);
     const busy = !!(c && c.busy);
-    const mode = composeMode(t);
-    const empty = !u.ta.value.trim() && !(C.files.get(t.key) || []).length;
+    const noCwd = !!(t && !t.cwd);
+    const mode = !t ? 'app' : noCwd ? 'locked' : composeMode(t);
+    const empty = !u.ta.value.trim() && !(C.files.get(u.key) || []).length;
+    // A held prompt (bridged from the host) is what the session is waiting on, not the user's message.
+    const held = !!(t && !noCwd && mode !== 'app' && pendingFor(t.sessionId));
     u.work.hidden = !busy;
     u.note.hidden = mode === 'app';
-    toggle(u.note, 'warn', mode === 'locked');
-    if (mode === 'vscode') setText(u.note, 'VS Code is working in this session — sending opens it there with your message.');
+    toggle(u.note, 'warn', mode === 'locked' && !held);
+    if (held) setText(u.note, 'Claude is waiting for your answer above.');
+    else if (mode === 'vscode') setText(u.note, 'VS Code is working in this session — sending opens it there with your message.');
+    else if (noCwd) setText(u.note, 'This session has no folder, so it can’t be continued here.');
     else if (mode === 'locked') setText(u.note, `${t.s.source === 'cli' ? 'A terminal' : 'Another app'} is working in this session — reply here once it's idle.`);
-    u.ta.placeholder = mode === 'vscode' ? 'Message for VS Code…' : t.sessionId ? 'Reply to Claude…' : 'Ask Claude to start something…';
+    u.ta.placeholder = mode === 'vscode' ? 'Message for VS Code…' : 'Ctrl+L to focus or unfocus Claude';
+    if (u.busy.hidden !== !busy) u.busy.hidden = !busy;
     let icon = '↑';
     let label = 'Send (Enter)';
     if (busy && empty) { icon = '■'; label = 'Stop (Esc)'; }
     else if (busy) label = 'Queue — runs after the current turn (Enter)';
-    else if (mode === 'vscode') { icon = '↗'; label = 'Send to VS Code (Enter)'; }
+    else if (mode === 'vscode') label = 'Send to VS Code (Enter)';
     setText(u.send, icon);
     u.send.title = label;
     u.send.setAttribute('aria-label', label);
@@ -1677,7 +2024,8 @@
     u.send.disabled = mode === 'locked' || (!busy && empty) || !!u.sending;
     toggle(u.root, 'busy', busy);
     paintMode();
-    if (!t.sessionId && C.newView && C.newView._hint) {
+    paintAgentsPill();
+    if (t && !t.sessionId && C.newView && C.newView._hint) {
       setText(C.newView._hint, C.newChat
         ? 'Claude is working on your first message — the session opens here once its transcript appears.'
         : 'Type the first message below. / lists commands and skills.');
@@ -1696,10 +2044,9 @@
 
   async function addFiles(files) {
     const u = C.ui;
-    const t = chatTarget();
-    if (!u || !t || !files.length) return;
-    const list = C.files.get(t.key) || [];
-    C.files.set(t.key, list);
+    if (!u || !u.key || !files.length) return;
+    const list = C.files.get(u.key) || [];
+    C.files.set(u.key, list);
     for (const f of files) {
       if (list.length >= MAX_FILES) { setStatus(`Up to ${MAX_FILES} files per message.`, true); break; }
       const onDisk = window.stage.attach.pathOf(f);
@@ -1719,9 +2066,8 @@
 
   function renderFiles() {
     const u = C.ui;
-    const t = chatTarget();
     if (!u) return;
-    const list = (t && C.files.get(t.key)) || [];
+    const list = (u.key && C.files.get(u.key)) || [];
     u.files.hidden = !list.length;
     u.files.replaceChildren(...list.map((a, i) => el('div', { class: 'att', title: a.path },
       a.thumb ? el('img', { src: a.thumb, alt: '' }) : el('span', { class: 'att-ic', 'aria-hidden': 'true', text: attIcon(a.type) }),
@@ -1745,12 +2091,12 @@
     });
     const body = text.slice(0, m.index);
     return el('div', { class: 'msg user' },
-      body && body !== 'See the attached files.' ? el('div', { text: body }) : null,
       el('div', { class: 'att-row' }, files.map((f) => el('button', {
         class: 'att sent', title: `${f.path}\nClick to show it in its folder`,
         onclick: () => window.stage.attach.open(f.path).then((r) => { if (!r.ok) showBanner(r.error); }),
       }, el('span', { class: 'att-ic', 'aria-hidden': 'true', text: attIcon(f.type) }), el('span', { class: 'att-nm', text: f.name }),
-      f.size ? el('span', { class: 'att-sz', text: f.size }) : null))));
+      f.size ? el('span', { class: 'att-sz', text: f.size }) : null))),
+      body && body !== 'See the attached files.' ? el('div', { text: body }) : null);
   }
 
   function onSendButton() {
@@ -1772,24 +2118,40 @@
     u.runtime.title = r.ok ? r.path : '';
     toggle(u.runtime, 'err', !r.ok);
     if (U.status && U.status.available) {
-      u.runtime.append(' ', el('button', { class: 'link upd', title: `Upgrade to ${U.status.latest}`, onclick: () => openUpdate() }, `⬆ ${U.status.latest}`));
+      u.runtime.append(' ', el('button', { class: 'link upd', title: `Upgrade to ${U.status.latest}`, onclick: () => openUpdates() }, `⬆ ${U.status.latest}`));
     }
   }
 
-  // ───── Claude extension updates ────────────────────────────────────────────────────
-  // The main process compares the Marketplace's newest stable version with the newest installed one
-  // (main/updates.js). A newer one shows a top-bar pill; the upgrade runs VS Code's own CLI.
+  // ───── Updates: Claude extension and VS Code ────────────────────────────────────────────────────
+  // Two watchers in the main process. main/updates.js compares the Marketplace's newest Claude extension
+  // with the newest installed one and upgrades through VS Code's CLI. main/vscode.js asks VS Code's update
+  // service about VS Code itself, downloads and installs a new one beside the running copy (by itself when
+  // Settings allow it) and restarts VS Code only when asked. Either lights the dot in the activity bar;
+  // both show as cards in the Updates pop-up.
   const U = { status: null, log: null };
+  const V = { status: null, card: null };
+  const KIND_LABEL = { user: 'user setup', system: 'system setup', archive: 'zip' };
+
+  function renderUpdateBadge() {
+    const u = U.status || {};
+    const v = V.status || {};
+    const b = $('#btnUpdate');
+    const lines = [
+      u.available ? `Claude ${u.latest} available · installed ${u.installed}` : null,
+      v.staged ? `VS Code ${v.staged.version || 'update'} downloaded · restart VS Code to finish`
+        : v.available ? `VS Code ${v.latest.version} available · installed ${v.version}` : null,
+    ].filter(Boolean);
+    const show = lines.length > 0;
+    if (b.hidden !== !show) b.hidden = !show;
+    if (show) {
+      b.title = `${lines.join('\n')}\nClick to open Updates`;
+      b.setAttribute('aria-label', lines.join('. '));
+    }
+  }
 
   function onUpdateStatus(s) {
     U.status = s;
-    const b = $('#btnUpdate');
-    const show = !!(s && s.available);
-    if (b.hidden !== !show) b.hidden = !show;
-    if (show) {
-      setText(b, `⬆ Claude ${s.latest}`);
-      b.title = `Installed ${s.installed} · click to upgrade`;
-    }
+    renderUpdateBadge();
     const info = $('#updateInfo');
     if (info && s) {
       setText(info, s.available ? `${s.latest} available · installed ${s.installed}`
@@ -1812,10 +2174,122 @@
     ensureRuntime();
   }
 
-  function openUpdate() {
+  function vsInfoText(s) {
+    if (!s || !s.found) return 'VS Code was not found';
+    if (s.phase === 'downloading') return s.pct == null ? 'Downloading…' : `Downloading ${s.pct}%`;
+    if (s.phase === 'installing') return s.pct == null ? 'Installing…' : `Installing ${s.pct}%`;
+    if (s.phase === 'restarting') return 'Restarting VS Code…';
+    if (s.staged) return `${s.staged.version || 'Update'} downloaded · restart VS Code to finish`;
+    if (s.available) return `${s.latest.version} available · installed ${s.version}`;
+    if (s.error && !s.latest) return `Couldn't check: ${s.error}`;
+    return s.version ? `Up to date · ${s.version}` : 'VS Code was found but its version could not be read';
+  }
+
+  function onVsStatus(s) {
+    V.status = s;
+    renderUpdateBadge();
+    const info = $('#vscodeInfo');
+    if (info) setText(info, vsInfoText(s));
+    if (V.card && V.card.isConnected) renderVsCard(V.card, s);
+    const menu = $('#settingsMenu');
+    if (menu && !menu.hidden && S.info) renderSettings();
+  }
+
+  function onVsProgress({ phase, pct }) {
+    if (!V.status) return;
+    V.status = { ...V.status, phase, pct };
+    const info = $('#vscodeInfo');
+    if (info) setText(info, vsInfoText(V.status));
+    if (V.card && V.card.isConnected) renderVsCard(V.card, V.status);
+  }
+
+  function onVsInstalled({ to }) {
+    showBanner(`VS Code updated to ${to}.`);
+    setTimeout(() => { if ($('#banner').textContent.startsWith('VS Code updated')) showBanner(''); }, 8000);
+  }
+
+  // The VS Code card of the Updates pop-up, rebuilt from the latest status on every change.
+  function renderVsCard(card, s) {
+    const kids = [el('h4', { text: 'VS Code' })];
+    const act = (label, fn) => el('button', { class: 'btn primary', onclick: () => runVs(card, fn) }, label);
+    const page = () => el('button', { class: 'btn', onclick: () => window.open(s.downloadPage) }, 'Open download page');
+    const notes = (...items) => el('ul', { class: 'upd-notes' }, ...items.map((t) => el('li', { text: t })));
+    const latest = s && s.latest ? s.latest.version : '';
+    if (!s || !s.found) {
+      kids.push(el('p', { class: 'upd-q', text: 'VS Code was not found on this computer.' }));
+    } else if (s.phase !== 'idle') {
+      if (s.phase === 'restarting') {
+        kids.push(el('p', { class: 'upd-q', text: 'Restarting VS Code…' }),
+          el('div', { class: 'muted small', text: 'Closing VS Code and waiting for the setup to switch versions.' }));
+      } else {
+        kids.push(el('p', { class: 'upd-q', text: `${s.phase === 'downloading' ? 'Downloading' : 'Installing'} VS Code ${latest}…` }),
+          el('div', { class: 'ubar' }, el('div', { class: 'track' }, el('i', { style: `width:${s.pct || 0}%` }))),
+          el('div', { class: 'muted small', text: s.pct == null ? (s.phase === 'installing' ? 'The setup is running.' : 'Starting the download.') : `${s.pct}%` }));
+      }
+    } else if (s.staged) {
+      kids.push(el('p', { class: 'upd-q', text: `VS Code ${s.staged.version || ''} is installed beside ${s.version}. Restart VS Code to switch to it.`.replace(/\s+/g, ' ') }),
+        notes('Open windows and unsaved work come back (hot exit).', 'If VS Code asks about unsaved files, finish there and try again.'),
+        el('div', { class: 'upd-acts' }, act(s.running ? 'Restart VS Code to finish' : 'Finish update', () => window.stage.vscode.restart())));
+    } else if (s.available && s.kind === 'user') {
+      kids.push(el('p', { class: 'upd-q', text: `Update VS Code from ${s.version} to ${latest}?` }),
+        notes('Downloads about 240 MB into VS Code’s own update cache.',
+          'VS Code keeps running; the new version installs beside it and takes over when you restart VS Code.',
+          'If VS Code is not running, the switch happens right away.'),
+        s.latest.published ? el('div', { class: 'muted small', text: `Published ${new Date(s.latest.published).toLocaleString()}` }) : null,
+        el('div', { class: 'upd-acts' }, act('Update VS Code', () => window.stage.vscode.update()), el('button', { class: 'btn', onclick: closePopup }, 'Later')));
+    } else if (s.available && s.kind === 'system') {
+      kids.push(el('p', { class: 'upd-q', text: `VS Code ${latest} is available (installed ${s.version}, system-wide setup).` }));
+      if (s.running) {
+        kids.push(el('div', { class: 'pop-note', text: 'A system-wide install cannot update while VS Code is running. Close VS Code, then click Update VS Code; Windows asks for permission.' }),
+          el('div', { class: 'upd-acts' }, page()));
+      } else {
+        kids.push(notes('Windows asks for permission (administrator rights) before the setup runs.'),
+          el('div', { class: 'upd-acts' }, act('Update VS Code', () => window.stage.vscode.update()), page()));
+      }
+    } else if (s.available) {
+      kids.push(el('p', { class: 'upd-q', text: `VS Code ${latest} is available (installed ${s.version}).` }),
+        el('div', { class: 'pop-note', text: 'This VS Code was installed from a zip, so there is no setup to run. Download the new version and unpack it over the old one.' }),
+        el('div', { class: 'upd-acts' }, page()));
+    } else if (s.error && !s.latest) {
+      kids.push(el('p', { class: 'upd-q', text: `VS Code ${s.version || ''}`.trim() }), el('div', { class: 'pop-err', text: `Couldn't check for updates: ${s.error}` }));
+    } else {
+      kids.push(el('p', { class: 'upd-q', text: `VS Code ${s.version} is up to date.` }));
+    }
+    if (s && s.failure && s.phase === 'idle') kids.push(el('div', { class: 'pop-err', text: s.failure }));
+    card.replaceChildren(...kids.filter(Boolean));
+  }
+
+  async function runVs(card, fn) {
+    for (const b of card.querySelectorAll('button')) b.disabled = true;
+    const r = await fn();
+    const s = await window.stage.vscode.status();
+    onVsStatus(s);
+    if (!r.ok && r.error && r.error !== s.failure && V.card && V.card.isConnected) V.card.append(el('div', { class: 'pop-err', text: r.error }));
+  }
+
+  function openUpdates() {
     closePopup();
+    V.card = el('section', { class: 'upd-card' });
+    renderVsCard(V.card, V.status);
+    const ext = el('section', { class: 'upd-card' }, el('h4', { text: 'Claude extension' }), extCardBody());
+    const sheet = el('div', { class: 'sheet pop upd', role: 'dialog', 'aria-label': 'Updates' },
+      el('header', {}, el('b', { text: 'Updates' }), el('span', { class: 'grow' }), el('button', { class: 'btn sm', onclick: closePopup }, 'Close')),
+      el('div', { class: 'pop-body upd-cards' }, ext, V.card));
+    const ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov && !U.log) closePopup(); } }, sheet);
+    document.body.append(ov);
+    const first = sheet.querySelector('.btn.primary:not([disabled])');
+    if (first) first.focus();
+  }
+
+  // The Claude extension card: the upgrade question with a live log of VS Code's CLI, or the state.
+  function extCardBody() {
     const s = U.status || {};
     const body = el('div', { class: 'pop-body' });
+    if (!s.available) {
+      body.append(el('p', { class: 'upd-q', text: s.installed ? `Claude extension ${s.installed} is up to date.` : 'The Claude extension is not installed in VS Code.' }));
+      if (s.error && !s.latest) body.append(el('div', { class: 'pop-err', text: `Couldn't check: ${s.error}` }));
+      return body;
+    }
     const log = el('pre', { class: 'upd-log', hidden: true });
     const go = el('button', { class: 'btn primary', disabled: !s.canUpgrade, onclick: () => run() }, 'Upgrade');
     const later = el('button', { class: 'btn', onclick: closePopup }, 'Later');
@@ -1855,12 +2329,7 @@
       log,
       el('div', { class: 'upd-acts' }, go, later),
     ].filter(Boolean));
-    const sheet = el('div', { class: 'sheet pop upd', role: 'dialog', 'aria-label': 'Upgrade Claude' },
-      el('header', {}, el('b', { text: 'Claude update' }), el('span', { class: 'grow' }), el('button', { class: 'btn sm', onclick: closePopup }, 'Close')),
-      body);
-    const ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov && !U.log) closePopup(); } }, sheet);
-    document.body.append(ov);
-    go.focus();
+    return body;
   }
   // ─────────────────────────────────────────────────────────
 
@@ -1872,12 +2341,21 @@
     window.stage.chat.lists(cwd).then((r) => {
       C.lists.set(k, { models: r.models || [], commands: r.commands || [], defaults: r.defaults || {}, error: r.ok ? null : r.error, at: Date.now() });
       if (!r.ok) setStatus(`Could not load models and commands: ${r.error}`, true);
-      const t = chatTarget();
+      const t = listsTarget();
       if (t && normPath(t.cwd) === k) fillPickers(t);
     });
   }
 
   const listsFor = (t) => (t && C.lists.get(normPath(t.cwd))) || { models: [], commands: [] };
+  // The folder whose models and commands the pickers show: the chat target's, else the project filter's,
+  // else the newest session's, else the home folder — so the model list is there before anything is selected.
+  function listsTarget() {
+    const t = chatTarget();
+    if (t && t.cwd) return t;
+    const first = visibleSessions(Date.now()).find((x) => x.s.project);
+    const cwd = S.project || (first && first.s.project) || (S.info && S.info.home) || null;
+    return cwd ? { cwd } : null;
+  }
 
   // What "Default" stands for, so the chip can name it: the model a running chat reported, else the
   // settings model (user → project → local), else the CLI's own default row.
@@ -1917,20 +2395,20 @@
         ...rows.map((m) => el('option', { value: m.value, text: m.displayName || m.value, title: m.description || '' })));
     }
     const def = modelLabel(L, defaultModelId(L, c));
-    setText(u.model.options[0], L.loading ? 'Loading models…' : `Default · ${def || 'model'}`);
+    setText(u.model.options[0], L.loading ? 'Loading models…' : def ? `Default · ${def}` : 'Default model');
     const want = (c && c.model) || store.get('chatModel', '');
     u.model.value = [...u.model.options].some((o) => o.value === want) ? want : '';
     u.model.title = u.model.value ? 'Model' : `Model — default is ${def || 'the CLI default'}`;
-    fillEffort();
     const mode = (c && c.mode) || store.get('chatMode', 'default');
     u.mode.value = MODES.some((m) => m.id === mode) ? mode : 'default';
+    fillEffort();
   }
 
   // Effort levels of the chosen model, and what "Default" means for it: the settings' per-model
   // effort (modelSettings.<id>.effortLevel), else the settings' effortLevel, else the model's own default.
   function fillEffort() {
     const u = C.ui;
-    const t = chatTarget();
+    const t = listsTarget();
     const L = listsFor(t);
     const id = u.model.value || defaultModelId(L, liveChat(t));
     const m = modelRow(L, id) || L.models.find((x) => x.value === 'default');
@@ -1939,19 +2417,21 @@
     const resolved = (m && m.resolvedModel) || String(id || '').replace(/\[1m\]$/i, '');
     const per = d.modelSettings && d.modelSettings[resolved] && d.modelSettings[resolved].effortLevel;
     const eff = [per, d.effortLevel].find((x) => x && levels.includes(x));
+    u.effortDefault = eff || '';
     const sig = levels.join('|');
     if (u.effortSig !== sig) {
       u.effortSig = sig;
-      u.effort.replaceChildren(el('option', { value: '' }), ...levels.map((l) => el('option', { value: l, text: `Effort: ${l}` })));
+      u.effort.replaceChildren(el('option', { value: '' }), ...levels.map((l) => el('option', { value: l, text: effortName(l) })));
     }
     setText(u.effort.options[0], levels.length ? `Default · ${eff || 'model default'}` : 'No effort setting');
     const want = store.get('chatEffort', '');
     u.effort.value = levels.includes(want) ? want : '';
     u.effort.disabled = !levels.length;
     u.effort.title = levels.length ? `Effort — default for ${modelLabel(L, id) || 'this model'} is ${eff || 'the model default'}` : 'This model has no effort levels';
+    paintPills();
   }
 
-  const chatOpts = () => ({ model: C.ui.model.value || null, effort: C.ui.effort.value || null, mode: C.ui.mode.value });
+  const chatOpts = () => ({ model: C.ui.model.value || null, effort: C.ui.effort.value || null, mode: C.ui.mode.value, ultracode: !!store.get('chatUltracode', false) });
 
   function applyOptions() {
     const c = liveChat(chatTarget());
@@ -1964,10 +2444,30 @@
 
   async function sendPrompt() {
     const u = C.ui;
-    const t = chatTarget();
+    let t = chatTarget();
+    if (!t) {
+      // Nothing selected: choose the folder, then move the draft into the new session's composer.
+      const draft = u.ta.value;
+      const att = C.files.get(u.key) || [];
+      if ((!draft.trim() && !att.length) || u.sending) return;
+      u.sending = true;
+      updateComposer();
+      const cwd = await pickNewCwd();
+      u.sending = false;
+      if (!cwd) { updateComposer(); return; }
+      const key = `new|${cwd}`;
+      C.drafts.set(key, draft);
+      if (att.length) C.files.set(key, att);
+      C.drafts.delete(u.key);
+      C.files.delete(u.key);
+      startNewIn(cwd);
+      t = chatTarget();
+      if (!t) return;
+    }
     const text = u.ta.value.trim();
-    const files = (t && C.files.get(t.key)) || [];
-    if (!t || (!text && !files.length) || u.sending) return;
+    const files = C.files.get(t.key) || [];
+    if ((!text && !files.length) || u.sending) return;
+    if (!t.cwd) { setStatus('This session has no folder, so it can’t be continued here.', true); return; }
     closeSlash();
     // /usage, /mcp, … open a pop-up instead of chatting; /model opens the model picker.
     const cmd = /^\/([a-z-]+)(?:\s|$)/i.exec(text);
@@ -1977,7 +2477,7 @@
       autosize();
       C.drafts.delete(t.key);
       updateComposer();
-      if (name === 'model') { u.model.focus(); try { u.model.showPicker(); } catch { /* not supported */ } } else openPopup(name);
+      if (name === 'model') openModelMenu(); else openPopup(name);
       return;
     }
     const mode = composeMode(t);
@@ -2078,15 +2578,19 @@
     const c = liveChat(t);
     const mine = [];
     const other = [];
-    for (const p of C.asks.values()) (c && p.chatId === c.chatId ? mine : other).push(p);
+    // A chat's own prompts, and bridge prompts for the selected session.
+    const isMine = (p) => (c && p.chatId === c.chatId) || !!(t && t.sessionId && p.sessionId === t.sessionId);
+    for (const p of C.asks.values()) (isMine(p) ? mine : other).push(p);
     const nodes = mine.map(askCard);
     if (nodes.length !== u.asks.children.length || nodes.some((n, i) => u.asks.children[i] !== n)) u.asks.replaceChildren(...nodes);
     u.other.hidden = !other.length;
     if (other.length) {
-      setText(u.other, `${other.length} approval${other.length > 1 ? 's' : ''} waiting in another session →`);
+      const s = sessionOf(other[0].sessionId);
+      const where = (s && (s.title || baseName(s.project))) || (other[0].cwd && baseName(other[0].cwd)) || 'another session';
+      setText(u.other, `${other.length} approval${other.length > 1 ? 's' : ''} waiting in ${where} →`);
       u.other.onclick = () => {
-        const s = [...S.sessions.values()].find((x) => x.sessionId === other[0].sessionId);
-        if (s) select(s.key);
+        const x = sessionOf(other[0].sessionId);
+        if (x) select(x.key);
       };
     }
   }
@@ -2134,21 +2638,37 @@
           },
         }, 'Submit answers'),
         el('button', { class: 'btn sm', onclick: () => done('deny', { message: 'The user skipped these questions.' }) }, 'Skip'),
+        releaseButton(p, done, 'sm'),
       ];
     } else if (p.tool === 'ExitPlanMode') {
-      body = inputNode({ tool: p.tool, view: p.view });
-      buttons = planButtons(p, (decision, message) => { card.classList.add('sent'); for (const b of card.querySelectorAll('button, textarea')) b.disabled = true; answerPlan(p, decision, message); }, 'sm');
+      // Title and answers only; the title opens the plan page pop-up with the full plan.
+      body = null;
+      const planDone = (decision, message) => { card.classList.add('sent'); for (const b of card.querySelectorAll('button, textarea')) b.disabled = true; answerPlan(p, decision, message); };
+      buttons = planButtons(p, planDone, 'sm');
+      const title = planTitleOf(p.plan || (p.view && p.view.text));
+      card = el('div', { class: 'ask-card tool plan', style: '--accent:var(--ask, var(--warn))' },
+        el('div', { class: 'ask-title' },
+          el('span', { class: 'nm', text: 'Plan' }),
+          hostChip(p),
+          el('button', { class: 'plan-open', title: 'Read the full plan', onclick: () => openPagePopup('plan') }, title),
+          el('span', { class: 'plan-hint', text: 'Click to read the full plan ↗' })),
+        p.description ? el('div', { class: 'small muted', text: p.description }) : null,
+        el('div', { class: 'ask-actions' }, buttons, releaseButton(p, planDone, 'sm')));
+      p._node = card;
+      return card;
     } else {
       body = inputNode({ tool: p.tool, view: p.view });
       buttons = [
         el('button', { class: 'btn primary sm', onclick: () => done('allow') }, 'Allow'),
-        el('button', { class: 'btn sm', onclick: () => done('always') }, 'Allow for this session'),
+        // A bridge prompt without permission suggestions has nothing to remember.
+        p.bridge && !p.canAlways ? null : el('button', { class: 'btn sm', onclick: () => done('always') }, 'Allow for this session'),
         el('button', { class: 'btn sm danger', onclick: () => done('deny') }, 'Deny'),
+        releaseButton(p, done, 'sm'),
       ];
     }
     // .tool gives the card the same input previews (diffs, plan markdown) as the transcript rows.
     card = el('div', { class: 'ask-card tool', style: '--accent:var(--ask, var(--warn))' },
-      el('div', { class: 'ask-title' }, el('span', { class: 'nm', text: p.tool }), el('span', { text: p.title })),
+      el('div', { class: 'ask-title' }, el('span', { class: 'nm', text: p.tool }), hostChip(p), el('span', { text: p.title })),
       p.description ? el('div', { class: 'small muted', text: p.description }) : null,
       body,
       el('div', { class: 'ask-actions' }, buttons));
@@ -2158,8 +2678,9 @@
 
   function onPermission(p) {
     C.asks.set(p.reqId, p);
-    const s = [...S.sessions.values()].find((x) => x.sessionId === p.sessionId);
-    if (s) addLog(s, { id: 'main', agentType: 'main' }, { ts: Date.now(), state: 'needs-you', detail: `${p.tool} — approve in the chat panel` });
+    const s = sessionOf(p.sessionId);
+    const from = p.bridge ? ` (from ${HOST_LABEL[p.host] || 'another host'})` : '';
+    if (s) addLog(s, { id: p.agentId || 'main', agentType: p.agentType || 'main' }, { ts: Date.now(), state: 'needs-you', detail: `${p.tool} — answer in the chat panel${from}` });
     if (!document.hasFocus()) window.stage.attention(true);
     renderAsks(chatTarget());
     updateComposer();
@@ -2245,6 +2766,33 @@
   const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n || 0));
 
   function closePopup() { for (const o of document.querySelectorAll('.overlay.popup')) o.remove(); }
+
+  // The plan page and the SQL list open as pop-ups over the app. The panel element moves into the sheet
+  // and back to the pool on close, so renderPlan / renderSql keep drawing into the same node.
+  function openPagePopup(id) {
+    closePagePopup();
+    closePopup();
+    const panel = panelEl(id);
+    if (!panel) return;
+    panel.hidden = false;
+    const title = id === 'plan' ? (visiblePlan() || {}).title || 'Plan' : 'SQL written in this chat';
+    const sheet = el('div', { class: 'sheet pop page-pop', role: 'dialog', 'aria-label': title },
+      el('header', {}, el('b', { text: title }), el('span', { class: 'grow' }), el('button', { class: 'btn sm', onclick: () => closePagePopup() }, 'Close')),
+      panel);
+    const ov = el('div', { class: 'overlay page', onclick: (e) => { if (e.target === ov) closePagePopup(); } }, sheet);
+    S.popup = id;
+    document.body.append(ov);
+    dirty();
+  }
+  function closePagePopup() {
+    if (!S.popup) return;
+    const panel = panelEl(S.popup);
+    const ov = $('.overlay.page');
+    S.popup = null;
+    if (panel) { panel.hidden = true; $('#panelPool').append(panel); }
+    if (ov) ov.remove();
+    dirty();
+  }
 
   function openPopup(name) {
     const def = POPUP_CMDS[name] || POPUP_CMDS[Object.keys(POPUP_CMDS).find((k) => POPUP_CMDS[k].kind === name)];
@@ -2453,7 +3001,11 @@
       });
     }
     const on = !!(k && F.detect.get(k));
-    if (F.on !== on) { F.on = on; renderDock(); }
+    F.on = on;
+    // The icon is always there; a folder without pubspec.yaml shows the empty state instead of the tools.
+    $('#flutterBar').hidden = !on;
+    $('#flutterLog').hidden = !on;
+    $('#flutterEmpty').hidden = on;
     if (!on) return;
     const u = flutterUi();
     if (u.k !== k) {
@@ -2620,17 +3172,905 @@
   }
   // ─────────────────────────────────────────────────────────
 
-  // ───── Top bar: project picker, sources, settings ────────────────────────────────────────────────────
+  // ───── Explorer: the session's folder as a file tree ────────────────────────────────────
+  // The Explorer side view shows the selected session's folder (or the folder a new chat starts in)
+  // the way VS Code does: folders first, listed when expanded, git status letters and colours, a
+  // context menu, inline New File / New Folder / Rename, Delete to the Recycle Bin, and live refresh
+  // from the watcher in main/explorer.js. Nodes are keyed by normPath so a path from the watcher, from
+  // git and from a listing all meet.
+  const X = {
+    raw: null, // the folder as the session names it
+    root: null, // the same folder as the main process canonicalised it
+    nodes: new Map(), // normPath -> { path, name, entries: [...] | null, loading, error }
+    expanded: new Set(), // normPath of open folders, remembered per root
+    selected: null, // normPath of the highlighted row
+    git: { files: {}, dirs: {}, repo: null, busy: false, again: false, timer: null },
+    edit: null, // { kind: 'create', parent, parentPath, dir } | { kind: 'rename', key, path, name }
+    error: null, // why the root could not be listed
+    lost: null, // why live refresh is off
+    ver: 0, // bumps on every change the tree must redraw for
+  };
+  const exKey = (p) => normPath(p);
+  const exParent = (p) => { const s = String(p); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return i > 0 ? s.slice(0, i) : s; };
+  // Relative to the root, posix, lower-case: the shape git status uses. '' for the root, null outside it.
+  const exRel = (p) => { const k = exKey(p); const r = exKey(X.root); return k === r ? '' : r && k.startsWith(`${r}\\`) ? k.slice(r.length + 1).replace(/\\/g, '/') : null; };
+  const exRelDisplay = (p) => (X.root && exKey(p).startsWith(`${exKey(X.root)}\\`) ? String(p).slice(X.root.length + 1) : String(p));
+  const GIT_LABEL = { M: 'Modified', U: 'Untracked', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Conflict', I: 'Ignored' };
+
+  // File-type icons: a kind per extension, drawn by CSS (.ex-ic[data-kind]) as a small coloured glyph.
+  const GLYPH = { js: 'JS', ts: 'TS', html: '<>', css: '#', json: '{}', md: 'M', dart: '◆', cs: 'C#', sql: 'SQL', yaml: '!', xml: '<>', git: '◆', ps1: '>_', sh: '$', py: 'Py', java: 'J', kt: 'Kt', go: 'Go', rs: 'Rs', php: 'php', pdf: 'PDF', zip: 'Z', bin: '01', lock: 'L', env: '=', txt: 'TXT' };
+  const KIND_OF = {
+    js: 'js', mjs: 'js', cjs: 'js', jsx: 'js', ts: 'ts', tsx: 'ts', html: 'html', htm: 'html', cshtml: 'html', razor: 'html', vue: 'html', css: 'css', scss: 'css', less: 'css',
+    json: 'json', jsonc: 'json', jsonl: 'json', arb: 'json', md: 'md', markdown: 'md', dart: 'dart', cs: 'cs', sql: 'sql', yml: 'yaml', yaml: 'yaml',
+    xml: 'xml', csproj: 'xml', props: 'xml', targets: 'xml', xaml: 'xml', plist: 'xml', svg: 'img', png: 'img', jpg: 'img', jpeg: 'img', gif: 'img', webp: 'img', bmp: 'img', ico: 'img', avif: 'img',
+    ps1: 'ps1', psm1: 'ps1', bat: 'ps1', cmd: 'ps1', sh: 'sh', bash: 'sh', zsh: 'sh', py: 'py', java: 'java', kt: 'kt', kts: 'kt', gradle: 'kt', go: 'go', rs: 'rs', php: 'php', pdf: 'pdf',
+    zip: 'zip', gz: 'zip', tar: 'zip', '7z': 'zip', rar: 'zip', jar: 'zip', apk: 'zip', exe: 'bin', dll: 'bin', so: 'bin', dylib: 'bin', bin: 'bin', asar: 'bin', pdb: 'bin', lock: 'lock',
+    txt: 'txt', log: 'txt', ini: 'env', toml: 'env', conf: 'env', cfg: 'env', properties: 'env',
+  };
+  function fileKind(name) {
+    const n = String(name).toLowerCase();
+    if (n === '.gitignore' || n === '.gitattributes' || n === '.gitmodules') return 'git';
+    if (n === '.env' || n.startsWith('.env.')) return 'env';
+    const ext = n.includes('.') ? n.slice(n.lastIndexOf('.') + 1) : '';
+    return KIND_OF[ext] || 'file';
+  }
+
+  const explorerRoot = () => { const s = curSession(); return (s && s.project) || C.newFor || null; };
+
+  // Called from renderShell on every render: cheap unless the folder changed.
+  function syncExplorerRoot() {
+    if (A.mode) return;
+    const raw = explorerRoot();
+    if (normPath(raw) === normPath(X.raw)) return;
+    X.raw = raw;
+    X.root = null;
+    X.nodes.clear();
+    X.expanded = new Set();
+    X.selected = null;
+    X.edit = null;
+    X.error = null;
+    X.lost = null;
+    X.git = { ...X.git, files: {}, dirs: {}, repo: null };
+    X.ver++;
+    if (!raw) { window.stage.explorer.unwatch(); return; }
+    loadRoot(raw);
+  }
+
+  async function loadRoot(raw) {
+    const w = await window.stage.explorer.watch(raw);
+    if (normPath(raw) !== normPath(X.raw)) return; // the folder changed while we waited
+    if (!w.ok) { X.error = w.error; X.ver++; dirty(); return; }
+    X.root = w.path;
+    X.lost = w.lost || null;
+    X.expanded = new Set(store.get(`explorer.open.${exKey(X.root)}`, []));
+    X.nodes.set(exKey(X.root), { path: X.root, name: baseName(X.root), entries: null, loading: false });
+    X.ver++;
+    await loadDir(X.root);
+    scheduleGit(0);
+  }
+
+  const saveExpanded = () => { if (X.root) store.set(`explorer.open.${exKey(X.root)}`, [...X.expanded].slice(-400)); };
+  function dropNode(k) {
+    for (const key of [...X.nodes.keys()]) if (key === k || key.startsWith(`${k}\\`)) { X.nodes.delete(key); X.expanded.delete(key); }
+  }
+
+  // Lists one folder (again). Child nodes are kept while they still exist; remembered expansions
+  // below load as their folders appear.
+  async function loadDir(p) {
+    const k = exKey(p);
+    let n = X.nodes.get(k);
+    if (!n) { n = { path: p, name: baseName(p), entries: null, loading: false }; X.nodes.set(k, n); }
+    if (n.loading) { n.again = true; return; }
+    n.loading = true;
+    const root = X.root;
+    const r = await window.stage.explorer.list(root, p);
+    n.loading = false;
+    if (root !== X.root || X.nodes.get(k) !== n) return;
+    if (!r.ok) {
+      if (r.missing && k !== exKey(X.root)) dropNode(k); else n.error = r.error;
+      X.ver++;
+      dirty();
+      return;
+    }
+    const keep = new Set();
+    n.entries = r.entries.map((e) => { const ek = exKey(e.path); keep.add(ek); return { ...e, key: ek, rel: exRel(e.path) }; });
+    n.error = null;
+    for (const ck of [...X.nodes.keys()]) if (ck.startsWith(`${k}\\`) && ck.indexOf('\\', k.length + 1) < 0 && !keep.has(ck)) dropNode(ck);
+    for (const e of n.entries) {
+      if (!e.dir) continue;
+      if (!X.nodes.has(e.key)) X.nodes.set(e.key, { path: e.path, name: e.name, entries: null, loading: false });
+      if (X.expanded.has(e.key) && !X.nodes.get(e.key).entries) loadDir(e.path);
+    }
+    if (n.again) { n.again = false; loadDir(p); }
+    X.ver++;
+    dirty();
+  }
+
+  function exToggle(p, open) {
+    const k = exKey(p);
+    const want = open == null ? !X.expanded.has(k) : !!open;
+    if (want) { X.expanded.add(k); const n = X.nodes.get(k); if (!n || !n.entries) loadDir(p); } else X.expanded.delete(k);
+    saveExpanded();
+    X.ver++;
+    dirty();
+  }
+
+  // The rows on screen: a depth-first walk of the expanded folders, plus the inline New File / New
+  // Folder input where it is being typed. Everything under an ignored folder is ignored too.
+  function exRows() {
+    const rows = [];
+    const root = X.root && X.nodes.get(exKey(X.root));
+    if (!root) return rows;
+    const walk = (n, depth, inherit) => {
+      if (X.edit && X.edit.kind === 'create' && X.edit.parent === exKey(n.path)) rows.push({ key: '\0new', edit: true, depth, dir: X.edit.dir });
+      if (!n.entries) return;
+      for (const e of n.entries) {
+        const own = e.dir ? X.git.dirs[e.rel] : X.git.files[e.rel];
+        const git = inherit === 'I' ? 'I' : own || null;
+        const open = e.dir && X.expanded.has(e.key);
+        rows.push({ key: e.key, path: e.path, name: e.name, dir: e.dir, depth, open, git });
+        if (open) { const c = X.nodes.get(e.key); if (c) walk(c, depth + 1, git === 'I' ? 'I' : null); }
+      }
+    };
+    walk(root, 0, null);
+    return rows;
+  }
+
+  function renderExplorer() {
+    if (A.mode) return;
+    const panel = panelEl('explorer');
+    if (!panel || panel.hidden) return;
+    const tree = $('#exTree');
+    const sig = `${X.ver}|${X.selected}|${X.root}|${X.raw}`;
+    if (tree.dataset.sig === sig) return;
+    tree.dataset.sig = sig;
+    const has = !!X.raw;
+    const empty = $('#exEmpty');
+    if (empty.hidden !== has) empty.hidden = has;
+    if (tree.hidden !== !has) tree.hidden = !has;
+    const head = $('#exRoot');
+    setText(head, has ? baseName(X.raw).toUpperCase() : 'No folder open');
+    head.title = X.raw || '';
+    const note = panel.querySelector('.ex-note');
+    if (note) { const t = X.lost ? `Live refresh is off (${X.lost}). Use Refresh.` : ''; setText(note, t); if (note.hidden !== !t) note.hidden = !t; }
+    if (!has) { tree.replaceChildren(); return; }
+    if (X.error) { tree.replaceChildren(el('div', { class: 'ex-empty', text: X.error })); return; }
+    sync(tree, exRows(), (r) => r.key, makeExRow, updateExRow);
+    if (X.edit && !X.edit.focused) {
+      const inp = tree.querySelector('.ex-input');
+      if (inp) {
+        X.edit.focused = true;
+        inp.focus();
+        if (X.edit.kind === 'rename') { const dot = X.edit.name.lastIndexOf('.'); inp.setSelectionRange(0, dot > 0 ? dot : X.edit.name.length); }
+      }
+    }
+  }
+
+  function makeExRow(r) {
+    if (r.edit) {
+      return el('div', { class: 'ex-row editing', role: 'treeitem' },
+        el('span', { class: 'ex-chev' }), el('span', { class: 'ex-ic' }), el('span', { class: 'ex-name' }, exInput('')));
+    }
+    const row = el('div', { class: 'ex-row', role: 'treeitem', tabindex: '-1' },
+      el('span', { class: 'ex-chev', onclick: (e) => { e.stopPropagation(); if (row._r.dir) exToggle(row._r.path); } }),
+      el('span', { class: 'ex-ic' }), el('span', { class: 'ex-name' }), el('span', { class: 'ex-badge' }));
+    row.addEventListener('click', () => exClick(row._r));
+    row.addEventListener('dblclick', () => { if (!row._r.dir) openFile(row._r.path, { pin: true, focus: true }); });
+    row.addEventListener('contextmenu', (e) => { e.preventDefault(); X.selected = row._r.key; X.ver++; renderExplorer(); exMenu(e, row._r); });
+    return row;
+  }
+  function updateExRow(row, r) {
+    row._r = r;
+    setVar(row, '--depth', String(r.depth));
+    const ic = row.querySelector('.ex-ic');
+    const kind = r.dir ? (r.open ? 'folder-open' : 'folder') : fileKind(r.name || '');
+    if (ic.dataset.kind !== kind) { ic.dataset.kind = kind; ic.dataset.glyph = GLYPH[kind] || ''; }
+    if (r.edit) return;
+    toggle(row, 'dir', r.dir);
+    toggle(row, 'open', r.open);
+    toggle(row, 'sel', X.selected === r.key);
+    const editing = !!(X.edit && X.edit.kind === 'rename' && X.edit.key === r.key);
+    toggle(row, 'editing', editing);
+    for (const g of ['M', 'U', 'A', 'D', 'R', 'C', 'I']) toggle(row, `g-${g}`, r.git === g);
+    row.setAttribute('aria-level', String(r.depth + 1));
+    if (r.dir) row.setAttribute('aria-expanded', String(r.open)); else row.removeAttribute('aria-expanded');
+    row.setAttribute('aria-selected', String(X.selected === r.key));
+    const name = row.querySelector('.ex-name');
+    if (editing) { if (!name.querySelector('input')) name.replaceChildren(exInput(X.edit.name)); } else setText(name, r.name);
+    setText(row.querySelector('.ex-badge'), r.git && r.git !== 'I' ? (r.dir ? '•' : r.git) : '');
+    const title = r.git ? `${r.path} · ${GIT_LABEL[r.git]}` : r.path;
+    if (row.title !== title) row.title = title;
+  }
+
+  // Single click: a folder opens or closes, a file opens as a preview (focus stays in the tree).
+  function exClick(r) {
+    X.selected = r.key;
+    X.ver++;
+    if (r.dir) exToggle(r.path); else { openFile(r.path, { pin: false }); dirty(); }
+  }
+  function exScrollTo(key) { const n = [...$('#exTree').children].find((c) => c.dataset.k === key); if (n) n.scrollIntoView({ block: 'nearest' }); }
+
+  // Keyboard on the tree: arrows move and open/close, Enter opens, Space previews, F2 renames,
+  // Delete moves to the Recycle Bin.
+  function exKeydown(e) {
+    if (X.edit || e.ctrlKey || e.altKey || e.metaKey) return;
+    const rows = [...$('#exTree').querySelectorAll('.ex-row')].map((n) => n._r).filter((r) => r && !r.edit);
+    if (!rows.length) return;
+    const i = rows.findIndex((r) => r.key === X.selected);
+    const cur = i >= 0 ? rows[i] : null;
+    const go = (j) => { const r = rows[Math.max(0, Math.min(rows.length - 1, j))]; X.selected = r.key; X.ver++; renderExplorer(); exScrollTo(r.key); };
+    switch (e.key) {
+      case 'ArrowDown': go(i + 1); break;
+      case 'ArrowUp': go(i <= 0 ? 0 : i - 1); break;
+      case 'Home': go(0); break;
+      case 'End': go(rows.length - 1); break;
+      case 'ArrowRight': if (cur && cur.dir) { if (!cur.open) exToggle(cur.path, true); else go(i + 1); } break;
+      case 'ArrowLeft':
+        if (cur && cur.dir && cur.open) exToggle(cur.path, false);
+        else if (cur) { const pk = exKey(exParent(cur.path)); const j = rows.findIndex((r) => r.key === pk); if (j >= 0) go(j); }
+        break;
+      case 'Enter': if (cur) { if (cur.dir) exToggle(cur.path); else openFile(cur.path, { pin: true, focus: true }); } break;
+      case ' ': if (cur && !cur.dir) openFile(cur.path, { pin: false }); break;
+      case 'F2': if (cur) exBeginRename(cur); break;
+      case 'Delete': if (cur) exDelete(cur); break;
+      default: return;
+    }
+    e.preventDefault();
+  }
+
+  // Shows a file in the tree: expands the folders above it, selects it and scrolls to it.
+  async function exReveal(p) {
+    if (!X.root || !p) return;
+    const rel = exRel(p);
+    if (!rel) return;
+    const parts = String(p).slice(X.root.length + 1).split(/[\\/]/).filter(Boolean);
+    let cur = X.root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      cur = `${cur}\\${parts[i]}`;
+      const k = exKey(cur);
+      X.expanded.add(k);
+      const n = X.nodes.get(k);
+      if (!n || !n.entries) await loadDir(cur);
+    }
+    saveExpanded();
+    X.selected = exKey(p);
+    X.ver++;
+    renderExplorer();
+    exScrollTo(exKey(p));
+  }
+  async function exRevealDir(dirPath) {
+    if (!X.root) return;
+    activate('explorer');
+    if (exKey(dirPath) !== exKey(X.root)) { await exReveal(dirPath); exToggle(dirPath, true); }
+  }
+
+  // The folder a header button acts on: the selected folder, the selected file's folder, or the root.
+  function exSelDir() {
+    const n = X.selected && X.nodes.get(X.selected);
+    if (n) return n.path;
+    if (X.selected) for (const node of X.nodes.values()) if (node.entries && node.entries.some((x) => x.key === X.selected)) return node.path;
+    return X.root;
+  }
+  function exEntry(p) {
+    const k = exKey(p);
+    for (const node of X.nodes.values()) if (node.entries) { const e = node.entries.find((x) => x.key === k); if (e) return e; }
+    return null;
+  }
+  function exRefresh() {
+    if (!X.root) return;
+    X.lost = null;
+    for (const [k, n] of X.nodes) if (n.entries && (k === exKey(X.root) || X.expanded.has(k))) loadDir(n.path);
+    scheduleGit(0);
+    window.stage.explorer.watch(X.root).then((w) => { if (w.ok && w.lost) { X.lost = w.lost; X.ver++; dirty(); } });
+  }
+
+  // ── Inline New File / New Folder / Rename: an input in the row; Enter commits, Escape cancels, an
+  // error from the main process shows under the input and keeps it open.
+  function exInput(value) {
+    const inp = el('input', {
+      class: 'ex-input', type: 'text', value, spellcheck: 'false', 'aria-label': X.edit && X.edit.kind === 'rename' ? 'New name' : 'Name',
+      onkeydown: (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); exCommitEdit(inp); } else if (e.key === 'Escape') { e.preventDefault(); exCancelEdit(); }
+      },
+      onblur: () => { setTimeout(() => { if (X.edit && !X.edit.done && !X.edit.busy && document.activeElement !== inp) { if (inp.value.trim()) exCommitEdit(inp); else exCancelEdit(); } }, 0); },
+      oninput: () => exShowErr(inp, null),
+    });
+    return inp;
+  }
+  function exShowErr(inp, msg) {
+    const row = inp.closest('.ex-row');
+    if (!row) return;
+    let e = row.querySelector('.ex-err');
+    if (!msg) { if (e) e.remove(); return; }
+    if (!e) { e = el('div', { class: 'ex-err', role: 'alert' }); row.append(e); }
+    setText(e, msg);
+  }
+  function exBeginCreate(parentPath, dir) {
+    if (!X.root) return;
+    const pk = exKey(parentPath);
+    if (pk !== exKey(X.root) && !X.expanded.has(pk)) exToggle(parentPath, true);
+    X.edit = { kind: 'create', parent: pk, parentPath, dir: !!dir, focused: false };
+    X.ver++;
+    dirty();
+  }
+  function exBeginRename(r) {
+    X.edit = { kind: 'rename', key: r.key, path: r.path, name: r.name, dir: r.dir, focused: false };
+    X.selected = r.key;
+    X.ver++;
+    dirty();
+  }
+  const exBeginRenameAt = (p) => { const e = exEntry(p); if (e) exBeginRename(e); };
+  function exCancelEdit() {
+    if (!X.edit) return;
+    X.edit = null;
+    X.ver++;
+    dirty();
+    $('#exTree').focus();
+  }
+  async function exCommitEdit(inp) {
+    const ed = X.edit;
+    if (!ed || ed.busy) return;
+    const name = inp.value.trim();
+    if (!name || (ed.kind === 'rename' && name === ed.name)) { exCancelEdit(); return; }
+    ed.busy = true;
+    const r = ed.kind === 'create'
+      ? await window.stage.explorer.create({ root: X.root, parent: ed.parentPath, name, kind: ed.dir ? 'dir' : 'file' })
+      : await window.stage.explorer.rename({ root: X.root, from: ed.path, name });
+    ed.busy = false;
+    if (X.edit !== ed) return;
+    if (!r.ok) { exShowErr(inp, r.error); inp.focus(); return; }
+    ed.done = true;
+    X.edit = null;
+    if (ed.kind === 'rename') retargetDocs(ed.path, r.path);
+    await loadDir(ed.kind === 'create' ? ed.parentPath : exParent(ed.path));
+    X.selected = exKey(r.path);
+    X.ver++;
+    if (ed.kind === 'create' && !ed.dir) openFile(r.path, { pin: true, focus: true }); else $('#exTree').focus();
+    scheduleGit(150);
+    dirty();
+  }
+
+  async function exDelete(r) {
+    const ok = await confirmSheet({
+      title: `Delete ${r.name}?`,
+      text: r.dir ? 'The folder and everything in it move to the Recycle Bin.' : 'The file moves to the Recycle Bin.',
+      buttons: [{ label: 'Move to Recycle Bin', value: true, cls: 'primary' }, { label: 'Cancel', value: false }],
+    });
+    if (!ok) return;
+    const res = await window.stage.explorer.trash({ root: X.root, path: r.path });
+    if (!res.ok) { showBanner(res.error); return; }
+    // Open tabs on the deleted path close; one with unsaved changes stays and says the file is gone.
+    for (const d of [...E.docs.values()]) {
+      if (d.key !== r.key && !d.key.startsWith(`${r.key}\\`)) continue;
+      if (d.dirty) { d.missing = true; } else closeFileTab(d.path, { force: true });
+    }
+    if (X.selected === r.key) X.selected = null;
+    await loadDir(exParent(r.path));
+    scheduleGit(150);
+    X.ver++;
+    dirty();
+    $('#exTree').focus();
+  }
+
+  // Right-click menu, the same items as VS Code's Explorer. r is a row, or null for the root.
+  function exMenu(e, r) {
+    closeCtx();
+    const node = r || { path: X.root, name: baseName(X.root), dir: true, root: true, key: exKey(X.root) };
+    const item = (label, fn, key) => el('button', { class: 'menu-item', role: 'menuitem', onclick: () => { closeCtx(); fn(); } },
+      el('span', { class: 'lbl', text: label }), key ? el('span', { class: 'key', text: key }) : null);
+    const parent = node.dir ? node.path : exParent(node.path);
+    const items = [
+      item('New File…', () => exBeginCreate(parent, false)), item('New Folder…', () => exBeginCreate(parent, true)), el('hr'),
+      item('Open in VS Code', () => openVsPath(node.path)), item('Reveal in File Explorer', () => window.stage.explorer.reveal(node.path)), el('hr'),
+      item('Copy Path', () => window.stage.copy(node.path)), item('Copy Relative Path', () => window.stage.copy(node.root ? '.' : exRelDisplay(node.path))),
+    ];
+    if (!node.root) items.push(el('hr'), item('Rename…', () => exBeginRename(node), 'F2'), item('Delete', () => exDelete(node), 'Delete'));
+    const m = el('div', { class: 'menu ctx', role: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` }, ...items);
+    document.body.append(m);
+    const b = m.getBoundingClientRect();
+    if (b.right > window.innerWidth) m.style.left = `${Math.max(4, window.innerWidth - b.width - 4)}px`;
+    if (b.bottom > window.innerHeight) m.style.top = `${Math.max(4, window.innerHeight - b.height - 4)}px`;
+    m.querySelector('.menu-item').focus();
+  }
+  const exMenuAt = (p) => { const row = [...$('#exTree').children].find((c) => c.dataset.k === exKey(p)); const b = row ? row.getBoundingClientRect() : { left: 60, bottom: 80 }; exMenu({ clientX: b.left + 40, clientY: b.bottom }, p ? exEntry(p) : null); };
+
+  // ── Git badges: one status call per root change, after every edit here, and after disk changes
+  // (debounced). A folder carries the strongest letter of its children; ignored entries grey out.
+  function scheduleGit(ms = 400) {
+    if (!X.root) return;
+    clearTimeout(X.git.timer);
+    X.git.timer = setTimeout(refreshGit, ms);
+  }
+  async function refreshGit() {
+    if (!X.root) return;
+    if (X.git.busy) { X.git.again = true; return; }
+    X.git.busy = true;
+    const root = X.root;
+    const r = await window.stage.explorer.gitStatus(root);
+    X.git.busy = false;
+    if (root !== X.root) return;
+    if (r.ok) {
+      X.git.files = r.files || {};
+      X.git.dirs = r.dirs || {};
+      X.git.repo = r.repo || null;
+      X.ver++;
+      $('#tabs').dataset.sig = '';
+      dirty();
+    }
+    if (X.git.again) { X.git.again = false; scheduleGit(300); }
+  }
+
+  // ── Live refresh: the watcher names what changed; only open folders are listed again, open files
+  // are checked against the disk, and git runs once the burst is over.
+  function onExplorerChanged(ev) {
+    if (!X.root || normPath(ev.root) !== exKey(X.root)) return;
+    if (ev.lost) { X.lost = ev.lost; X.ver++; dirty(); return; }
+    const rootK = exKey(X.root);
+    const stale = new Set();
+    if (ev.all) { stale.add(rootK); for (const k of X.expanded) stale.add(k); }
+    else for (const p of ev.paths) { const pk = exKey(exParent(p)); if (pk === rootK || X.expanded.has(pk)) stale.add(pk); }
+    for (const k of stale) { const n = X.nodes.get(k); if (n && n.entries) loadDir(n.path); }
+    if (ev.all) for (const d of E.docs.values()) checkDocOnDisk(d);
+    else for (const p of ev.paths) { const d = E.docs.get(exKey(p)); if (d) checkDocOnDisk(d); }
+    if (ev.git || ev.all || ev.paths.length) scheduleGit(400);
+  }
+
+  function wireExplorer() {
+    const tree = $('#exTree');
+    tree.before(el('div', { class: 'ex-note', hidden: true }));
+    $('#exNewFile').addEventListener('click', () => exBeginCreate(exSelDir(), false));
+    $('#exNewFolder').addEventListener('click', () => exBeginCreate(exSelDir(), true));
+    $('#exRefresh').addEventListener('click', exRefresh);
+    $('#exCollapse').addEventListener('click', () => { X.expanded = new Set(); saveExpanded(); X.ver++; dirty(); });
+    $('#exPick').addEventListener('click', (e) => { e.stopPropagation(); showChatTab(); openSessionsMenu(); });
+    tree.addEventListener('keydown', exKeydown);
+    tree.addEventListener('contextmenu', (e) => { if (e.target === tree) { e.preventDefault(); exMenu(e, null); } });
+    tree.addEventListener('click', (e) => { if (e.target === tree && X.selected) { X.selected = null; X.ver++; dirty(); } });
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Editor: file tabs with Monaco ────────────────────────────────────
+  // Files open as tabs beside the session tabs ("file:<path>" entries in S.ui.tabs; S.ui.file is the
+  // active one, S.ui.preview the single-click preview). One Monaco editor (the editor VS Code is built
+  // on) shows the active file's model; models live in E.docs until the tab closes. Monaco loads from
+  // node_modules on the first file open. The page is file://, which cannot start web workers, so
+  // Monaco runs its language services on the main thread; the heavy TypeScript checks are off.
+  const FILE = 'file:';
+  const isFileTab = (k) => typeof k === 'string' && k.startsWith(FILE);
+  const fileTabs = () => (S.ui ? S.ui.tabs.filter(isFileTab) : []);
+  const E = { monaco: null, loading: null, editor: null, docs: new Map(), focusNext: false };
+  const MONACO_BASE = new URL('../node_modules/monaco-editor/min/', location.href).href;
+  const LANG_EXT = {
+    '.jsonc': 'json', '.jsonl': 'json', '.arb': 'json', '.webmanifest': 'json', '.yml': 'yaml', '.gradle': 'kotlin', '.kts': 'kotlin', '.nuspec': 'xml', '.plist': 'xml',
+    '.sln': 'ini', '.toml': 'ini', '.env': 'ini', '.properties': 'ini', '.gitignore': 'ini', '.gitattributes': 'ini', '.editorconfig': 'ini', '.lock': 'yaml', '.txt': 'plaintext', '.log': 'plaintext',
+  };
+  function langFor(p) {
+    const name = baseName(p).toLowerCase();
+    const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')) : '';
+    if (name === 'dockerfile') return 'dockerfile';
+    for (const l of E.monaco.languages.getLanguages()) {
+      if ((l.filenames || []).includes(name)) return l.id;
+      if (ext && (l.extensions || []).includes(ext)) return l.id;
+    }
+    return LANG_EXT[ext] || LANG_EXT[name] || 'plaintext';
+  }
+
+  function ensureMonaco() {
+    if (E.monaco) return Promise.resolve(E.monaco);
+    if (E.loading) return E.loading;
+    E.loading = new Promise((resolve, reject) => {
+      // A blob worker that pulls Monaco's worker code from the app folder; when the file: page may not
+      // do that, Monaco logs "Could not create web worker(s)" and runs the services on the main thread.
+      window.MonacoEnvironment = {
+        getWorkerUrl: () => URL.createObjectURL(new Blob([
+          `self.MonacoEnvironment={baseUrl:${JSON.stringify(MONACO_BASE)}};importScripts(${JSON.stringify(`${MONACO_BASE}vs/base/worker/workerMain.js`)});`,
+        ], { type: 'text/javascript' })),
+      };
+      const fail = (e) => { E.loading = null; reject(e instanceof Error ? e : new Error(String((e && e.message) || e))); };
+      const s = el('script', { src: `${MONACO_BASE}vs/loader.js` });
+      s.onerror = () => fail(new Error('monaco-editor is not installed (run npm install)'));
+      s.onload = () => {
+        window.require.config({ paths: { vs: `${MONACO_BASE}vs` } });
+        window.require(['vs/editor/editor.main'], () => { E.monaco = window.monaco; setupMonaco(E.monaco); resolve(E.monaco); }, fail);
+      };
+      document.head.append(s);
+    });
+    return E.loading;
+  }
+  function setupMonaco(m) {
+    m.editor.defineTheme('cas', {
+      base: 'vs-dark', inherit: true, rules: [],
+      colors: {
+        'editor.background': '#1f1f1f', 'editor.lineHighlightBackground': '#2a2d2e', 'editorLineNumber.foreground': '#6e6e6e', 'editorLineNumber.activeForeground': '#cccccc',
+        'editor.selectionBackground': '#264f78', 'editorGutter.background': '#1f1f1f', 'minimap.background': '#1f1f1f', 'editorWidget.background': '#202020', 'editorWidget.border': '#2b2b2b',
+        'input.background': '#313131', 'focusBorder': '#d97757', 'editorIndentGuide.background1': '#404040', 'editorIndentGuide.activeBackground1': '#707070', 'scrollbarSlider.background': '#79797966',
+      },
+    });
+    // The TypeScript service's checks are the heavy part, and without web workers they would run on the
+    // UI thread; colouring and editing do not need them.
+    const ts = m.languages.typescript;
+    if (ts) for (const d of [ts.javascriptDefaults, ts.typescriptDefaults]) d.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: true, noSuggestionDiagnostics: true });
+  }
+  function ensureEditor() {
+    if (E.editor) return E.editor;
+    const m = E.monaco;
+    E.editor = m.editor.create($('#edHost'), {
+      model: null, theme: 'cas', automaticLayout: true, fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13, fontLigatures: true,
+      minimap: { enabled: true }, renderWhitespace: 'selection', scrollBeyondLastLine: false, smoothScrolling: true, cursorBlinking: 'smooth',
+      bracketPairColorization: { enabled: true }, padding: { top: 6 }, mouseWheelZoom: true, roundedSelection: false,
+    });
+    // The app's shortcuts, bound again inside Monaco (which owns the keys while it has focus).
+    E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyS, () => { if (S.ui.file) saveDoc(S.ui.file); });
+    E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyL, () => { if (C.ui) { showChatTab(); C.ui.ta.focus(); } });
+    E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyB, () => setSideOpen(!S.ui.sideOpen));
+    E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyJ, () => setDockOpen(!S.ui.dockOpen));
+    E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.KeyE, () => { activate('explorer'); $('#exTree').focus(); });
+    return E.editor;
+  }
+
+  // ── Tabs
+  function openFile(p, opts = {}) {
+    if (!S.ui || A.mode || !p) return;
+    const id = FILE + p;
+    const pin = !!opts.pin;
+    const exists = S.ui.tabs.includes(id);
+    if (!exists) {
+      const prev = S.ui.preview;
+      const pdoc = prev ? E.docs.get(exKey(prev)) : null;
+      // A single-click open takes over the preview tab unless that one has unsaved changes.
+      const slot = !pin && prev && prev !== p && S.ui.tabs.includes(FILE + prev) && !(pdoc && pdoc.dirty) ? S.ui.tabs.indexOf(FILE + prev) : -1;
+      if (slot >= 0) { disposeDoc(prev); S.ui.tabs[slot] = id; }
+      else { // to the right of the active tab, as in VS Code
+        const after = editorTab() === 'editor' && S.ui.file ? S.ui.tabs.indexOf(FILE + S.ui.file) : S.selected ? S.ui.tabs.indexOf(S.selected) : -1;
+        S.ui.tabs.splice(after >= 0 ? after + 1 : S.ui.tabs.length, 0, id);
+      }
+    }
+    if (pin) { if (S.ui.preview === p) S.ui.preview = null; } else if (!exists) S.ui.preview = p;
+    showFileTab(p, opts.focus);
+  }
+  function showFileTab(p, focus) {
+    S.ui.file = p;
+    S.ui.tab = 'editor';
+    E.focusNext = !!focus;
+    saveShell();
+    $('#tabs').dataset.sig = '';
+    renderShell();
+    dirty();
+    if (shown('explorer')) exReveal(p);
+    loadDoc(p);
+  }
+  function pinTab(p) {
+    if (S.ui.preview !== p) return;
+    S.ui.preview = null;
+    saveShell();
+    $('#tabs').dataset.sig = '';
+    renderShell();
+  }
+  function showChatTab() {
+    if (!S.ui || S.ui.tab === 'chat') return;
+    S.ui.tab = 'chat';
+    saveShell();
+    renderShell();
+    dirty();
+  }
+  // Closing a file with unsaved changes asks first. The neighbour tab (left first) takes over.
+  async function closeFileTab(p, opts = {}) {
+    const id = FILE + p;
+    if (!S.ui.tabs.includes(id)) return true;
+    const d = E.docs.get(exKey(p));
+    if (d && d.dirty && !opts.force) {
+      const r = await confirmSheet({
+        title: `Save changes to ${baseName(p)}?`, text: 'Your changes will be lost if you don\'t save them.',
+        buttons: [{ label: 'Save', value: 'save', cls: 'primary' }, { label: 'Don\'t Save', value: 'drop' }, { label: 'Cancel', value: null }],
+      });
+      if (!r) return false;
+      if (r === 'save' && !(await saveDoc(p))) return false;
+    }
+    const j = S.ui.tabs.indexOf(id);
+    if (j < 0) return true;
+    const wasActive = editorTab() === 'editor' && S.ui.file === p;
+    S.ui.tabs.splice(j, 1);
+    if (S.ui.preview === p) S.ui.preview = null;
+    disposeDoc(p);
+    if (S.ui.file === p) {
+      const next = S.ui.tabs.slice(0, j).reverse().concat(S.ui.tabs.slice(j)).find((k) => isFileTab(k) || S.sessions.has(k));
+      S.ui.file = null;
+      if (wasActive) {
+        if (next && isFileTab(next)) { S.ui.file = next.slice(FILE.length); S.ui.tab = 'editor'; loadDoc(S.ui.file); }
+        else { S.ui.tab = 'chat'; if (next && S.selected !== next) select(next); }
+      } else { const f = fileTabs()[0]; S.ui.file = f ? f.slice(FILE.length) : null; }
+    }
+    saveShell();
+    $('#tabs').dataset.sig = '';
+    renderShell();
+    dirty();
+    return true;
+  }
+  function closeActiveTab() {
+    closeCtx();
+    closeMenus();
+    if (editorTab() === 'editor' && S.ui.file) { closeFileTab(S.ui.file); return; }
+    if (S.selected && S.ui.tabs.includes(S.selected)) closeSessionTab(S.selected);
+  }
+  // The tab strip as drawn: the untitled Claude Code tab when nothing is selected, then S.ui.tabs.
+  function tabOrder() {
+    const o = [];
+    if (!S.selected) o.push('chat');
+    for (const k of S.ui.tabs) if (isFileTab(k) || S.sessions.has(k)) o.push(k);
+    return o;
+  }
+  function activateTab(id) {
+    if (id === 'chat') { select(null); showChatTab(); } else if (isFileTab(id)) showFileTab(id.slice(FILE.length), true); else { select(id); showChatTab(); }
+  }
+  // Shortcuts the main process forwards (before the default menu sees them): Ctrl+W closes the active
+  // tab, Ctrl+T starts a new session, Ctrl+1…9 pick a tab by position (9 = the last one).
+  function keyCommand(cmd) {
+    if (A.mode || !S.ui) return;
+    if (cmd === 'close-tab') { closeActiveTab(); return; }
+    if (cmd === 'new-session') { newSession(); return; }
+    const m = /^tab:([1-9])$/.exec(String(cmd));
+    if (!m) return;
+    const order = tabOrder();
+    const n = Number(m[1]);
+    const id = n === 9 ? order[order.length - 1] : order[n - 1];
+    if (id) activateTab(id);
+  }
+  function openVsPath(p) { window.stage.explorer.openVs(p).then((r) => { if (!r.ok) showBanner(r.error); }); }
+
+  // ── Documents
+  async function loadDoc(p) {
+    const k = exKey(p);
+    let d = E.docs.get(k);
+    if (d) return d;
+    d = { path: p, key: k, loading: true, kind: null, model: null, view: null, saved: 0, mtimeMs: 0, size: 0, bom: false, eol: '\n', dirty: false, conflict: false, missing: false, error: null, saveError: null, dataUrl: null, sub: null, saving: false };
+    E.docs.set(k, d);
+    const r = await window.stage.explorer.read(p);
+    if (E.docs.get(k) !== d) return d; // closed meanwhile
+    if (!r.ok) { d.kind = 'error'; d.error = r.error; d.missing = !!r.missing; }
+    else {
+      d.mtimeMs = r.mtimeMs;
+      d.size = r.size;
+      if (r.image) { d.kind = 'image'; d.dataUrl = r.dataUrl; } else if (r.binary) d.kind = 'binary'; else if (r.tooLarge) d.kind = 'large';
+      else {
+        d.kind = 'text';
+        d.bom = !!r.bom;
+        d.eol = r.eol;
+        try { await ensureMonaco(); } catch (e) { d.kind = 'error'; d.error = `The editor could not load: ${e.message}`; }
+        if (E.docs.get(k) !== d) return d;
+        if (d.kind === 'text') makeModel(d, r.text);
+      }
+    }
+    d.loading = false; // only now: a text doc is "loaded" once Monaco and its model exist
+    $('#tabs').dataset.sig = '';
+    renderShell();
+    dirty();
+    return d;
+  }
+  function makeModel(d, text) {
+    const m = E.monaco;
+    const uri = m.Uri.file(d.path);
+    const old = m.editor.getModel(uri);
+    if (old) old.dispose();
+    d.model = m.editor.createModel(text, langFor(d.path), uri);
+    d.model.setEOL(d.eol === '\r\n' ? m.editor.EndOfLineSequence.CRLF : m.editor.EndOfLineSequence.LF);
+    d.saved = d.model.getAlternativeVersionId();
+    d.dirty = false;
+    d.sub = d.model.onDidChangeContent(() => {
+      const was = d.dirty;
+      d.dirty = d.model.getAlternativeVersionId() !== d.saved;
+      if (d.dirty && S.ui.preview === d.path) { S.ui.preview = null; saveShell(); }
+      if (was !== d.dirty) { $('#tabs').dataset.sig = ''; renderShell(); }
+    });
+  }
+  function disposeDoc(p) {
+    const k = exKey(p);
+    const d = E.docs.get(k);
+    if (!d) return;
+    E.docs.delete(k);
+    if (d.sub) d.sub.dispose();
+    if (d.model) { if (E.editor && E.editor.getModel() === d.model) E.editor.setModel(null); d.model.dispose(); }
+  }
+  // Writes the model back with the file's own BOM and line endings. The main process refuses when the
+  // file changed on disk meanwhile; the notice then offers Reload or Overwrite.
+  async function saveDoc(p, opts = {}) {
+    const d = E.docs.get(exKey(p));
+    if (!d || d.kind !== 'text' || !d.model || d.saving) return false;
+    d.saving = true;
+    const ver = d.model.getAlternativeVersionId();
+    const r = await window.stage.explorer.write({ path: d.path, text: d.model.getValue(), mtimeMs: d.missing ? null : d.mtimeMs, bom: d.bom, force: !!opts.force });
+    d.saving = false;
+    if (!r.ok) {
+      if (r.conflict) d.conflict = true; else d.saveError = `Could not save: ${r.error}`;
+      renderShell();
+      return false;
+    }
+    d.mtimeMs = r.mtimeMs;
+    d.size = r.size;
+    d.saved = ver;
+    d.dirty = d.model.getAlternativeVersionId() !== ver;
+    d.conflict = false;
+    d.missing = false;
+    d.saveError = null;
+    if (S.ui.preview === p) S.ui.preview = null;
+    saveShell();
+    $('#tabs').dataset.sig = '';
+    renderShell();
+    dirty();
+    scheduleGit(150);
+    return true;
+  }
+  async function reloadDoc(d) {
+    const r = await window.stage.explorer.read(d.path);
+    if (E.docs.get(d.key) !== d) return;
+    if (!r.ok) { d.missing = !!r.missing; renderShell(); return; }
+    if (d.kind === 'text' && d.model && typeof r.text === 'string') {
+      const m = E.monaco;
+      d.model.pushEditOperations([], [{ range: d.model.getFullModelRange(), text: r.text }], () => null);
+      d.model.setEOL(r.eol === '\r\n' ? m.editor.EndOfLineSequence.CRLF : m.editor.EndOfLineSequence.LF);
+      d.eol = r.eol;
+      d.bom = !!r.bom;
+      d.saved = d.model.getAlternativeVersionId();
+      d.dirty = false;
+    } else if (d.kind !== 'text') { d.dataUrl = r.dataUrl || null; $('#edView').dataset.sig = ''; }
+    d.mtimeMs = r.mtimeMs;
+    d.size = r.size;
+    d.conflict = false;
+    d.missing = false;
+    $('#tabs').dataset.sig = '';
+    renderShell();
+    dirty();
+  }
+  // After a disk change: a clean file reloads quietly, an edited one gets the conflict notice.
+  async function checkDocOnDisk(d) {
+    if (d.loading) return;
+    const r = await window.stage.explorer.stat(d.path);
+    if (E.docs.get(d.key) !== d) return;
+    if (!r.ok) { if (r.missing && !d.missing) { d.missing = true; renderShell(); } return; }
+    if (Math.abs(r.mtimeMs - d.mtimeMs) < 1 && r.size === d.size) { if (d.missing) { d.missing = false; renderShell(); } return; }
+    if (d.kind !== 'text' || !d.dirty) reloadDoc(d); else { d.conflict = true; renderShell(); }
+  }
+  // A rename in the tree moves the open tabs with it. A model's URI is fixed, so the text moves to a
+  // new model and the unsaved state comes along.
+  function retargetDocs(from, to) {
+    const fk = exKey(from);
+    for (const d of [...E.docs.values()]) {
+      if (d.key !== fk && !d.key.startsWith(`${fk}\\`)) continue;
+      const np = to + d.path.slice(from.length);
+      const i = S.ui.tabs.indexOf(FILE + d.path);
+      if (i >= 0) S.ui.tabs[i] = FILE + np;
+      if (S.ui.file === d.path) S.ui.file = np;
+      if (S.ui.preview === d.path) S.ui.preview = np;
+      E.docs.delete(d.key);
+      d.path = np;
+      d.key = exKey(np);
+      E.docs.set(d.key, d);
+      if (d.model) {
+        const text = d.model.getValue();
+        const showing = E.editor && E.editor.getModel() === d.model;
+        const view = showing ? E.editor.saveViewState() : d.view;
+        const wasDirty = d.dirty;
+        if (d.sub) d.sub.dispose();
+        if (showing) E.editor.setModel(null);
+        d.model.dispose();
+        makeModel(d, text);
+        d.view = view;
+        if (wasDirty) { d.saved = -1; d.dirty = true; }
+      }
+    }
+    saveShell();
+    $('#tabs').dataset.sig = '';
+    renderShell();
+  }
+
+  // ── Drawing the editor panel: breadcrumbs, a notice bar, Monaco or an image / binary view.
+  function renderEditor() {
+    if (A.mode) return;
+    const panel = panelEl('editor');
+    if (!panel || panel.hidden) return;
+    const p = S.ui.file;
+    const host = $('#edHost');
+    const view = $('#edView');
+    const notice = $('#edNotice');
+    const d = p ? E.docs.get(exKey(p)) : null;
+    renderCrumbs(p, d);
+    if (!p) { host.hidden = true; view.hidden = true; notice.hidden = true; return; }
+    if (!d || d.loading) {
+      if (!d) loadDoc(p);
+      notice.hidden = true;
+      showView(view, host, `loading|${p}`, el('div', { class: 'muted', text: 'Opening…' }));
+      return;
+    }
+    renderNotice(notice, d);
+    if (d.kind !== 'text') { showView(view, host, `${d.kind}|${d.path}|${d.mtimeMs}|${d.error || ''}`, viewFor(d)); return; }
+    if (!E.monaco || !d.model) { showView(view, host, `loading|${p}`, el('div', { class: 'muted', text: 'Opening…' })); return; }
+    view.hidden = true;
+    host.hidden = false;
+    const ed = ensureEditor();
+    if (ed.getModel() !== d.model) {
+      for (const o of E.docs.values()) if (o.model && o.model === ed.getModel()) o.view = ed.saveViewState();
+      ed.setModel(d.model);
+      if (d.view) ed.restoreViewState(d.view);
+    }
+    if (E.focusNext) { E.focusNext = false; ed.focus(); }
+  }
+  function showView(view, host, sig, node) {
+    host.hidden = true;
+    view.hidden = false;
+    if (view.dataset.sig !== sig) { view.dataset.sig = sig; view.replaceChildren(node); }
+  }
+  function viewFor(d) {
+    const name = baseName(d.path);
+    const open = el('button', { class: 'btn sm', onclick: () => openVsPath(d.path) }, 'Open in VS Code');
+    const reveal = el('button', { class: 'btn sm', onclick: () => window.stage.explorer.reveal(d.path) }, 'Reveal in File Explorer');
+    if (d.kind === 'image') return el('div', { class: 'ed-img' }, el('img', { src: d.dataUrl, alt: name }), el('div', { class: 'small muted', text: `${name} · ${fmtBytes(d.size)}` }));
+    const why = d.kind === 'binary' ? 'This file is binary, so it cannot be edited here.'
+      : d.kind === 'large' ? `This file is ${fmtBytes(d.size)}, larger than the editor opens here.`
+        : d.error || 'This file could not be opened.';
+    return el('div', { class: 'ed-msg' }, el('b', { text: name }), el('p', { class: 'muted', text: why }), el('div', { class: 'row' }, open, reveal));
+  }
+  function renderNotice(box, d) {
+    const kind = d.conflict ? 'conflict' : d.missing ? 'missing' : d.saveError ? 'error' : null;
+    const sig = kind ? `${kind}|${d.path}|${d.saveError || ''}` : '';
+    if (box.dataset.sig === sig) { if (box.hidden !== !kind) box.hidden = !kind; return; }
+    box.dataset.sig = sig;
+    box.hidden = !kind;
+    if (!kind) return;
+    toggle(box, 'danger', kind === 'error');
+    const btn = (label, fn, cls) => el('button', { class: `btn sm${cls ? ` ${cls}` : ''}`, onclick: fn }, label);
+    if (kind === 'conflict') box.replaceChildren(el('span', { class: 'grow', text: 'This file changed on disk since you opened it.' }), btn('Reload from disk', () => reloadDoc(d)), btn('Overwrite', () => saveDoc(d.path, { force: true }), 'primary'));
+    else if (kind === 'missing') box.replaceChildren(el('span', { class: 'grow', text: 'This file was deleted or moved on disk.' }), btn('Save anyway', () => saveDoc(d.path, { force: true }), 'primary'), btn('Close', () => closeFileTab(d.path, { force: true })));
+    else box.replaceChildren(el('span', { class: 'grow', text: d.saveError }), btn('Dismiss', () => { d.saveError = null; renderShell(); }));
+  }
+  // Breadcrumbs from the root; a segment reveals that folder (or file) in the tree.
+  function renderCrumbs(p, d) {
+    const box = $('#edCrumbs');
+    const meta = d && d.kind === 'text' ? `${d.eol === '\r\n' ? 'CRLF' : 'LF'} · UTF-8${d.bom ? ' with BOM' : ''} · ${fmtBytes(d.size)}` : d && d.size ? fmtBytes(d.size) : '';
+    const sig = `${p || ''}|${X.root || ''}|${meta}`;
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    if (!p) { box.replaceChildren(); return; }
+    const underRoot = !!(X.root && exKey(p).startsWith(`${exKey(X.root)}\\`));
+    const parts = (underRoot ? String(p).slice(X.root.length + 1) : String(p)).split(/[\\/]/).filter(Boolean);
+    const nodes = [];
+    let cur = underRoot ? X.root : null;
+    if (underRoot) nodes.push(el('button', { class: 'crumb', title: X.root, onclick: () => exRevealDir(X.root) }, baseName(X.root)));
+    parts.forEach((seg, i) => {
+      cur = cur == null ? seg : `${cur}\\${seg}`;
+      const target = cur;
+      const last = i === parts.length - 1;
+      if (nodes.length) nodes.push(el('span', { class: 'sep', text: '›' }));
+      const kind = last ? fileKind(seg) : null;
+      nodes.push(el('button', { class: 'crumb', title: target, disabled: !underRoot, onclick: underRoot ? () => (last ? exReveal(target).then(() => activate('explorer')) : exRevealDir(target)) : null },
+        kind ? el('span', { class: 'ex-ic', 'data-kind': kind, 'data-glyph': GLYPH[kind] || '', 'aria-hidden': 'true' }) : null, seg));
+    });
+    nodes.push(el('span', { class: 'meta', text: meta }));
+    box.replaceChildren(...nodes);
+  }
+
+  // A small modal with a question and buttons; resolves with the chosen value, null on Escape or a
+  // click outside.
+  function confirmSheet({ title, text, buttons }) {
+    return new Promise((resolve) => {
+      let done = false;
+      const sheet = el('div', { class: 'sheet confirm', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        el('header', {}, el('b', { text: title })), el('p', { text }),
+        el('div', { class: 'row' }, ...buttons.map((b) => el('button', { class: `btn${b.cls ? ` ${b.cls}` : ''}`, onclick: () => finish(b.value) }, b.label))));
+      const ov = el('div', { class: 'overlay confirm', onclick: (e) => { if (e.target === ov) finish(null); } }, sheet);
+      const finish = (v) => { if (done) return; done = true; ov.remove(); resolve(v == null ? null : v); };
+      ov._cancel = () => finish(null);
+      document.body.append(ov);
+      const first = sheet.querySelector('.btn.primary') || sheet.querySelector('.btn');
+      if (first) first.focus();
+    });
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Tab-strip tools, settings ────────────────────────────────────────────────────
   function showBanner(text) {
     const b = $('#banner');
     b.hidden = !text;
     b.textContent = text || '';
-  }
-
-  function applyTheme() {
-    const t = pref('theme');
-    if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
-    else delete document.documentElement.dataset.theme;
   }
 
   function setProject(p) {
@@ -2638,7 +4078,7 @@
     store.set('project', S.project);
     setText($('#projectLabel'), S.project ? baseName(S.project) : 'All projects');
     $('#btnProject').title = S.project || 'All projects';
-    closeMenus();
+    closeProjectMenu();
     $('#stage').dataset.sig = '';
     select(S.selected);
   }
@@ -2661,9 +4101,27 @@
   }
 
   function closeMenus() {
-    $('#projectMenu').hidden = true;
+    closeProjectMenu();
     $('#settingsMenu').hidden = true;
+    $('#sessionsMenu').hidden = true;
+  }
+  function closeProjectMenu() {
+    $('#projectMenu').hidden = true;
     $('#btnProject').setAttribute('aria-expanded', 'false');
+  }
+  // The sessions pop-up hangs under the clock button in the title row.
+  function openSessionsMenu() {
+    closeMenus();
+    const m = $('#sessionsMenu');
+    m.hidden = false;
+    const r = $('#btnHistory').getBoundingClientRect();
+    m.style.top = `${Math.round(r.bottom + 6)}px`;
+    m.style.left = `${Math.max(8, Math.round(r.right - m.offsetWidth))}px`;
+    dirty();
+    $('#search').focus();
+  }
+  function toggleSessionsMenu() {
+    if ($('#sessionsMenu').hidden) openSessionsMenu(); else closeMenus();
   }
 
   async function browseFolder() {
@@ -2673,28 +4131,31 @@
     setProject(r.path);
   }
 
-  function renderSourceChips() {
-    const box = $('#sourceChips');
-    box.replaceChildren(...SOURCES.map((src) => el('button', {
-      class: `chip${S.sources.has(src.id) ? ' on' : ''}`, 'aria-pressed': S.sources.has(src.id) ? 'true' : 'false',
-      onclick: () => {
-        if (S.sources.has(src.id)) S.sources.delete(src.id); else S.sources.add(src.id);
-        store.set('sources', [...S.sources]);
-        renderSourceChips();
-        rebuildLog();
-        dirty();
-      },
-    }, el('span', { class: 'dot' }), src.label)));
+  // Settings > Sources: which session sources (VS Code, CLI, SDK) the list and the log show.
+  function renderSources() {
+    const box = $('#sourceChecks');
+    if (!box.children.length) {
+      box.replaceChildren(...SOURCES.map((src) => el('label', {},
+        el('input', {
+          type: 'checkbox', 'data-src': src.id,
+          onchange: (e) => {
+            if (e.target.checked) S.sources.add(src.id); else S.sources.delete(src.id);
+            store.set('sources', [...S.sources]);
+            rebuildLog();
+            dirty();
+          },
+        }), ` ${src.label}`)));
+    }
+    for (const i of box.querySelectorAll('input')) i.checked = S.sources.has(i.dataset.src);
   }
 
   function renderSettings() {
     const seg = (id, key) => {
       for (const b of $(id).children) {
         toggle(b, 'on', pref(key) === b.dataset.v);
-        b.onclick = () => { store.set(key, b.dataset.v); if (key === 'theme') applyTheme(); $('#stage').dataset.sig = ''; renderSettings(); dirty(); };
+        b.onclick = () => { store.set(key, b.dataset.v); $('#stage').dataset.sig = ''; renderSettings(); dirty(); };
       }
     };
-    seg('#segTheme', 'theme');
     seg('#segLayout', 'layout');
     seg('#segSize', 'size');
     const chk = $('#chkFinished');
@@ -2705,11 +4166,22 @@
       box.checked = notifyPref(k);
       box.onchange = () => { store.set(`notify.${k}`, box.checked); sendNotifyPrefs(); };
     }
+    const auto = $('#chkVscodeAuto');
+    auto.checked = vsPref();
+    auto.onchange = () => { store.set('vscode.autoUpdate', auto.checked); sendVsPrefs(); };
+    const br = $('#chkBridge');
+    br.checked = !!(B.status && B.status.enabled);
+    br.disabled = !(B.status && B.status.running);
+    br.onchange = () => setBridge(br.checked);
+    renderBridgeInfo();
     const i = S.info;
-    $('#aboutInfo').replaceChildren(
+    const v = V.status;
+    $('#aboutInfo').replaceChildren(...[
       el('div', { text: `Version ${i.version}` }),
       U.status && U.status.installed ? el('div', { text: `Claude extension ${U.status.installed}` }) : null,
-      el('div', { text: `Config: ${i.configPath}` }));
+      v && v.found && v.version ? el('div', { text: `VS Code ${v.version} (${KIND_LABEL[v.kind] || v.kind})` }) : null,
+      el('div', { text: `Config: ${i.configPath}` }),
+    ].filter(Boolean));
   }
 
   function renderLegend() {
@@ -2741,9 +4213,9 @@
     else document.documentElement.style.removeProperty('--ask');
     const problems = [info.configError].filter(Boolean);
     showBanner(problems.join('  ·  '));
-    applyTheme();
     renderLegend();
     renderSettings();
+    renderSources();
     $('#stage').dataset.sig = '';
     dirty();
   }
@@ -2753,10 +4225,10 @@
     $('#btnProject').addEventListener('click', (e) => {
       e.stopPropagation();
       const open = $('#projectMenu').hidden;
-      closeMenus();
+      closeProjectMenu();
       if (open) openProjectMenu();
     });
-    $('#btnBrowse').addEventListener('click', () => { closeMenus(); browseFolder(); });
+    $('#btnBrowse').addEventListener('click', () => { closeProjectMenu(); browseFolder(); });
     $('#pathForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const r = await window.stage.folders.validate($('#pathInput').value);
@@ -2766,6 +4238,7 @@
     });
     $('#projectMenu').querySelector('[data-project=""]').addEventListener('click', () => setProject(null));
     $('#btnOpenVs').addEventListener('click', () => {
+      if (S.ui && editorTab() === 'editor' && S.ui.file) { openVsPath(S.ui.file); return; }
       const s = S.selected && S.sessions.get(S.selected);
       if (s) openInVsCode(s);
     });
@@ -2778,86 +4251,95 @@
     document.addEventListener('click', (e) => {
       if (!e.target.closest('.menu')) closeMenus();
       if (!e.target.closest('.menu.ctx')) closeCtx();
-      if (!e.target.closest('#sidebar') && !e.target.closest('#btnSidebar')) $('#sidebar').classList.remove('open');
+      // Narrow windows lay the side panel over the editor; a click elsewhere closes it.
+      if (S.ui && S.ui.sideOpen && window.matchMedia('(max-width: 760px)').matches && !e.target.closest('#sidepanel, #actbar, .menu')) setSideOpen(false);
     });
     document.addEventListener('pointerup', () => { chatInput.held = false; });
     document.addEventListener('pointercancel', () => { chatInput.held = false; });
     window.addEventListener('focus', repinChat);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) repinChat(); });
     document.addEventListener('keydown', (e) => {
-      if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'l' && C.ui && C.ui.root.isConnected) {
+      if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'l' && C.ui) {
         e.preventDefault();
+        if (document.activeElement === C.ui.ta) { C.ui.ta.blur(); return; }
+        if (!shown('chat')) activate('chat');
         C.ui.ta.focus();
         return;
       }
       if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        setSideOpen(leftCollapsed());
+        setSideOpen(!S.ui.sideOpen);
+        return;
+      }
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setDockOpen(!S.ui.dockOpen);
+        return;
+      }
+      if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        activate('explorer');
+        $('#exTree').focus();
+        return;
+      }
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (editorTab() === 'editor' && S.ui.file) saveDoc(S.ui.file);
         return;
       }
       if (e.key !== 'Escape') return;
       if (drag) { cancelDrag(); return; }
+      if (X.edit) { exCancelEdit(); return; }
       closeMenus();
+      closeCtx();
+      closePagePopup();
       const ov = $('.overlay');
-      if (ov) ov.remove();
+      if (ov) { if (ov._cancel) ov._cancel(); else ov.remove(); }
     });
     $('#btnGallery').addEventListener('click', () => { closeMenus(); openGallery(); });
     $('#btnOpenConfig').addEventListener('click', () => { closeMenus(); window.stage.config.open(); });
     $('#btnReloadConfig').addEventListener('click', async () => { closeMenus(); applyInfo(await window.stage.config.reload()); });
-    $('#btnShowPlans').addEventListener('click', () => { closeMenus(); store.set('hiddenPlans', []); dirty(); });
-    $('#btnResetLayout').addEventListener('click', () => { closeMenus(); resetLayout(); });
-    $('#btnUpdate').addEventListener('click', () => openUpdate());
-    // Stays open: the result shows on the item itself.
+    $('#btnPlan').addEventListener('click', () => openPagePopup('plan'));
+    $('#btnSql').addEventListener('click', () => openPagePopup('sql'));
+    $('#btnAgents').addEventListener('click', () => openAgents());
+    $('#btnUpdate').addEventListener('click', () => openUpdates());
+    // Stay open: the result shows on the item itself; the pop-up opens only when there is something to do.
     $('#btnCheckUpdate').addEventListener('click', async (e) => {
       e.stopPropagation();
       setText($('#updateInfo'), 'Checking…');
       const s = await window.stage.update.check();
       onUpdateStatus(s);
-      if (s.available) { closeMenus(); openUpdate(); }
+      if (s.available) { closeMenus(); openUpdates(); }
+    });
+    $('#btnCheckVscode').addEventListener('click', async (e) => {
+      e.stopPropagation();
+      setText($('#vscodeInfo'), 'Checking…');
+      const s = await window.stage.vscode.check();
+      onVsStatus(s);
+      if (s.available || s.staged) { closeMenus(); openUpdates(); }
     });
     $('#btnOverview').addEventListener('click', () => select(null));
-    $('#btnNewSession').addEventListener('click', () => newSession());
-    // ☰ collapses/expands the left area. Narrow windows stack the areas, so there it brings the
-    // Sessions tab into view instead.
-    setSideOpen(!leftCollapsed());
-    $('#btnSidebar').addEventListener('click', () => {
-      if (window.matchMedia('(max-width: 900px)').matches) { activate('sessions'); panelEl('sessions').scrollIntoView({ block: 'start' }); return; }
-      setSideOpen(leftCollapsed());
-    });
+    // Activity bar: a view's icon opens it in its panel (Explorer at the side, Activity and Flutter at the
+    // bottom); the open view's icon collapses that panel.
+    for (const b of $('#actbar').querySelectorAll('.act[data-view]')) b.addEventListener('click', () => toggleView(b.dataset.view));
+    $('#btnDockClose').addEventListener('click', () => setDockOpen(false));
+    $('#btnHistory').addEventListener('click', (e) => { e.stopPropagation(); toggleSessionsMenu(); });
+    $('#btnNewChat').addEventListener('click', () => newSession());
+    $('#btnReloadChat').addEventListener('click', () => { const s = curSession(); if (s) loadActivity(s, true); });
+    $('#btnOpenFolder').addEventListener('click', () => { const f = (curSession() || {}).project || C.newFor; if (f) window.stage.folders.open(f); });
     $('#search').addEventListener('input', (e) => { S.search = e.target.value; dirty(); });
-    $('#activeOnly').addEventListener('change', (e) => { S.activeOnly = e.target.checked; dirty(); });
 
-    setLogOpen(store.get('logOpen', true));
-    $('#btnLog').addEventListener('click', () => setLogOpen($('.log-wrap').classList.contains('collapsed')));
     $('#logFilter').addEventListener('change', (e) => { S.logFilter = e.target.value; rebuildLog(); });
     $('#logSelected').addEventListener('change', (e) => { S.logSelected = e.target.checked; rebuildLog(); });
 
-    makeResizer($('#resizerSide'), '--side-w', 'sideW', (ev) => ev.clientX, () => 180, () => window.innerWidth * 0.45);
-    makeResizer($('#resizer'), '--panel-w', 'panelW', (ev) => window.innerWidth - ev.clientX, () => 300, () => window.innerWidth * 0.65);
-    makeResizer($('#resizerLog'), '--log-h', 'logH',
-      (ev) => window.innerHeight - ev.clientY - $('.log-wrap .dock-head').offsetHeight, () => 60, logMax,
-      () => { if ($('.log-wrap').classList.contains('collapsed')) setLogOpen(true); });
-  }
-
-  function setLogOpen(open) {
-    toggle($('.log-wrap'), 'collapsed', !open);
-    setText($('#btnLog'), open ? '▾' : '▸');
-    $('#btnLog').setAttribute('aria-label', open ? 'Collapse the bottom area' : 'Expand the bottom area');
-    store.set('logOpen', open);
-    dirty();
+    wireExplorer();
+    makeResizer($('#resizerSide'), '--side-w', 'sideW', (ev) => ev.clientX - $('#actbar').offsetWidth, () => 180, () => window.innerWidth * 0.45);
+    // The bottom panel sits on the window's bottom edge, so its height is the distance up to the pointer.
+    makeResizer($('#resizerDock'), '--dock-h', 'dockH', (ev) => window.innerHeight - ev.clientY, () => 120, () => window.innerHeight * 0.7);
   }
 
   // Drag handle for one panel edge: the size lives in a CSS variable and is remembered per edge.
   // Double-click returns the edge to its stylesheet default.
-  // The bottom area may grow only as far as leaves the middle row MIN_MIDDLE px; taller, the middle
-  // collapses and its content spills over the drag handle, which then can't be grabbed.
-  const MIN_MIDDLE = 240;
-  function logMax() {
-    const top = $('#dock').getBoundingClientRect().top;
-    const head = $('.log-wrap .dock-head').offsetHeight || 36;
-    return Math.max(60, window.innerHeight - top - head - MIN_MIDDLE - 8);
-  }
-
   function makeResizer(handle, cssVar, key, measure, min, max, onStart) {
     const root = document.documentElement.style;
     // A saved size is clamped to the current window — on start and on every window resize — so a size
@@ -2913,9 +4395,16 @@
     window.stage.update.onStatus(onUpdateStatus);
     window.stage.update.onProgress(onUpdateProgress);
     window.stage.update.onInstalled(onUpdateInstalled);
+    window.stage.vscode.onStatus(onVsStatus);
+    window.stage.vscode.onProgress(onVsProgress);
+    window.stage.vscode.onInstalled(onVsInstalled);
+    window.stage.bridge.onStatus(onBridgeStatus);
+    window.stage.explorer.onChanged(onExplorerChanged);
+    window.stage.onKey(keyCommand);
     window.stage.update.status().then(onUpdateStatus);
-    S.layout = loadLayout();
-    renderDock();
+    window.stage.vscode.status().then(onVsStatus);
+    S.ui = loadShell();
+    renderShell();
     wireUi();
     for (const id of await window.stage.mirror.running()) F.mirrors.add(id);
     // Chats keep running in the main process across a page reload.
@@ -2923,21 +4412,32 @@
     const info = await window.stage.init();
     applyInfo(info);
     sendNotifyPrefs();
+    sendVsPrefs();
     // Clicking a toast brings the window up on that session, leaving a project filter that hides it.
     window.stage.onFocusSession(({ key }) => {
       const s = S.sessions.get(key);
       if (!s) return;
       if (S.project && normPath(s.project) !== normPath(S.project)) setProject(null);
       select(key);
+      showChatTab();
       dirty();
     });
     setText($('#projectLabel'), S.project ? baseName(S.project) : 'All projects');
-    renderSourceChips();
+    renderSources();
+    // Approvals bridge: current state, and the first-run offer's buttons.
+    $('#btnBridgeOn').onclick = () => setBridge(true);
+    $('#btnBridgeLater').onclick = () => { store.set('bridge.asked', true); renderBridgeBanner(); };
+    window.stage.bridge.status().then(onBridgeStatus).catch(() => {});
     const snap = info.snapshot;
     for (const s of snap.sessions) upsertSession(s);
     for (const a of snap.agents) onAgent({ ...a, replay: true });
     ready = true;
     early.forEach(handle);
+    if (A.mode) {
+      document.body.classList.add('agents-window');
+      select(A.key);
+      window.stage.agents.onShow((key) => select(key || null));
+    }
     renderPanel();
     dirty();
     setInterval(dirty, 1000);
@@ -2945,9 +4445,18 @@
 
   // Dev hook used by CAS_SCRIPT screenshots.
   window.__cas = {
-    select, setProject, moveTab, resetLayout, activate, openPopup: (kind) => openPopup(kind),
-    layout: () => JSON.parse(JSON.stringify(S.layout)),
+    select, setProject, activate, setSideOpen, setDockOpen, closeDockTab, openPopup: (kind) => openPopup(kind),
+    ui: () => ({ ...S.ui }), curSession, onChatEvent, onPermission, onBridgeStatus,
     firstSession() { const x = visibleSessions(Date.now())[0]; return x && x.s.key; },
+    openFile, closeFileTab, saveDoc, key: keyCommand, startNewIn,
+    explorer: {
+      root: () => X.root, expand: (p) => exToggle(p, true), reveal: exReveal, menu: (p) => exMenuAt(p), beginRename: (p) => exBeginRenameAt(p), beginCreate: (p, dir) => exBeginCreate(p, !!dir),
+      rows: () => exRows().filter((r) => !r.edit).map((r) => ({ name: r.name, depth: r.depth, dir: r.dir, git: r.git })),
+      git: () => ({ repo: X.git.repo, files: Object.keys(X.git.files).length, dirs: Object.keys(X.git.dirs).length }),
+    },
+    editor: () => ({ loaded: !!E.monaco, file: S.ui && S.ui.file, docs: [...E.docs.values()].map((d) => ({ path: d.path, kind: d.kind, dirty: d.dirty, eol: d.eol, conflict: d.conflict, missing: d.missing })) }),
+    type: (text) => { if (E.editor) E.editor.trigger('cas', 'type', { text }); },
+    text: () => (E.editor && E.editor.getModel() ? E.editor.getValue() : null),
   };
 
   boot().catch((e) => showBanner(`Failed to start: ${e.message}`));

@@ -47,26 +47,27 @@ class Notifier {
     else if (ev.type === 'error') this.change(ev.sessionId, 'error', ev.error || '');
   }
 
+  // A bridge prompt can arrive before the watcher lists its session; its folder and host name the toast.
   onPermission(p) {
-    if (p.sessionId) this.change(p.sessionId, 'ask', p.title || p.tool);
+    if (p.sessionId) this.change(p.sessionId, 'ask', p.title || p.tool, false, p.bridge ? { project: p.cwd, source: p.host } : null);
   }
   // ─────────────────────────────────────────────────────────
 
-  change(sessionId, kind, detail, replay) {
+  change(sessionId, kind, detail, replay, fallback) {
     const prev = this.last.get(sessionId);
     this.last.set(sessionId, kind);
     // Replayed history (start-up, reload) sets the baseline without toasting.
     if (replay || prev === kind) return;
-    this.show(sessionId, kind, detail);
+    this.show(sessionId, kind, detail, fallback);
   }
 
-  show(sessionId, kind, detail) {
+  show(sessionId, kind, detail, fallback) {
     const o = this.opts();
     const k = KINDS[kind];
     if (!k || !o[k.pref] || !Notification.isSupported()) return;
     const win = this.getWindow();
     if (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) return;
-    const info = this.sessionInfo(sessionId) || {};
+    const info = this.sessionInfo(sessionId) || fallback || {};
     const where = info.title || (info.project ? info.project.split(/[\\/]/).filter(Boolean).pop() : '') || 'Session';
     const body = [where, String(detail || '').replace(/\s+/g, ' ').trim().slice(0, 180)].filter(Boolean).join('\n');
     const n = new Notification({ title: k.title, body, icon: this.icon, silent: !o.sound });

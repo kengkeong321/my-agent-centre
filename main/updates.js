@@ -1,12 +1,10 @@
 // Keeps an eye on the Claude VS Code extension: the newest stable version on the Marketplace versus
 // the newest one installed, and an upgrade through VS Code's own CLI. Chats pick the highest installed
 // version on their next start (resolveClaude), so an upgrade needs no restart of this app.
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
 const { fromExtensions, cmpVersion } = require('./claude');
+const { findCode } = require('./vscode');
 
 const EXTENSION = 'anthropic.claude-code';
 const PLATFORM = 'win32-x64';
@@ -17,17 +15,6 @@ const FOCUS_RECHECK_MS = 60 * 60 * 1000;
 
 // Node's fetch, not Electron's net.fetch: the Marketplace answers net.fetch's Chromium request with 403.
 const httpFetch = (url, opts) => fetch(url, opts);
-
-function findCode() {
-  try {
-    const out = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['code'], { encoding: 'utf8', windowsHide: true });
-    const found = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    const cmd = found.find((x) => /\.cmd$/i.test(x)) || found[0];
-    if (cmd) return cmd;
-  } catch { /* not on PATH */ }
-  const guess = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Microsoft VS Code', 'bin', 'code.cmd');
-  return fs.existsSync(guess) ? guess : null;
-}
 
 class Updates extends EventEmitter {
   constructor() {

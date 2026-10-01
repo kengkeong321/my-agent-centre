@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
-const { viewOf } = require('./interpret');
+const { viewOf, sigOf } = require('./interpret');
 
 const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -90,9 +90,10 @@ class Queue {
 }
 
 // Launched from a VS Code terminal the app inherits VS Code's entrypoint, which would file its
-// sessions under VS Code; pin it so they always show as SDK sessions.
+// sessions under VS Code; pin it so they always show as SDK sessions. CLAUDE_AGENT_STAGE marks chats
+// this app runs, so the approvals bridge hook (main/bridge.js) leaves their prompts to canUseTool.
 function childEnv() {
-  const env = { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' };
+  const env = { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'sdk-ts', CLAUDE_AGENT_STAGE: '1' };
   delete env.CLAUDECODE;
   return env;
 }
@@ -129,7 +130,7 @@ class Chats extends EventEmitter {
   constructor() {
     super();
     this.chats = new Map(); // chatId -> chat
-    this.asks = new Map(); // reqId -> { resolve, chatId, suggestions }
+    this.asks = new Map(); // reqId -> { resolve, release, chatId, sessionId, tool, sig, input, suggestions }
     this.catalog = new Map(); // `${version}|${cwd}` -> { models, commands }
     this.probes = new Map(); // `${cwd}|${resume}` -> { q, input, timer }
     this.seq = 0;
@@ -174,7 +175,7 @@ class Chats extends EventEmitter {
   }
 
   // Starts a new session (no sessionId) or continues one (sessionId, resumed if no live chat has it).
-  async send({ chatId, sessionId, cwd, prompt, model, effort, mode, attachments }) {
+  async send({ chatId, sessionId, cwd, prompt, model, effort, mode, ultracode, attachments }) {
     let text = String(prompt || '').trim();
     if (!text && attachments && attachments.length) text = 'See the attached files.';
     if (!text) return { ok: false, error: 'Nothing to send.' };
@@ -182,7 +183,7 @@ class Chats extends EventEmitter {
     try { content = messageContent(text, attachments); } catch (e) { return { ok: false, error: `Could not read an attachment: ${e.message}` }; }
     let chat = (chatId && this.chats.get(chatId)) || (sessionId && this.bySession(sessionId));
     if (chat && !chat.closed) {
-      await this.configure(chat, { model, effort, mode });
+      await this.configure(chat, { model, effort, mode, ultracode });
       chat.input.push(userMessage(content));
       this.touch(chat, true);
       return { ok: true, chatId: chat.id };
@@ -191,18 +192,19 @@ class Chats extends EventEmitter {
     if (!rt) return { ok: false, error: this.runtime().error };
     const v = cwd && fs.existsSync(cwd) ? cwd : null;
     if (!v) return { ok: false, error: `Folder not found: ${cwd || '(none)'}` };
-    chat = await this.open({ sessionId, cwd: v, model, effort, mode, rt });
+    chat = await this.open({ sessionId, cwd: v, model, effort, mode, ultracode, rt });
     chat.input.push(userMessage(content));
     this.touch(chat, true);
     return { ok: true, chatId: chat.id, runtime: rt };
   }
 
-  async open({ sessionId, cwd, model, effort, mode, rt }) {
+  async open({ sessionId, cwd, model, effort, mode, ultracode, rt }) {
     const { query } = await this.loadSdk();
     const id = `c${++this.seq}`;
     const chat = {
       id, sessionId: sessionId || null, cwd, input: new Queue(), q: null, closed: false, busy: false, timer: null,
       model: model || null, effort: EFFORTS.includes(effort) ? effort : null, mode: MODES.includes(mode) ? mode : 'default',
+      ultracode: !!ultracode,
     };
     const options = {
       cwd,
@@ -215,6 +217,7 @@ class Chats extends EventEmitter {
     };
     if (chat.model) options.model = chat.model;
     if (chat.effort) options.effort = chat.effort;
+    if (chat.ultracode) options.settings = { ultracode: true };
     if (sessionId) options.resume = sessionId;
     chat.q = query({ prompt: chat.input, options });
     this.chats.set(id, chat);
@@ -245,20 +248,29 @@ class Chats extends EventEmitter {
     this.close(chat.id, true);
   }
 
-  async configure(chat, { model, effort, mode }) {
+  async configure(chat, { model, effort, mode, ultracode }) {
     try {
       if (model !== undefined && (model || null) !== chat.model) { await chat.q.setModel(model || undefined); chat.model = model || null; }
-      if (EFFORTS.includes(effort) && effort !== chat.effort) { await chat.q.applyFlagSettings({ effortLevel: effort }); chat.effort = effort; }
+      // Effort and ultracode go in one call: an effortLevel sent on its own switches ultracode off.
+      const flags = {};
+      if (EFFORTS.includes(effort) && effort !== chat.effort) flags.effortLevel = effort;
+      if (ultracode !== undefined && !!ultracode !== chat.ultracode) flags.ultracode = !!ultracode;
+      if (flags.effortLevel && flags.ultracode === undefined && chat.ultracode) flags.ultracode = true;
+      if (Object.keys(flags).length) {
+        await chat.q.applyFlagSettings(flags);
+        if (flags.effortLevel) chat.effort = flags.effortLevel;
+        if (flags.ultracode !== undefined) chat.ultracode = flags.ultracode;
+      }
       if (MODES.includes(mode) && mode !== chat.mode) { await chat.q.setPermissionMode(mode); chat.mode = mode; }
     } catch (e) {
       this.emit('chat', { type: 'error', chatId: chat.id, sessionId: chat.sessionId, error: `Could not change settings: ${e.message}` });
     }
   }
 
-  async setOptions({ chatId, sessionId, model, effort, mode }) {
+  async setOptions({ chatId, sessionId, model, effort, mode, ultracode }) {
     const chat = (chatId && this.chats.get(chatId)) || (sessionId && this.bySession(sessionId));
     if (!chat || chat.closed) return { ok: false };
-    await this.configure(chat, { model, effort, mode });
+    await this.configure(chat, { model, effort, mode, ultracode });
     return { ok: true, mode: chat.mode };
   }
 
@@ -357,27 +369,58 @@ class Chats extends EventEmitter {
     }
   }
 
-  // Permission prompts go to the page as cards; the answer comes back through reply().
-  ask(chat, tool, input, o) {
+  // Registers a permission prompt and shows it on the page as a card; the answer comes back through
+  // reply(), which calls resolve(result). Bridge prompts (main/bridge.js) also pass release(), which
+  // hands the prompt back to the host that raised it. meta rides along on the page event (bridge, host,
+  // cwd, agentId, agentType). Returns the reqId.
+  hold({ chatId = null, sessionId, tool, input, suggestions, title, description, resolve, release = null, meta = {} }) {
     const reqId = `r${++this.seq}`;
+    input = input || {};
+    this.asks.set(reqId, { resolve, release, chatId, sessionId: sessionId || null, tool, sig: sigOf(tool, input), input, suggestions: suggestions || [], ts: Date.now() });
+    this.emit('permission', {
+      reqId, chatId, sessionId: sessionId || null, tool,
+      title: title || `Claude wants to use ${tool}`, description: description || '',
+      view: viewOf(tool, input), questions: tool === 'AskUserQuestion' ? input.questions || [] : null,
+      // The full plan, so the page can show it before the watcher has parsed the transcript line.
+      plan: tool === 'ExitPlanMode' ? String(input.plan || '') : undefined, ts: Date.now(),
+      canAlways: (suggestions || []).length > 0,
+      ...meta,
+    });
+    return reqId;
+  }
+
+  // The SDK's canUseTool for chats this app runs.
+  ask(chat, tool, input, o) {
     return new Promise((resolve) => {
-      this.asks.set(reqId, { resolve, chatId: chat.id, input, suggestions: o.suggestions || [] });
+      const reqId = this.hold({ chatId: chat.id, sessionId: chat.sessionId, tool, input, suggestions: o.suggestions, title: o.title, description: o.description || o.decisionReason, resolve });
       if (o.signal) o.signal.addEventListener('abort', () => this.reply({ reqId, decision: 'deny' }));
-      this.emit('permission', {
-        reqId, chatId: chat.id, sessionId: chat.sessionId, tool,
-        title: o.title || `Claude wants to use ${tool}`, description: o.description || o.decisionReason || '',
-        view: viewOf(tool, input), questions: tool === 'AskUserQuestion' ? input.questions || [] : null,
-      });
     });
   }
 
-  // decision: allow | always | deny | plan-edits | plan-ask | plan-bypass. answers: AskUserQuestion answers.
+  // Drops a prompt without answering it: the host answered or abandoned it elsewhere.
+  cancel(reqId) {
+    if (!this.asks.delete(reqId)) return false;
+    this.emit('permission-done', { reqId });
+    return true;
+  }
+
+  // Bridge prompts of a session as [reqId, ask] pairs: all of them, or those with one of the given
+  // tool-call signatures (sigOf).
+  bridgeAsks(sessionId, sigs) {
+    return [...this.asks].filter(([, a]) => a.release && a.sessionId === sessionId && (!sigs || sigs.includes(a.sig)));
+  }
+
+  // decision: allow | always | deny | plan-edits | plan-ask | plan-bypass | release (bridge prompts only).
+  // answers: AskUserQuestion answers.
   reply({ reqId, decision, answers, message }) {
     const a = this.asks.get(reqId);
     if (!a) return { ok: false };
+    if (decision === 'release' && !a.release) return { ok: false };
     this.asks.delete(reqId);
     this.emit('permission-done', { reqId });
-    if (decision === 'deny') {
+    if (decision === 'release') {
+      a.release();
+    } else if (decision === 'deny') {
       a.resolve({ behavior: 'deny', message: message || 'The user declined this in Claude Agent Stage.' });
     } else if (answers) {
       a.resolve({ behavior: 'allow', updatedInput: { ...a.input, answers } });
@@ -395,7 +438,7 @@ class Chats extends EventEmitter {
   }
 
   state() {
-    return [...this.chats.values()].map((c) => ({ chatId: c.id, sessionId: c.sessionId, busy: c.busy, model: c.model, effort: c.effort, mode: c.mode }));
+    return [...this.chats.values()].map((c) => ({ chatId: c.id, sessionId: c.sessionId, busy: c.busy, model: c.model, effort: c.effort, mode: c.mode, ultracode: c.ultracode }));
   }
 }
 // ─────────────────────────────────────────────────────────

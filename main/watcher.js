@@ -194,6 +194,7 @@ class Watcher extends EventEmitter {
     if (o.type === 'ai-title' && o.aiTitle) { s.aiTitle = o.aiTitle; this.emitSession(s); return; }
     if (o.type === 'custom-title' && o.customTitle) { s.customTitle = o.customTitle; this.emitSession(s); return; }
     if (o.type !== 'assistant' && o.type !== 'user') return;
+    if (o.type === 'user' && !replay) this.answered(s, o);
 
     const ts = Date.parse(o.timestamp) || Date.now();
     let who;
@@ -211,6 +212,15 @@ class Watcher extends EventEmitter {
     for (const ch of interpret(s.state, agentId, o, this.classify)) {
       this.emitAgent(s, { ...who, ...ch }, ts, replay);
     }
+  }
+
+  // A prompt answered in its host shows up as that tool's result, an abandoned one as an interrupted
+  // turn; the approvals bridge drops the matching card. Signatures come from the session's tool_use lines.
+  answered(s, o) {
+    const c = o.message && o.message.content;
+    const sigs = Array.isArray(c) ? c.filter((b) => b && b.type === 'tool_result').map((b) => s.state.tools.get(b.tool_use_id)).filter(Boolean) : [];
+    if (sigs.length) this.emit('tool-result', { sessionId: s.sessionId, sigs });
+    else if (/^\[Request interrupted/.test(textOf(c).trim())) this.emit('interrupted', { sessionId: s.sessionId });
   }
 
   allowed(s) {
@@ -351,11 +361,12 @@ class Watcher extends EventEmitter {
           else if (b.type === 'thinking' && (b.thinking || '').trim()) items.push({ role: 'thinking', text: cut(b.thinking.trim(), 2000), ts });
           else if (b.type === 'tool_use') {
             const r = this.classify(b.name, b.input);
+            const input = b.input || {};
             const t = {
               role: 'tool', id: b.id, tool: b.name, state: r.state, text: r.detail,
+              desc: typeof input.description === 'string' ? cut(input.description.trim(), 300) : '',
               view: viewOf(b.name, b.input), done: false, error: false, result: '', resultMd: false, ts,
             };
-            const input = b.input || {};
             if (b.name === 'ExitPlanMode' && input.plan) t.plan = String(input.plan);
             if (['Write', 'Edit', 'MultiEdit'].includes(b.name) && PLAN_FILE.test(input.file_path || '')) t.planPath = input.file_path;            tools.set(b.id, t);
             items.push(t);

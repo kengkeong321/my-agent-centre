@@ -2,9 +2,19 @@
 const { clip } = require('./classify');
 
 function newSessionState() {
-  // owner: tool_use id -> agent that issued it; spawns: Agent tool_use id -> what it asked for.
-  return { owner: new Map(), spawns: new Map() };
+  // owner: tool_use id -> agent that issued it; spawns: Agent tool_use id -> what it asked for;
+  // tools: tool_use id -> its call signature (sigOf), so a tool_result can be matched to a held prompt.
+  return { owner: new Map(), spawns: new Map(), tools: new Map() };
 }
+
+// A tool call's identity shared by the approvals bridge (hook payload) and the transcript: the tool
+// name plus its input with keys sorted, so the two serializations compare equal.
+function stable(v) {
+  if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}`;
+  return JSON.stringify(v === undefined ? null : v);
+}
+const sigOf = (name, input) => `${name}|${stable(input || {})}`;
 
 function textOf(content) {
   if (typeof content === 'string') return content;
@@ -28,6 +38,7 @@ function interpret(sess, agentId, rec, classify) {
       } else if (c.type === 'tool_use') {
         const input = c.input || {};
         sess.owner.set(c.id, agentId);
+        sess.tools.set(c.id, sigOf(c.name, input));
         if (c.name === 'Agent' || c.name === 'Task') {
           sess.spawns.set(c.id, {
             agentType: input.subagent_type || 'general-purpose',
@@ -120,4 +131,4 @@ function cleanReply(text) {
   return pad ? lines.map((l) => l.slice(Math.min(pad, /^ */.exec(l)[0].length))).join('\n') : text;
 }
 
-module.exports = { newSessionState, interpret, textOf, previewOf, viewOf, PROSE_RESULTS, cleanReply, cut };
+module.exports = { newSessionState, interpret, textOf, previewOf, viewOf, sigOf, PROSE_RESULTS, cleanReply, cut };

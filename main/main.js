@@ -1,6 +1,6 @@
 // Claude Agent Stage — Electron main process: window, IPC, and the event hub that forwards
 // what the transcript watcher sees to the page.
-const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, nativeTheme, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { loadConfig } = require('./config');
@@ -11,8 +11,11 @@ const { Chats } = require('./claude');
 const { Flutter } = require('./flutter');
 const { Mirror } = require('./mirror');
 const { Updates } = require('./updates');
+const { VsCode } = require('./vscode');
 const { Attachments } = require('./attachments');
 const { Notifier } = require('./notify');
+const { Explorer } = require('./explorer');
+const { Bridge } = require('./bridge');
 
 // CAS_USER_DIR (dev aid) runs a second copy beside the installed one; the single-instance lock is per folder.
 app.setPath('userData', process.env.CAS_USER_DIR || path.join(app.getPath('appData'), 'ClaudeAgentStage'));
@@ -23,6 +26,8 @@ app.setAppUserModelId(APP_ID);
 const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
 
 let win = null;
+let agentsWin = null; // the Agents view in its own window, at most one
+const pages = () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
 let tray = null;
 let quitting = false;
 let cfgInfo;
@@ -39,7 +44,7 @@ function applyConfig() {
 function publicConfig() {
   return {
     config, configPath: cfgInfo.path, configError: cfgInfo.error,
-    userDir: USER_DIR, version: app.getVersion(),
+    userDir: USER_DIR, version: app.getVersion(), home: app.getPath('home'),
   };
 }
 // ─────────────────────────────────────────────────────────
@@ -69,7 +74,7 @@ function onEvent(ev) {
       const batch = hub.pending;
       hub.pending = [];
       hub.timer = null;
-      if (win && !win.isDestroyed()) win.webContents.send('stage:events', batch);
+      for (const w of pages()) w.webContents.send('stage:events', batch);
     }, 80);
   }
 }
@@ -92,19 +97,36 @@ const chats = new Chats();
 const flutter = new Flutter();
 const mirror = new Mirror();
 const updates = new Updates();
+const vscode = new VsCode(() => config.vscode);
 const attachments = new Attachments(USER_DIR);
-const toPage = (ch) => (payload) => { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); };
+const explorer = new Explorer(() => config, (p) => folders.validate(p));
+const toPage = (ch) => (payload) => { for (const w of pages()) w.webContents.send(ch, payload); };
 chats.on('chat', toPage('chat:event'));
 chats.on('permission', toPage('chat:permission'));
 chats.on('chat', (ev) => notifier.onChatEvent(ev));
 chats.on('permission', (p) => notifier.onPermission(p));
 chats.on('permission-done', toPage('chat:permission-done'));
+// Prompts from VS Code and terminal sessions arrive through the bridge's HTTP hook and land in the same
+// asks map; the watcher tells it when the host answered one itself.
+const bridge = new Bridge({ userDir: USER_DIR, chats, getConfig: () => config, version: app.getVersion() });
+bridge.on('status', toPage('bridge:status'));
+watcher.on('tool-result', (ev) => bridge.onToolResult(ev));
+watcher.on('interrupted', (ev) => bridge.onInterrupted(ev));
+// A prompt for a session the watcher has not listed yet (its first tool call): scan now, not in 5 s.
+chats.on('permission', (p) => {
+  if (!p.bridge || [...hub.sessions.values()].some((s) => s.sessionId === p.sessionId)) return;
+  watcher.scan();
+});
 flutter.on('output', toPage('flutter:output'));
 flutter.on('state', toPage('flutter:state'));
 mirror.on('state', toPage('mirror:state'));
 updates.on('status', toPage('update:status'));
 updates.on('progress', toPage('update:progress'));
 updates.on('installed', toPage('update:installed'));
+vscode.on('status', toPage('vscode:status'));
+vscode.on('progress', toPage('vscode:progress'));
+vscode.on('installed', toPage('vscode:installed'));
+explorer.on('changed', toPage('explorer:changed'));
 
 function snapshot() {
   return {
@@ -149,11 +171,12 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('page:zoom', (_e, dir) => {
-    if (!win) return;
-    const wc = win.webContents;
+  ipcMain.handle('page:zoom', (e, dir) => {
+    const wc = e.sender; // the window that asked
     wc.setZoomLevel(dir === 'reset' ? 0 : Math.max(-3, Math.min(3, wc.getZoomLevel() + (dir === 'in' ? 0.5 : -0.5))));
   });
+
+  ipcMain.handle('agents:open', (_e, req) => { openAgentsWindow((req || {}).key); return { ok: true }; });
 
   ipcMain.handle('chat:runtime', () => chats.runtime());
   ipcMain.handle('chat:lists', async (_e, cwd) => {
@@ -167,6 +190,10 @@ function registerIpc() {
   ipcMain.handle('chat:reply', (_e, req) => chats.reply(req || {}));
   ipcMain.handle('chat:state', () => chats.state());
   ipcMain.handle('chat:control', (_e, req) => chats.control(req || {}));
+
+  // Approvals bridge: its state, and the switch that writes or removes the hook in ~/.claude/settings.json.
+  ipcMain.handle('bridge:status', () => bridge.status());
+  ipcMain.handle('bridge:enable', (_e, on) => bridge.setEnabled(on !== false));
 
   // The sandboxed page has no clipboard module; Copy buttons go through here.
   ipcMain.handle('clipboard:write', (_e, text) => { clipboard.writeText(String(text || '')); return true; });
@@ -189,9 +216,18 @@ function registerIpc() {
   ipcMain.handle('mirror:stop', (_e, deviceId) => mirror.stop(deviceId));
   ipcMain.handle('mirror:running', () => mirror.running());
 
+  // The two updaters take turns: the extension upgrade runs Code.exe with the active commit's cli.js,
+  // which a VS Code swap would pull out from under it.
   ipcMain.handle('update:status', () => updates.status(false));
   ipcMain.handle('update:check', () => updates.poll(true));
-  ipcMain.handle('update:run', () => updates.upgrade());
+  ipcMain.handle('update:run', () => (vscode.phase !== 'idle' ? { ok: false, error: 'Wait for the VS Code update to finish first.' } : updates.upgrade()));
+
+  // VS Code itself (main/vscode.js): detection, the update service, background install, restart.
+  ipcMain.handle('vscode:status', () => vscode.status(false));
+  ipcMain.handle('vscode:check', () => vscode.poll(true));
+  ipcMain.handle('vscode:update', () => (updates.running ? { ok: false, error: 'Wait for the Claude extension upgrade to finish first.' } : vscode.update({ manual: true })));
+  ipcMain.handle('vscode:restart', () => vscode.restart());
+  ipcMain.handle('vscode:prefs', (_e, p) => { vscode.setPrefs(p || {}); return true; });
 
   ipcMain.handle('attach:save', (_e, item) => {
     try { return attachments.save(item || {}); } catch (e) { return { ok: false, error: e.message }; }
@@ -202,6 +238,22 @@ function registerIpc() {
     if (i.ok) shell.showItemInFolder(i.path);
     return i;
   });
+
+  // Explorer side view and the editor: tree calls name the session folder as root, file calls take an
+  // absolute path. Each answers { ok, ... } rather than throwing.
+  const safe = (fn) => async (_e, ...a) => { try { return await fn(...a); } catch (e) { return { ok: false, error: e.message }; } };
+  ipcMain.handle('explorer:list', safe((root, dir) => explorer.list(root, dir)));
+  ipcMain.handle('explorer:create', safe(({ root, parent, name, kind }) => explorer.create(root, parent, name, kind)));
+  ipcMain.handle('explorer:rename', safe(({ root, from, name }) => explorer.rename(root, from, name)));
+  ipcMain.handle('explorer:trash', safe(({ root, path: p }) => explorer.trash(root, p)));
+  ipcMain.handle('explorer:read', safe((p) => explorer.read(p)));
+  ipcMain.handle('explorer:stat', safe((p) => explorer.stat(p)));
+  ipcMain.handle('explorer:write', safe((req) => explorer.write(req || {})));
+  ipcMain.handle('explorer:gitStatus', safe((root) => explorer.gitStatus(root)));
+  ipcMain.handle('explorer:watch', safe((root) => explorer.watch(root)));
+  ipcMain.handle('explorer:unwatch', safe(() => explorer.unwatch()));
+  ipcMain.handle('explorer:openVs', safe((p) => explorer.openVs(p)));
+  ipcMain.handle('explorer:reveal', safe((p) => explorer.reveal(p)));
 
   ipcMain.handle('config:open', () => shell.openPath(cfgInfo.path));
   ipcMain.handle('config:reload', () => {
@@ -227,7 +279,7 @@ function createWindow() {
     minHeight: 520,
     title: 'Claude Agent Stage',
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#14161b' : '#f6f7f9',
+    backgroundColor: '#1f1f1f',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -262,12 +314,22 @@ function createWindow() {
 
   // Ctrl +/−/0 go to the page instead of the default menu's whole-window zoom: the page zooms the
   // Agents view when it is showing and asks for the window zoom otherwise (page:zoom).
+  // Ctrl+W, Ctrl+T and Ctrl+1…9 are tab shortcuts (stage:key). They are taken here, before the default
+  // menu sees them, because its Window > Close item would otherwise close the window on Ctrl+W.
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown' || !input.control || input.alt) return;
     const dir = { '=': 'in', '+': 'in', '-': 'out', '_': 'out', '0': 'reset' }[input.key];
-    if (!dir) return;
+    if (dir) {
+      e.preventDefault();
+      win.webContents.send('stage:zoom', dir);
+      return;
+    }
+    if (input.shift || input.meta) return;
+    const k = String(input.key || '').toLowerCase();
+    const cmd = k === 'w' ? 'close-tab' : k === 't' ? 'new-session' : /^[1-9]$/.test(k) ? `tab:${k}` : null;
+    if (!cmd) return;
     e.preventDefault();
-    win.webContents.send('stage:zoom', dir);
+    win.webContents.send('stage:key', cmd);
   });
 
   win.on('close', (e) => {
@@ -279,17 +341,70 @@ function createWindow() {
       win.hide();
     }
   });
-  win.on('focus', () => { win.flashFrame(false); updates.onFocus(); });
-  win.on('closed', () => { win = null; });
+  win.on('focus', () => { win.flashFrame(false); updates.onFocus(); vscode.onFocus(); });
+  win.on('closed', () => { win = null; explorer.unwatch(); });
+}
+
+// The Agents view in its own window: the same page in "agents mode" (?view=agents&session=key). One
+// window; opening again brings it up on the requested session.
+const agentsBoundsPath = path.join(USER_DIR, 'agents-window.json');
+function openAgentsWindow(key) {
+  if (agentsWin && !agentsWin.isDestroyed()) {
+    agentsWin.webContents.send('agents:show', key || null);
+    if (agentsWin.isMinimized()) agentsWin.restore();
+    agentsWin.show();
+    agentsWin.focus();
+    return;
+  }
+  let b = { width: 1000, height: 720 };
+  try { b = { ...b, ...JSON.parse(fs.readFileSync(agentsBoundsPath, 'utf8')) }; } catch { /* first open */ }
+  const w = new BrowserWindow({
+    ...b,
+    minWidth: 480,
+    minHeight: 360,
+    title: 'Agents',
+    icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+    backgroundColor: '#1f1f1f',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  agentsWin = w;
+  w.once('ready-to-show', () => w.show());
+  w.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query: { view: 'agents', session: key || '' } });
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown' || !input.control || input.alt) return;
+    const dir = { '=': 'in', '+': 'in', '-': 'out', '_': 'out', '0': 'reset' }[input.key];
+    if (!dir) return;
+    e.preventDefault();
+    w.webContents.send('stage:zoom', dir);
+  });
+  w.on('close', () => { try { fs.writeFileSync(agentsBoundsPath, JSON.stringify(w.getNormalBounds())); } catch { /* non-fatal */ } });
+  w.on('closed', () => { if (agentsWin === w) agentsWin = null; });
 }
 
 // Dev aid: CAS_SCREENSHOT=out.png [CAS_SCRIPT=js] [CAS_DELAY=ms] captures the window and quits.
 function devScreenshot(w) {
+  // The page's console too, so a headless run shows CSP refusals and worker errors.
+  w.webContents.on('console-message', (ev, level, message) => {
+    const d = ev && typeof ev === 'object' && 'message' in ev ? ev : { level, message };
+    console.log(`[page:${d.level}] ${d.message}${d.sourceId ? ` (${String(d.sourceId).split(/[\/]/).pop()}:${d.lineNumber})` : ""}`);
+  });
   w.webContents.once('did-finish-load', async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await wait(Number(process.env.CAS_DELAY || 4000));
     if (process.env.CAS_SCRIPT) {
-      try { await w.webContents.executeJavaScript(process.env.CAS_SCRIPT); } catch (e) { console.error('CAS_SCRIPT failed:', e.message); }
+      try { console.log('CAS_SCRIPT:', await w.webContents.executeJavaScript(process.env.CAS_SCRIPT)); } catch (e) { console.error('CAS_SCRIPT failed:', e.message); }
       await wait(Number(process.env.CAS_AFTER || 1500));
     }
     const img = await w.webContents.capturePage();
@@ -322,16 +437,21 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     createTray();
     watcher.start();
+    bridge.start();
     updates.start();
+    vscode.start();
     attachments.prune();
   });
   app.on('before-quit', () => {
     quitting = true;
     watcher.stop();
+    explorer.unwatch();
+    bridge.stop();
     chats.closeAll();
     flutter.stopAll();
     mirror.stopAll();
     updates.stop();
+    vscode.stop();
   });
   app.on('window-all-closed', () => app.quit());
 }

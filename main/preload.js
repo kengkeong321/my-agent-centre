@@ -22,10 +22,15 @@ contextBridge.exposeInMainWorld('stage', {
   },
   zoomPage: call('page:zoom'),
   onFocusSession: on('stage:focus-session'),
+  onKey: on('stage:key'),
   notifyPrefs: call('notify:prefs'),
   attention: call('window:attention'),
   copy: call('clipboard:write'),
   openVsSession: call('vscode:session'),
+  agents: {
+    open: call('agents:open'),
+    onShow: on('agents:show'),
+  },
   folders: {
     pick: call('folders:pick'),
     validate: call('folders:validate'),
@@ -45,6 +50,12 @@ contextBridge.exposeInMainWorld('stage', {
     onEvent: on('chat:event'),
     onPermission: on('chat:permission'),
     onPermissionDone: on('chat:permission-done'),
+  },
+  // Approvals bridge (main/bridge.js): prompts from VS Code and terminal sessions answered here.
+  bridge: {
+    status: call('bridge:status'),
+    enable: call('bridge:enable'),
+    onStatus: on('bridge:status'),
   },
   flutter: {
     detect: call('flutter:detect'),
@@ -73,11 +84,38 @@ contextBridge.exposeInMainWorld('stage', {
     onProgress: on('update:progress'),
     onInstalled: on('update:installed'),
   },
+  // VS Code itself (main/vscode.js): detect, check the update service, stage an update, restart VS Code.
+  vscode: {
+    status: call('vscode:status'),
+    check: call('vscode:check'),
+    update: call('vscode:update'),
+    restart: call('vscode:restart'),
+    prefs: call('vscode:prefs'),
+    onStatus: on('vscode:status'),
+    onProgress: on('vscode:progress'),
+    onInstalled: on('vscode:installed'),
+  },
   mirror: {
     start: call('mirror:start'),
     stop: call('mirror:stop'),
     running: call('mirror:running'),
     onState: on('mirror:state'),
+  },
+  // Explorer side view and the editor (main/explorer.js).
+  explorer: {
+    list: call('explorer:list'),
+    create: call('explorer:create'),
+    rename: call('explorer:rename'),
+    trash: call('explorer:trash'),
+    read: call('explorer:read'),
+    stat: call('explorer:stat'),
+    write: call('explorer:write'),
+    gitStatus: call('explorer:gitStatus'),
+    watch: call('explorer:watch'),
+    unwatch: call('explorer:unwatch'),
+    openVs: call('explorer:openVs'),
+    reveal: call('explorer:reveal'),
+    onChanged: on('explorer:changed'),
   },
   config: {
     open: call('config:open'),

@@ -30,7 +30,10 @@
       "build/icon.png",
       "package.json",
       "node_modules/**/*",
-      "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"
+      "!node_modules/@anthropic-ai/claude-agent-sdk-*/**",
+      "!node_modules/monaco-editor/{esm,dev,min-maps}/**",
+      "!node_modules/monaco-editor/{monaco.d.ts,CHANGELOG.md,ThirdPartyNotices.txt}",
+      "!node_modules/monaco-editor/min/vs/nls.messages.*.js"
     ],
     "win": {
       "icon": "build/icon.png",
@@ -48,6 +51,7 @@
     }
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.284"
+    "@anthropic-ai/claude-agent-sdk": "^0.3.284",
+    "monaco-editor": "0.52.2"
   }
 }

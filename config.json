@@ -18,8 +18,14 @@
     "logLimit": 400,
     "layout": "tree",
     "mascotSize": "large",
-    "showFinished": true,
-    "theme": "system"
+    "showFinished": true
+  },
+
+  "_explorerHelp": "The Explorer side view. exclude = names hidden from the tree, maxFileBytes = the largest file the editor opens (bigger ones offer Open in VS Code), gitDecorations = the M / U / A letters and colours from git status.",
+  "explorer": {
+    "exclude": [".git", ".svn", ".hg", ".DS_Store", "Thumbs.db"],
+    "maxFileBytes": 5000000,
+    "gitDecorations": true
   },
 
   "_notifyHelp": "Windows toasts while the window is in the background. done = a session finished its turn, needsYou = it asks a question or waits for approval, errors = a chat run by this app failed. Settings can override these per machine.",
@@ -28,6 +34,20 @@
     "needsYou": true,
     "errors": true,
     "sound": true
+  },
+
+  "_vscodeHelp": "VS Code itself (the editor, not the Claude extension). autoUpdate = when a newer stable VS Code is out, download it into VS Code's own update cache and install it beside the running one; VS Code switches to it the next time you restart it (the app never closes VS Code by itself). Only the Windows user setup updates automatically; system-wide and zip installs are manual. Settings can override this per machine.",
+  "vscode": {
+    "autoUpdate": true
+  },
+
+  "_bridgeHelp": "Approvals bridge: answer VS Code / terminal permission prompts in this app (Settings switch; it writes one PermissionRequest hook into ~/.claude/settings.json). port = the local port Claude Code posts prompts to (restart after changing), hosts = which hosts to take prompts from (vscode, cli, sdk, other), holdSeconds = 0 holds a prompt until answered, else hands it back to the host after that many seconds, hookTimeoutSeconds = the timeout written into the hook, keepAliveMs = how often a held request is kept alive.",
+  "bridge": {
+    "port": 47811,
+    "hosts": ["vscode", "cli"],
+    "holdSeconds": 0,
+    "hookTimeoutSeconds": 3600,
+    "keepAliveMs": 20000
   },
 
   "_reposHelp": "Folders pinned in the project picker, e.g. { \"name\": \"My API\", \"path\": \"C:\\\\code\\\\my-api\" }. Folders that already have Claude sessions are listed automatically.",
