@@ -11,6 +11,7 @@ const { Chats } = require('./claude');
 const { Flutter } = require('./flutter');
 const { Mirror } = require('./mirror');
 const { Updates } = require('./updates');
+const { SelfUpdate } = require('./selfupdate');
 const { VsCode } = require('./vscode');
 const { Attachments } = require('./attachments');
 const { Notifier } = require('./notify');
@@ -120,6 +121,7 @@ const chats = new Chats();
 const flutter = new Flutter();
 const mirror = new Mirror();
 const updates = new Updates();
+const selfUpdate = new SelfUpdate();
 const vscode = new VsCode(() => config.vscode);
 const attachments = new Attachments(USER_DIR);
 const explorer = new Explorer(() => config, (p) => folders.validate(p));
@@ -146,6 +148,7 @@ mirror.on('state', toPage('mirror:state'));
 updates.on('status', toPage('update:status'));
 updates.on('progress', toPage('update:progress'));
 updates.on('installed', toPage('update:installed'));
+selfUpdate.on('status', toPage('app-update:status'));
 vscode.on('status', toPage('vscode:status'));
 vscode.on('progress', toPage('vscode:progress'));
 vscode.on('installed', toPage('vscode:installed'));
@@ -262,6 +265,11 @@ function registerIpc() {
   ipcMain.handle('usage:get', () => usage.get());
   ipcMain.handle('update:check', () => updates.poll(true));
   ipcMain.handle('update:run', () => (vscode.phase !== 'idle' ? { ok: false, error: 'Wait for the VS Code update to finish first.' } : updates.upgrade()));
+
+  // This app itself (main/selfupdate.js): releases from GitHub, installed on restart or quit.
+  ipcMain.handle('app-update:status', () => selfUpdate.status());
+  ipcMain.handle('app-update:check', () => selfUpdate.check());
+  ipcMain.handle('app-update:restart', () => { const r = selfUpdate.restart(); if (r.ok) quitting = true; return r; });
 
   // VS Code itself (main/vscode.js): detection, the update service, background install, restart.
   ipcMain.handle('vscode:status', () => vscode.status(false));
@@ -491,6 +499,7 @@ if (!app.requestSingleInstanceLock()) {
     watcher.start();
     bridge.start();
     updates.start();
+    selfUpdate.start();
     vscode.start();
     usage.start();
     attachments.prune();
@@ -505,6 +514,7 @@ if (!app.requestSingleInstanceLock()) {
     terminals.killAll();
     mirror.stopAll();
     updates.stop();
+    selfUpdate.stop();
     vscode.stop();
     usage.stop();
   });

@@ -90,6 +90,13 @@ contextBridge.exposeInMainWorld('stage', {
     onProgress: on('update:progress'),
     onInstalled: on('update:installed'),
   },
+  // This app itself (main/selfupdate.js): background download from GitHub releases, restart to install.
+  appUpdate: {
+    status: call('app-update:status'),
+    check: call('app-update:check'),
+    restart: call('app-update:restart'),
+    onStatus: on('app-update:status'),
+  },
   // VS Code itself (main/vscode.js): detect, check the update service, stage an update, restart VS Code.
   vscode: {
     status: call('vscode:status'),

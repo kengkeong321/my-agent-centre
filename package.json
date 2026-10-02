@@ -11,8 +11,8 @@
     "start": "electron .",
     "test": "node --test \"test/**/*.test.js\"",
     "icon": "python scripts/make-icon.py",
-    "dist": "electron-builder --win portable",
-    "dist:installer": "electron-builder --win nsis"
+    "dist": "electron-builder --win nsis --publish never",
+    "dist:portable": "electron-builder --win portable --publish never"
   },
   "devDependencies": {
     "electron": "^44.4.5",
@@ -50,16 +50,22 @@
     "win": {
       "icon": "build/icon.png",
       "target": [
-        "portable"
+        "nsis"
       ]
     },
     "portable": {
       "artifactName": "ClaudeDevTool.exe"
     },
     "nsis": {
-      "artifactName": "ClaudeDevTool-${version}-setup.exe",
+      "artifactName": "ClaudeDevTool-Setup.exe",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "kengkeong321",
+      "repo": "my-agent-centre-releases",
+      "releaseType": "release"
     }
   },
   "dependencies": {
@@ -67,6 +73,7 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",
+    "electron-updater": "^6.8.9",
     "monaco-editor": "0.52.2",
     "node-pty": "^1.1.0"
   }

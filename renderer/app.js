@@ -2260,13 +2260,16 @@
   // both show as cards in the Updates pop-up.
   const U = { status: null, log: null };
   const V = { status: null, card: null };
+  const AU = { status: null, card: null }; // this app itself (main/selfupdate.js)
   const KIND_LABEL = { user: 'user setup', system: 'system setup', archive: 'zip' };
 
   function renderUpdateBadge() {
     const u = U.status || {};
     const v = V.status || {};
+    const a = AU.status || {};
     const b = $('#btnUpdate');
     const lines = [
+      a.ready ? `Claude Dev Tool ${a.ready} downloaded · restart to install` : null,
       u.available ? `Claude ${u.latest} available · installed ${u.installed}` : null,
       v.staged ? `VS Code ${v.staged.version || 'update'} downloaded · restart VS Code to finish`
         : v.available ? `VS Code ${v.latest.version} available · installed ${v.version}` : null,
@@ -2338,6 +2341,56 @@
     setTimeout(() => { if ($('#banner').textContent.startsWith('VS Code updated')) showBanner(''); }, 8000);
   }
 
+  function appInfoText(s) {
+    if (!s) return '';
+    if (!s.enabled) return `${s.current} · updates only in the installed app`;
+    if (s.state === 'checking') return 'Checking…';
+    if (s.state === 'downloading') return `Downloading ${s.latest || ''} ${s.percent == null ? '' : `${s.percent}%`}`.replace(/\s+/g, ' ').trim();
+    if (s.ready) return `${s.ready} ready · restart to install`;
+    if (s.error) return `Couldn't check: ${s.error}`;
+    return `Up to date · ${s.current}`;
+  }
+
+  function onAppUpdateStatus(s) {
+    const wasReady = AU.status && AU.status.ready;
+    AU.status = s;
+    renderUpdateBadge();
+    const info = $('#appUpdateInfo');
+    if (info) setText(info, appInfoText(s));
+    if (AU.card && AU.card.isConnected) renderAppCard(AU.card, s);
+    if (s && s.ready && s.ready !== wasReady) showBanner(`Claude Dev Tool ${s.ready} is ready. Open Updates (the dot in the activity bar) to restart, or it installs when you quit.`);
+  }
+
+  // The Claude Dev Tool card of the Updates pop-up.
+  function renderAppCard(card, s) {
+    const kids = [el('h4', { text: 'Claude Dev Tool' })];
+    if (!s || !s.enabled) {
+      kids.push(el('p', { class: 'upd-q', text: `Version ${s ? s.current : '?'}.` }),
+        el('div', { class: 'muted small', text: 'Updates install only in the installed app, not in a dev run or the portable exe.' }));
+    } else if (s.ready) {
+      const go = el('button', { class: 'btn primary', onclick: async () => {
+        go.disabled = true;
+        const r = await window.stage.appUpdate.restart();
+        if (!r.ok) { go.disabled = false; card.append(el('div', { class: 'pop-err', text: r.error })); }
+      } }, 'Restart to update');
+      kids.push(el('p', { class: 'upd-q', text: `Version ${s.ready} is downloaded (running ${s.current}).` }),
+        el('ul', { class: 'upd-notes' },
+          el('li', { text: 'Restart closes the app, installs silently, and opens the new version.' }),
+          el('li', { text: 'Chats and terminals running in this app end when it closes.' }),
+          el('li', { text: 'Later: it installs the next time you quit.' })),
+        el('div', { class: 'upd-acts' }, go, el('button', { class: 'btn', onclick: closePopup }, 'Later')));
+    } else if (s.state === 'downloading') {
+      kids.push(el('p', { class: 'upd-q', text: `Downloading version ${s.latest || ''}…` }),
+        el('div', { class: 'ubar' }, el('div', { class: 'track' }, el('i', { style: `width:${s.percent || 0}%` }))),
+        el('div', { class: 'muted small', text: `${s.percent || 0}%` }));
+    } else if (s.error) {
+      kids.push(el('p', { class: 'upd-q', text: `Version ${s.current}` }), el('div', { class: 'pop-err', text: `Couldn't check for updates: ${s.error}` }));
+    } else {
+      kids.push(el('p', { class: 'upd-q', text: s.state === 'checking' ? 'Checking for updates…' : `Version ${s.current} is up to date.` }));
+    }
+    card.replaceChildren(...kids);
+  }
+
   // The VS Code card of the Updates pop-up, rebuilt from the latest status on every change.
   function renderVsCard(card, s) {
     const kids = [el('h4', { text: 'VS Code' })];
@@ -2399,12 +2452,14 @@
 
   function openUpdates() {
     closePopup();
+    AU.card = el('section', { class: 'upd-card' });
+    renderAppCard(AU.card, AU.status);
     V.card = el('section', { class: 'upd-card' });
     renderVsCard(V.card, V.status);
     const ext = el('section', { class: 'upd-card' }, el('h4', { text: 'Claude extension' }), extCardBody());
     const sheet = el('div', { class: 'sheet pop upd', role: 'dialog', 'aria-label': 'Updates' },
       el('header', {}, el('b', { text: 'Updates' }), el('span', { class: 'grow' }), el('button', { class: 'btn sm', onclick: closePopup }, 'Close')),
-      el('div', { class: 'pop-body upd-cards' }, ext, V.card));
+      el('div', { class: 'pop-body upd-cards' }, AU.card, ext, V.card));
     const ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov && !U.log) closePopup(); } }, sheet);
     document.body.append(ov);
     const first = sheet.querySelector('.btn.primary:not([disabled])');
@@ -4780,6 +4835,13 @@
       onUpdateStatus(s);
       if (s.available) { closeMenus(); openUpdates(); }
     });
+    $('#btnCheckApp').addEventListener('click', async (e) => {
+      e.stopPropagation();
+      setText($('#appUpdateInfo'), 'Checking…');
+      const s = await window.stage.appUpdate.check();
+      onAppUpdateStatus(s);
+      if (s.ready) { closeMenus(); openUpdates(); }
+    });
     $('#btnCheckVscode').addEventListener('click', async (e) => {
       e.stopPropagation();
       setText($('#vscodeInfo'), 'Checking…');
@@ -4873,6 +4935,7 @@
     window.stage.update.onStatus(onUpdateStatus);
     window.stage.update.onProgress(onUpdateProgress);
     window.stage.update.onInstalled(onUpdateInstalled);
+    window.stage.appUpdate.onStatus(onAppUpdateStatus);
     window.stage.vscode.onStatus(onVsStatus);
     window.stage.vscode.onProgress(onVsProgress);
     window.stage.vscode.onInstalled(onVsInstalled);
@@ -4882,6 +4945,7 @@
     window.stage.onKey(keyCommand);
     window.stage.update.status().then(onUpdateStatus);
     window.stage.vscode.status().then(onVsStatus);
+    window.stage.appUpdate.status().then(onAppUpdateStatus);
     S.ui = loadShell();
     renderShell();
     wireUi();
