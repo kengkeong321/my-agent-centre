@@ -1,4 +1,4 @@
-# Claude Agent Stage
+# Claude Dev Tool
 
 A Windows desktop app that shows every Claude Code agent as an animated robot, so you can watch what
 each one is doing, live, chat with a session from the app, and browse and edit the session's files.
@@ -34,7 +34,7 @@ option below.
 ## Option 1: download the app (no coding)
 
 1. Open the repository on GitHub and go to **Releases** (right-hand side of the repo page).
-2. Download `ClaudeAgentStage-<version>-portable.exe` from the newest release.
+2. Download `ClaudeDevTool.exe` from the newest release.
 3. Double-click it. It is a single portable file: no installer, and you can keep it anywhere.
 
 The exe is not code-signed, so the first time Windows SmartScreen asks for confirmation: choose
@@ -51,7 +51,7 @@ npm install
 npm start
 ```
 
-To build your own exe: `npm run dist` writes `dist\ClaudeAgentStage-<version>-portable.exe`
+To build your own exe: `npm run dist` writes `dist\ClaudeDevTool.exe`
 (`npm run dist:installer` builds an optional installer instead).
 
 If you start it from a Claude Code terminal and the window does not open, clear `ELECTRON_RUN_AS_NODE`
@@ -95,7 +95,7 @@ not clickable; with it on, the prompt reaches the app and the agent shows **Need
 
 ## Customize
 
-On first run the default [config.json](config.json) is copied to `%APPDATA%\ClaudeAgentStage\config.json`.
+On first run the default [config.json](config.json) is copied to `%APPDATA%\ClaudeDevTool\config.json`. A data folder from the app's old name (`%APPDATA%\ClaudeAgentStage`) moves there on first start.
 Edit that copy, then use **Settings → Reload config**. **Settings → State gallery** previews every state.
 
 | Key | What it controls |
@@ -136,5 +136,5 @@ and attaches it to a Release for that tag. Collaborators can then download it.
 main/       Electron main: watcher.js (transcript tailing + activity pane data), interpret.js, classify.js, folders.js,
             updates.js (Claude extension updates), vscode.js (VS Code detection and update)
 renderer/   index.html, styles.css, mascot.js (SVG character), markdown.js, app.js
-scripts/    make-icon.js (regenerates build/icon.png)
+scripts/    make-icon.py (regenerates build/icon.png from build/icon-source.jpg; needs Python, Pillow, numpy)
 ```

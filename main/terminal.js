@@ -34,7 +34,7 @@ class Terminals extends EventEmitter {
       cols: Math.max(2, cols | 0 || 80),
       rows: Math.max(1, rows | 0 || 24),
       cwd: dir,
-      env: { ...process.env, TERM_PROGRAM: 'AgentStage', COLORTERM: 'truecolor' },
+      env: { ...process.env, TERM_PROGRAM: 'ClaudeDevTool', COLORTERM: 'truecolor' },
       useConpty: true,
     });
     const id = `t${++this.seq}`;

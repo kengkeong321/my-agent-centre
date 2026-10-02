@@ -1,6 +1,6 @@
 {
-  "name": "claude-agent-stage",
-  "productName": "Claude Agent Stage",
+  "name": "claude-dev-tool",
+  "productName": "Claude Dev Tool",
   "version": "2.0.0",
   "description": "Watch Claude agents as animated characters and follow what each one is doing, live.",
   "main": "main/main.js",
@@ -10,7 +10,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test \"test/**/*.test.js\"",
-    "icon": "node scripts/make-icon.js",
+    "icon": "python scripts/make-icon.py",
     "dist": "electron-builder --win portable",
     "dist:installer": "electron-builder --win nsis"
   },
@@ -19,8 +19,8 @@
     "electron-builder": "^26.15.3"
   },
   "build": {
-    "appId": "com.bantu2u.claude-agent-stage",
-    "productName": "Claude Agent Stage",
+    "appId": "com.bantu2u.claude-dev-tool",
+    "productName": "Claude Dev Tool",
     "directories": {
       "output": "dist"
     },
@@ -54,10 +54,10 @@
       ]
     },
     "portable": {
-      "artifactName": "ClaudeAgentStage-${version}-portable.exe"
+      "artifactName": "ClaudeDevTool.exe"
     },
     "nsis": {
-      "artifactName": "ClaudeAgentStage-${version}-setup.exe",
+      "artifactName": "ClaudeDevTool-${version}-setup.exe",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
     }

@@ -26,6 +26,7 @@
   --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
   --side-w: 270px;
   --dock-h: 240px;
+  --tb-h: 32px;           /* title bar (main window); 0 in the Agents window */
   color-scheme: dark;
 }
 
@@ -74,7 +75,30 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 
 /* ───── App shell ───── */
 .grow { flex: 1; }
-.shell { display: grid; grid-template-columns: 48px minmax(0, 1fr); grid-template-rows: 100vh; height: 100vh; position: relative; overflow: hidden; }
+.shell { display: grid; grid-template-columns: 48px minmax(0, 1fr); grid-template-rows: calc(100vh - var(--tb-h)); height: calc(100vh - var(--tb-h)); position: relative; overflow: hidden; }
+
+/* Title bar: drag region for the window; the right end leaves room for the min/max/close overlay. */
+.titlebar { display: flex; align-items: center; gap: 8px; height: var(--tb-h); padding: 0 0 0 10px; background: var(--surface); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); -webkit-app-region: drag; user-select: none; overflow: hidden;
+  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px); }
+.tb-icon { width: 16px; height: 16px; flex-shrink: 0; }
+.tb-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+body.agents-window { --tb-h: 0px; }
+body.agents-window .titlebar { display: none; }
+
+/* Usage meter (5H, Week, per-model week): label, bar, percent, reset time. Click opens /usage. */
+.usage-meter { display: flex; align-items: center; gap: 14px; height: 100%; padding: 0 6px; -webkit-app-region: no-drag; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.usage-meter:hover { background: var(--surface-2); }
+.usage-meter.stale { opacity: .55; }
+.um { display: flex; align-items: center; gap: 6px; }
+.um b { color: var(--text); font-weight: 600; }
+.um .track { width: 60px; height: 6px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
+.um .track i { display: block; height: 100%; background: var(--brand); border-radius: 99px; transition: width .4s ease; }
+.um.warm .track i { background: var(--warn); }
+.um.hot .track i { background: var(--danger); }
+.um .pct { color: var(--text); font-variant-numeric: tabular-nums; min-width: 30px; text-align: right; }
+.um .rs { color: var(--faint); }
+@media (max-width: 1100px) { .um .rs { display: none; } }
+@media (max-width: 760px) { .um .track, .tb-title { display: none; } }
 .shell.side-open { grid-template-columns: 48px var(--side-w) 6px minmax(0, 1fr); }
 .shell:not(.side-open) .sidepanel, .shell:not(.side-open) #resizerSide { display: none; }
 .shell:not(.dock-open) .dock, .shell:not(.dock-open) #resizerDock { display: none; }

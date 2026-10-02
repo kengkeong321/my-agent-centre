@@ -4,10 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'none'; object-src 'none'; base-uri 'none'">
-  <title>Claude Agent Stage</title>
+  <title>Claude Dev Tool</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+<!-- Title bar: the window is frameless at the top (titleBarStyle 'hidden'); Windows draws min/max/close
+     over the right end. The usage meter shows the same numbers as /usage and updates on its own. -->
+<header id="titlebar" class="titlebar">
+  <img class="tb-icon" src="assets/app-icon.png" alt="" aria-hidden="true">
+  <span class="tb-title">Claude Dev Tool</span>
+  <span class="grow"></span>
+  <div id="usageMeter" class="usage-meter" role="button" tabindex="0" aria-label="Plan usage" hidden></div>
+</header>
 <div id="shell" class="shell side-open">
   <!-- Activity bar: one icon per view. Explorer opens the side panel; Activity and Flutter open the bottom
        panel under the editor. The open view's icon collapses its panel. -->

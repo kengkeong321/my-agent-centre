@@ -17,11 +17,14 @@ const crypto = require('crypto');
 const { EventEmitter } = require('events');
 const { sigOf } = require('./interpret');
 
-const ASK_PATH = '/claude-agent-stage/ask';
-const HEALTH_PATH = '/claude-agent-stage/health';
+const ASK_PATH = '/claude-dev-tool/ask';
+const HEALTH_PATH = '/claude-dev-tool/health';
+// Hook URL written by the app under its old name (Claude Agent Stage); still recognised as ours, so the
+// stale-entry reinstall after the server starts rewrites it to ASK_PATH.
+const LEGACY_ASK_PATH = '/claude-agent-stage/ask';
 const BODY_MAX = 4 * 1024 * 1024;
 const DEFAULTS = { port: 47811, hosts: ['vscode', 'cli'], holdSeconds: 0, hookTimeoutSeconds: 3600, keepAliveMs: 20000 };
-const STATUS_MESSAGE = 'Waiting for your answer in Claude Agent Stage';
+const STATUS_MESSAGE = 'Waiting for your answer in Claude Dev Tool';
 
 // CLAUDE_CODE_ENTRYPOINT as the hook forwards it: claude-vscode, cli, sdk-ts, sdk-cli, …
 function hostOf(entrypoint) {
@@ -161,7 +164,7 @@ class Bridge extends EventEmitter {
   ask(req, res, p) {
     const none = () => end(res, 200, '{}');
     if (p.hook_event_name !== 'PermissionRequest' || typeof p.tool_name !== 'string') return none();
-    if (String(req.headers['x-claude-agent-stage'] || '') === '1') return none();
+    if (String(req.headers['x-claude-dev-tool'] || req.headers['x-claude-agent-stage'] || '') === '1') return none();
     const sessionId = String(p.session_id || '');
     if (sessionId && this.chats.bySession(sessionId)) return none();
     const host = hostOf(req.headers['x-claude-entrypoint']);
@@ -245,15 +248,16 @@ class Bridge extends EventEmitter {
   // Whole-file rewrite, 2-space JSON like Claude Code's own writes; a one-time backup sits beside it.
   writeSettings(obj) {
     fs.mkdirSync(path.dirname(this.settingsPath), { recursive: true });
-    const backup = `${this.settingsPath}.cas-backup`;
+    const backup = `${this.settingsPath}.cdt-backup`;
     if (fs.existsSync(this.settingsPath) && !fs.existsSync(backup)) fs.copyFileSync(this.settingsPath, backup);
-    const tmp = `${this.settingsPath}.cas-tmp`;
+    const tmp = `${this.settingsPath}.cdt-tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`);
     fs.renameSync(tmp, this.settingsPath);
   }
 
   isOurs(h) {
-    return !!h && h.type === 'http' && String(h.url || '').toLowerCase().endsWith(ASK_PATH);
+    const url = String(h && h.url || '').toLowerCase();
+    return !!h && h.type === 'http' && (url.endsWith(ASK_PATH) || url.endsWith(LEGACY_ASK_PATH));
   }
 
   entry() {
@@ -264,9 +268,9 @@ class Bridge extends EventEmitter {
       headers: {
         Authorization: `Bearer ${this.token}`,
         'X-Claude-Entrypoint': '$CLAUDE_CODE_ENTRYPOINT',
-        'X-Claude-Agent-Stage': '$CLAUDE_AGENT_STAGE',
+        'X-Claude-Dev-Tool': '$CLAUDE_DEV_TOOL',
       },
-      allowedEnvVars: ['CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_STAGE'],
+      allowedEnvVars: ['CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_DEV_TOOL'],
       statusMessage: STATUS_MESSAGE,
     };
   }

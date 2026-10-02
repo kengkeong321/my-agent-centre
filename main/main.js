@@ -1,4 +1,4 @@
-// Claude Agent Stage — Electron main process: window, IPC, and the event hub that forwards
+// Claude Dev Tool — Electron main process: window, IPC, and the event hub that forwards
 // what the transcript watcher sees to the page.
 const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, clipboard } = require('electron');
 const path = require('path');
@@ -17,12 +17,34 @@ const { Notifier } = require('./notify');
 const { Explorer } = require('./explorer');
 const { Bridge } = require('./bridge');
 const { Terminals } = require('./terminal');
+const { Usage } = require('./usage');
+
+// The app used to be called Claude Agent Stage. Its data folder moves once to the new name:
+// renamed when nothing holds it, copied when an old copy still runs. The copy skips the instance
+// lockfile and any file the running copy holds open (Chromium caches); config and sessions are plain
+// files that copy fine.
+function migrateUserDir(oldDir, newDir) {
+  if (fs.existsSync(newDir) || !fs.existsSync(oldDir)) return;
+  try { fs.renameSync(oldDir, newDir); return; } catch { /* locked by a running old copy */ }
+  const copyTree = (src, dst) => {
+    fs.mkdirSync(dst, { recursive: true });
+    for (const d of fs.readdirSync(src, { withFileTypes: true })) {
+      if (d.name === 'lockfile') continue;
+      const s = path.join(src, d.name), t = path.join(dst, d.name);
+      try { if (d.isDirectory()) copyTree(s, t); else fs.copyFileSync(s, t); } catch { /* held open */ }
+    }
+  };
+  try { copyTree(oldDir, newDir); } catch (e) { console.error('userData migration failed:', e.message); }
+}
 
 // CAS_USER_DIR (dev aid) runs a second copy beside the installed one; the single-instance lock is per folder.
-app.setPath('userData', process.env.CAS_USER_DIR || path.join(app.getPath('appData'), 'ClaudeAgentStage'));
+if (!process.env.CAS_USER_DIR) migrateUserDir(path.join(app.getPath('appData'), 'ClaudeAgentStage'), path.join(app.getPath('appData'), 'ClaudeDevTool'));
+app.setPath('userData', process.env.CAS_USER_DIR || path.join(app.getPath('appData'), 'ClaudeDevTool'));
 const USER_DIR = app.getPath('userData');
-// Same id as build.appId, so Windows groups and pins the window as this app.
-const APP_ID = 'com.bantu2u.claude-agent-stage';
+// Same id as build.appId, so Windows groups and pins the window as this app. An unpackaged dev run
+// (electron .) gets its own id: Windows creates a Start Menu shortcut to electron.exe for toast
+// notifications, and a shortcut sharing the packaged id puts the Electron icon on the real app.
+const APP_ID = app.isPackaged ? 'com.bantu2u.claude-dev-tool' : 'com.bantu2u.claude-dev-tool.dev';
 app.setAppUserModelId(APP_ID);
 const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
 
@@ -128,6 +150,12 @@ vscode.on('status', toPage('vscode:status'));
 vscode.on('progress', toPage('vscode:progress'));
 vscode.on('installed', toPage('vscode:installed'));
 explorer.on('changed', toPage('explorer:changed'));
+// Title-bar usage meter: polled every minute, and re-read soon after a turn ends or limits move.
+const usage = new Usage(chats);
+usage.on('update', toPage('usage:update'));
+chats.on('rate-limit', () => usage.nudge());
+chats.on('chat', (ev) => { if (ev.type === 'result') usage.nudge(); });
+watcher.on('event', (ev) => { if (ev.kind === 'agent' && !ev.replay) usage.nudge(); });
 // Terminal output goes only to the window that owns the shell.
 const terminals = new Terminals();
 const toOwner = (ch) => ({ owner, ...payload }) => {
@@ -231,6 +259,7 @@ function registerIpc() {
   // The two updaters take turns: the extension upgrade runs Code.exe with the active commit's cli.js,
   // which a VS Code swap would pull out from under it.
   ipcMain.handle('update:status', () => updates.status(false));
+  ipcMain.handle('usage:get', () => usage.get());
   ipcMain.handle('update:check', () => updates.poll(true));
   ipcMain.handle('update:run', () => (vscode.phase !== 'idle' ? { ok: false, error: 'Wait for the VS Code update to finish first.' } : updates.upgrade()));
 
@@ -296,10 +325,13 @@ function createWindow() {
     ...b,
     minWidth: 380,
     minHeight: 520,
-    title: 'Claude Agent Stage',
+    title: 'Claude Dev Tool',
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     backgroundColor: '#1f1f1f',
     autoHideMenuBar: true,
+    // The page draws the title bar (icon, title, usage meter); Windows still draws min/max/close over it.
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#181818', symbolColor: '#cccccc', height: 32 },
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -316,7 +348,7 @@ function createWindow() {
     win.setAppDetails({
       appId: APP_ID,
       relaunchCommand: `"${portableExe}"`,
-      relaunchDisplayName: 'Claude Agent Stage',
+      relaunchDisplayName: 'Claude Dev Tool',
       appIconPath: portableExe,
       appIconIndex: 0,
     });
@@ -361,7 +393,7 @@ function createWindow() {
       win.hide();
     }
   });
-  win.on('focus', () => { win.flashFrame(false); updates.onFocus(); vscode.onFocus(); });
+  win.on('focus', () => { win.flashFrame(false); updates.onFocus(); vscode.onFocus(); usage.onFocus(); });
   win.on('closed', () => { win = null; explorer.unwatch(); });
 }
 
@@ -437,7 +469,7 @@ function devScreenshot(w) {
 function createTray() {
   if (!(config.ui || {}).minimizeToTray || !fs.existsSync(ICON_PATH)) return;
   tray = new Tray(nativeImage.createFromPath(ICON_PATH).resize({ width: 16, height: 16 }));
-  tray.setToolTip('Claude Agent Stage');
+  tray.setToolTip('Claude Dev Tool');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Show', click: () => { if (win) { win.show(); win.focus(); } } },
     { label: 'Quit', click: () => { quitting = true; app.quit(); } },
@@ -460,6 +492,7 @@ if (!app.requestSingleInstanceLock()) {
     bridge.start();
     updates.start();
     vscode.start();
+    usage.start();
     attachments.prune();
   });
   app.on('before-quit', () => {
@@ -473,6 +506,7 @@ if (!app.requestSingleInstanceLock()) {
     mirror.stopAll();
     updates.stop();
     vscode.stop();
+    usage.stop();
   });
   app.on('window-all-closed', () => app.quit());
 }

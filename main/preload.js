@@ -77,6 +77,11 @@ contextBridge.exposeInMainWorld('stage', {
     info: call('attach:info'),
     open: call('attach:open'),
   },
+  // Plan usage for the title-bar meter (main/usage.js).
+  usage: {
+    get: call('usage:get'),
+    onUpdate: on('usage:update'),
+  },
   update: {
     status: call('update:status'),
     check: call('update:check'),

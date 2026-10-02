@@ -90,10 +90,10 @@ class Queue {
 }
 
 // Launched from a VS Code terminal the app inherits VS Code's entrypoint, which would file its
-// sessions under VS Code; pin it so they always show as SDK sessions. CLAUDE_AGENT_STAGE marks chats
+// sessions under VS Code; pin it so they always show as SDK sessions. CLAUDE_DEV_TOOL marks chats
 // this app runs, so the approvals bridge hook (main/bridge.js) leaves their prompts to canUseTool.
 function childEnv() {
-  const env = { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'sdk-ts', CLAUDE_AGENT_STAGE: '1' };
+  const env = { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'sdk-ts', CLAUDE_DEV_TOOL: '1' };
   delete env.CLAUDECODE;
   return env;
 }
@@ -232,6 +232,10 @@ class Chats extends EventEmitter {
           chat.sessionId = m.session_id;
           chat.mode = m.permissionMode || chat.mode;
           this.emit('chat', { type: 'init', chatId: chat.id, sessionId: chat.sessionId, cwd: chat.cwd, model: m.model, mode: chat.mode, version: m.claude_code_version });
+        } else if (m.type === 'rate_limit_event') {
+          // Plan usage moved (main/usage.js re-reads /usage for the title-bar meter).
+          this.emit('rate-limit', m.rate_limit_info || null);
+          this.emit('chat', { type: 'activity', chatId: chat.id, sessionId: chat.sessionId });
         } else if (m.type === 'result') {
           this.touch(chat, false);
           this.emit('chat', {
@@ -307,13 +311,15 @@ class Chats extends EventEmitter {
   }
 
   // A CLI that is never sent a message: the pop-ups read from it when no chat is live for a session.
-  // `resume` makes it load that session, so /context reports that session's numbers. Kept 2 minutes.
-  async probe(cwd, resume) {
+  // `resume` makes it load that session, so /context reports that session's numbers. Kept 2 minutes,
+  // or for the life of the app with `keep` (the title-bar usage meter polls it every minute).
+  async probe(cwd, resume, keep) {
     const k = `${cwd || ''}|${resume || ''}`;
     const have = this.probes.get(k);
     if (have) {
       clearTimeout(have.timer);
-      have.timer = setTimeout(() => this.dropProbe(k), PROBE_MS);
+      if (keep) have.keep = true;
+      have.timer = have.keep ? null : setTimeout(() => this.dropProbe(k), PROBE_MS);
       return have.q;
     }
     const rt = resolveClaude();
@@ -323,8 +329,10 @@ class Chats extends EventEmitter {
     const options = { cwd: cwd && fs.existsSync(cwd) ? cwd : os.homedir(), env: childEnv(), pathToClaudeCodeExecutable: rt.path, settingSources: ['user', 'project', 'local'] };
     if (resume) options.resume = resume;
     const q = query({ prompt: input, options });
-    (async () => { try { for await (const _ of q) { /* drain */ } } catch { /* closed */ } })();
-    this.probes.set(k, { q, input, timer: setTimeout(() => this.dropProbe(k), PROBE_MS) });
+    const entry = { q, input, keep: !!keep, timer: keep ? null : setTimeout(() => this.dropProbe(k), PROBE_MS) };
+    // A probe whose process ended is forgotten, so the next call starts a fresh one.
+    (async () => { try { for await (const _ of q) { /* drain */ } } catch { /* closed */ } if (this.probes.get(k) === entry) this.dropProbe(k); })();
+    this.probes.set(k, entry);
     return q;
   }
 
@@ -339,7 +347,7 @@ class Chats extends EventEmitter {
 
   // Data behind the commands that open a dialog in VS Code (/usage, /mcp, /context, …). Some of these
   // control calls are untyped in the SDK; a CLI without one answers with a clear "not supported".
-  async control({ chatId, sessionId, cwd, kind, arg }) {
+  async control({ chatId, sessionId, cwd, kind, arg, keep }) {
     const live = (chatId && this.chats.get(chatId)) || (sessionId && this.bySession(sessionId)) || null;
     const calls = {
       usage: (q) => q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
@@ -357,7 +365,7 @@ class Chats extends EventEmitter {
     const call = calls[kind];
     if (!call) return { ok: false, error: `Unknown panel: ${kind}` };
     try {
-      const q = live && !live.closed ? live.q : await this.probe(cwd, kind === 'context' ? sessionId : null);
+      const q = live && !live.closed ? live.q : await this.probe(cwd, kind === 'context' ? sessionId : null, !!keep);
       const data = await Promise.race([
         call(q),
         new Promise((_, rej) => setTimeout(() => rej(new Error('Claude did not answer within 30 seconds.')), 30000)),
@@ -421,7 +429,7 @@ class Chats extends EventEmitter {
     if (decision === 'release') {
       a.release();
     } else if (decision === 'deny') {
-      a.resolve({ behavior: 'deny', message: message || 'The user declined this in Claude Agent Stage.' });
+      a.resolve({ behavior: 'deny', message: message || 'The user declined this in Claude Dev Tool.' });
     } else if (answers) {
       a.resolve({ behavior: 'allow', updatedInput: { ...a.input, answers } });
     } else if (decision === 'plan-edits' || decision === 'plan-ask' || decision === 'plan-bypass') {

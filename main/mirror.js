@@ -61,7 +61,7 @@ class Mirror extends EventEmitter {
     const env = { ...process.env };
     const adb = sdkAdb();
     if (adb) env.ADB = adb;
-    const title = `${String(name || deviceId).replace(/[^\w .()·-]/g, '')} · Agent Stage`;
+    const title = `${String(name || deviceId).replace(/[^\w .()·-]/g, '')} · Claude Dev Tool`;
     let child;
     try {
       child = spawn(exe, ['-s', deviceId, '--window-title', title], { cwd: path.dirname(exe), env, windowsHide: false });

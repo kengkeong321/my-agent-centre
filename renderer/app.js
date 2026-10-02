@@ -1,4 +1,4 @@
-// Claude Agent Stage — renderer. Holds the session/agent model built from main-process events and
+// Claude Dev Tool — renderer. Holds the session/agent model built from main-process events and
 // renders the session list, the character stage, the live activity pane and the activity log.
 (function () {
   'use strict';
@@ -96,6 +96,8 @@
   // Agents mode: this page runs in the separate Agents window (?view=agents&session=key) and shows
   // only the Agents panel. It never writes the shell state the main window relies on.
   const A = (() => { const q = new URLSearchParams(location.search); return { mode: q.get('view') === 'agents', key: q.get('session') || null }; })();
+  // Set now, not in boot(): the Agents window has no title bar, and it must not show for a frame.
+  if (A.mode) document.body.classList.add('agents-window');
 
   const S = {
     info: null,
@@ -2904,6 +2906,8 @@
     return [q, list];
   }
 
+  // Reset time as /usage shows it; the title-bar meter uses the same text.
+  const fmtReset = (iso) => (iso ? new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '');
   const LIMIT_NAMES = { five_hour: 'Current session (5-hour window)', seven_day: 'This week — all models', seven_day_opus: 'This week — Opus', seven_day_sonnet: 'This week — Sonnet' };
   const CTX_COLORS = { inactive: '#868e96', permission: '#9775fa', claude: '#e8590c', warning: '#fab005', success: '#40c057', error: '#fa5252', suggestion: '#4dabf7', purple_FOR_SUBAGENTS_ONLY: '#be4bdb', promptBorder: 'var(--surface-3)' };
   const openDir = (p) => window.stage.folders.open(String(p).replace(/[\\/][^\\/]*\.[^\\/]*$/, ''));
@@ -2922,7 +2926,7 @@
       if (limits.length) {
         out.push(el('h4', { text: 'Plan limits' }));
         for (const [k, v] of limits) {
-          const when = v.resets_at ? `Resets ${new Date(v.resets_at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
+          const when = v.resets_at ? `Resets ${fmtReset(v.resets_at)}` : '';
           out.push(bar(LIMIT_NAMES[k] || k.replace(/_/g, ' '), v.utilization, [when, v.locked_reason].filter(Boolean).join(' · ')));
         }
       } else if (d.rate_limits_available === false) {
@@ -4836,12 +4840,56 @@
       window.stage.agents.onShow((key) => select(key || null));
     }
     renderPanel();
+    initUsage();
     dirty();
     setInterval(dirty, 1000);
   }
 
+  // ───── Title-bar usage meter ────────────────────────────────────────────────────
+  // Rows come from main/usage.js (5H, Week, then each per-model week such as Fable), pushed on every poll.
+  const UM = { state: null };
+  function renderUsage(st) {
+    UM.state = st || null;
+    const box = $('#usageMeter');
+    if (!box) return;
+    const rows = (st && st.rows) || [];
+    if (!st || st.available === false || (!rows.length && !st.loading && !st.error)) { box.hidden = true; return; }
+    box.hidden = false;
+    toggle(box, 'stale', !!st.error);
+    if (!rows.length) { box.replaceChildren(el('span', { class: 'muted', text: st.error ? 'Usage unavailable' : 'Usage …' })); return; }
+    box.replaceChildren(...rows.map((r) => {
+      const p = Math.round(r.pct);
+      return el('div', { class: `um${p >= 90 ? ' hot' : p >= 70 ? ' warm' : ''}` },
+        el('b', { text: r.label }),
+        el('span', { class: 'track' }, el('i', { style: `width:${Math.max(0, Math.min(100, r.pct))}%` })),
+        el('span', { class: 'pct', text: `${p}%` }),
+        r.resetsAt ? el('span', { class: 'rs', text: fmtReset(r.resetsAt) }) : null);
+    }));
+  }
+  // Tooltip is built on hover so "updated … ago" is current.
+  function usageTip() {
+    const st = UM.state;
+    if (!st) return '';
+    const lines = (st.rows || []).map((r) => `${r.title}: ${Math.round(r.pct)}% used${r.resetsAt ? ` · resets ${new Date(r.resetsAt).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}`);
+    if (st.at) lines.push(`Updated ${fmtDur(Date.now() - st.at)} ago`);
+    if (st.error) lines.push(`Last refresh failed: ${st.error}`);
+    lines.push('Click for /usage');
+    return lines.join('\n');
+  }
+  function initUsage() {
+    const box = $('#usageMeter');
+    if (!box || A.mode) return;
+    box.addEventListener('mouseenter', () => { box.title = usageTip(); });
+    box.addEventListener('click', () => openPopup('usage'));
+    box.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPopup('usage'); } });
+    window.stage.usage.onUpdate(renderUsage);
+    window.stage.usage.get().then(renderUsage).catch(() => {});
+  }
+  // ─────────────────────────────────────────────────────────
+
   // Dev hook used by CAS_SCRIPT screenshots.
   window.__cas = {
+    usage: renderUsage,
     select, setProject, activate, setSideOpen, setDockOpen, closeDockTab, openPopup: (kind) => openPopup(kind),
     ui: () => ({ ...S.ui }), curSession, onChatEvent, onPermission, onBridgeStatus,
     firstSession() { const x = visibleSessions(Date.now())[0]; return x && x.s.key; },
