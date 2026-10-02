@@ -106,7 +106,8 @@
     sources: new Set(store.get('sources', ['vscode', 'cli'])),
     search: '',
     // stick: the chat pane follows the newest item until the user scrolls up.
-    activity: { key: null, view: null, timer: null, busy: false, again: false, open: new Set(), plans: [], sql: [], model: null, stick: true },
+    activity: { key: null, view: null, timer: null, busy: false, again: false, open: new Set(), plans: [], sql: [], model: null, stick: true, work: null },
+    chatExpand: !!store.get('chatExpand', false), // chat tool and thinking rows start open (title-row toggle)
     ui: null, // shell: which side view is open and which editor tab is active (see Shell)
     popup: null, // 'plan' | 'sql' while that page is open as a pop-up
     zoom: 1, // Agents view zoom, set from storage in wireUi
@@ -270,6 +271,7 @@
     renderOpenVs();
     renderTitleRow();
     updateComposer();
+    updateWorkLine(now);
   }
 
   // Tab-strip "Open in VS Code": the active file tab, or the selected session (VS Code sessions with a
@@ -373,6 +375,8 @@
     // and its panel says so when the selected folder is not a Flutter project.
     activity: { label: () => 'Activity', icon: 'pulse', where: 'dock' },
     flutter: { label: () => 'Flutter', icon: 'phone', where: 'dock' },
+    // Shells in the bottom panel (see Terminal); the Agents window has none.
+    terminal: { label: () => 'Terminal', icon: 'terminal', where: 'dock', visible: () => !A.mode },
   };
 
   // side: the view in the side panel. dock/docks: the bottom panel's shown tab and its open tabs in strip
@@ -465,6 +469,7 @@
     if (i < 0) return;
     const shownBefore = dockView() === id;
     S.ui.docks.splice(i, 1);
+    if (id === 'terminal') termKillAll(); // closing the Terminal tab ends its shells; hiding the panel does not
     if (shownBefore) S.ui.dock = S.ui.docks.slice(0, i).reverse().concat(S.ui.docks.slice(i))[0] || DEFAULT_UI.dock;
     if (!dockTabs().length) S.ui.dockOpen = false;
     saveShell();
@@ -500,6 +505,7 @@
     toggle($('#shell'), 'dock-open', S.ui.dockOpen);
     setText($('#sideTitle'), PANELS[side].label());
     renderDockTabs(dock);
+    syncTerminal();
     renderActbar(side, dock);
     renderTabstrip(tab);
     renderTitleRow();
@@ -687,6 +693,14 @@
     if (of.hidden !== !folder) of.hidden = !folder;
     const rl = $('#btnReloadChat');
     if (rl.hidden !== !s) rl.hidden = !s;
+    const ex = $('#btnExpandChat');
+    if (ex.hidden !== !s) ex.hidden = !s;
+    if (s && ex.classList.contains('on') !== S.chatExpand) {
+      toggle(ex, 'on', S.chatExpand);
+      ex.setAttribute('aria-pressed', String(S.chatExpand));
+      ex.title = S.chatExpand ? 'Collapse all details' : 'Expand all details';
+      ex.setAttribute('aria-label', ex.title);
+    }
     // Plan and SQL buttons: shown when the session has them, with the NEW / Needs approval pill.
     const plan = visiblePlan();
     const pb = $('#btnPlan');
@@ -1300,16 +1314,24 @@
   // The right-hand pane follows the selected session: prompts, replies, and every tool call with its
   // input and result, subagents nested under the Agent call that started them. Watch-only.
   const RUNNING_MAX_MS = 15 * 60000; // an unanswered call older than this was interrupted, not running
-  // The welcome screen: the wordmark, a small pixel robot and a hint. The composer below it is live.
+  // The welcome screen: the wordmark, a Clawd GIF and a hint. The composer below it is live.
   const SUNBURST = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.5 13.3 8.8 19.4 4.6 15.2 10.7 22.5 12 15.2 13.3 19.4 19.4 13.3 15.2 12 22.5 10.7 15.2 4.6 19.4 8.8 13.3 1.5 12 8.8 10.7 4.6 4.6 10.7 8.8z"/></svg>';
   const ROBOT = '<svg viewBox="0 0 22 18" shape-rendering="crispEdges" aria-hidden="true">'
     + '<rect x="10" y="0" width="2" height="1"/><rect x="4" y="1" width="14" height="1"/><rect x="3" y="2" width="16" height="1"/>'
     + '<rect x="2" y="3" width="18" height="7"/><rect class="eye" x="6" y="4" width="3" height="3"/><rect class="eye" x="13" y="4" width="3" height="3"/>'
     + '<rect x="9" y="10" width="4" height="1"/><rect x="5" y="11" width="12" height="4"/><rect x="7" y="15" width="2" height="3"/><rect x="13" y="15" width="2" height="3"/></svg>';
+  // The welcome screen and the New session panel show one of these Clawd GIFs (renderer/assets/clawd),
+  // picked at random; a file that fails to load falls back to the pixel robot.
+  const CLAWD_GIFS = ['celebrate', 'sleep', 'dizzy', 'heart', 'laptop'];
+  const clawdGif = () => el('img', {
+    class: 'clawd', alt: '',
+    src: `assets/clawd/${CLAWD_GIFS[Math.floor(Math.random() * CLAWD_GIFS.length)]}.gif`,
+    onerror: (e) => e.target.replaceWith(el('div', { class: 'robot', html: ROBOT })),
+  });
   const wordmark = () => el('div', { class: 'wordmark', html: `${SUNBURST}<span>Claude Code</span>` });
   const emptyView = el('div', { class: 'welcome' }, wordmark(),
     el('div', { class: 'hero' },
-      el('div', { class: 'robot', html: ROBOT }),
+      clawdGif(),
       el('div', { class: 'hint', text: 'Type / to see commands and skills.' })));
 
   function select(key) {
@@ -1423,7 +1445,7 @@
       resultNode(it),
       kids.length ? el('div', { class: 'subs' }, kids.map((k, i) => itemNode(k, `${it.id}/${i}`, now, kids[i + 1]))) : null);
     // Running subagents stay open so their work is visible without clicking; errors open too.
-    d.open = isOpen(it.id, (running && kids.length > 0) || it.error);
+    d.open = isOpen(it.id, S.chatExpand || (running && kids.length > 0) || it.error);
     remember(d, it.id);
     return d;
   }
@@ -1437,11 +1459,38 @@
       const dur = next && next.ts && it.ts && next.ts >= it.ts && next.ts - it.ts < 3600000 ? next.ts - it.ts : null;
       const label = dur != null ? `Thought for ${dur < 1000 ? '1s' : fmtDur(dur)}` : 'Thinking…';
       const d = el('details', { class: 'thinking tl' }, el('summary', { text: label }), el('pre', { text: it.text }));
-      d.open = isOpen(`th:${key}`, false);
+      d.open = isOpen(`th:${key}`, S.chatExpand);
       remember(d, `th:${key}`);
       return d;
     }
     return toolRow(it, now);
+  }
+
+  // "✶ Finagling…" under the last message while the session works, like the VS Code extension. The star
+  // and the shimmer are CSS; the verb is picked once per turn, when the session goes from idle to working.
+  const VERBS = ['Accomplishing', 'Baking', 'Brewing', 'Calculating', 'Cerebrating', 'Churning', 'Clauding',
+    'Coalescing', 'Cogitating', 'Computing', 'Concocting', 'Conjuring', 'Considering', 'Cooking', 'Crafting',
+    'Crunching', 'Deliberating', 'Divining', 'Doodling', 'Effecting', 'Elucidating', 'Finagling', 'Forging',
+    'Generating', 'Hatching', 'Herding', 'Honking', 'Hustling', 'Ideating', 'Inferring', 'Manifesting',
+    'Marinating', 'Moseying', 'Mulling', 'Mustering', 'Musing', 'Noodling', 'Percolating', 'Pondering',
+    'Processing', 'Puttering', 'Reticulating', 'Ruminating', 'Schlepping', 'Shucking', 'Simmering',
+    'Smooshing', 'Spinning', 'Stewing', 'Synthesizing', 'Thinking', 'Tinkering', 'Transmuting', 'Unfurling',
+    'Vibing', 'Wandering', 'Whirring', 'Wibbling', 'Working', 'Wrangling'];
+  function workLine() {
+    if (!S.activity.work) {
+      S.activity.work = el('div', { class: 'work-line', role: 'status', hidden: true },
+        el('span', { class: 'star', 'aria-hidden': 'true' }), el('span', { class: 'verb' }));
+    }
+    return S.activity.work;
+  }
+  function updateWorkLine(now) {
+    const w = S.activity.work;
+    if (!w) return;
+    const t = chatTarget();
+    const c = liveChat(t);
+    const on = !!(t && t.s) && ((c && c.busy) || sessionStatus(t.s, now) === 'live') && !pendingFor(t.sessionId);
+    if (on && w.hidden) setText(w.querySelector('.verb'), `${VERBS[Math.floor(Math.random() * VERBS.length)]}…`);
+    if (w.hidden !== !on) w.hidden = !on;
   }
 
   async function loadActivity(s, keepScroll) {
@@ -1472,6 +1521,7 @@
     if (r.truncated) box.append(el('div', { class: 'msg note', text: 'Showing the most recent part of this session.' }));
     r.items.forEach((it, i) => box.append(itemNode(it, String(i), now, r.items[i + 1])));
     if (!r.items.length && !r.error) box.append(el('div', { class: 'empty', text: 'Nothing in this session yet.' }));
+    box.append(workLine());
 
     // Items that arrived while the user reads further up turn the pill into "New messages".
     const count = r.items.length;
@@ -1676,7 +1726,7 @@
   function newSessionView() {
     if (C.newView && C.newView._for === C.newFor) return C.newView;
     const v = el('div', { class: 'welcome new-session' }, wordmark(), el('div', { class: 'hero' },
-      el('div', { class: 'robot', html: ROBOT }),
+      clawdGif(),
       el('b', { text: 'New session' }),
       el('div', { class: 'path', text: C.newFor }),
       el('div', { class: 'row' },
@@ -3173,7 +3223,8 @@
   // ─────────────────────────────────────────────────────────
 
   // ───── Explorer: the session's folder as a file tree ────────────────────────────────────
-  // The Explorer side view shows the selected session's folder (or the folder a new chat starts in)
+  // The Explorer side view shows the selected session's folder (or the folder a new chat starts in,
+  // or the open project folder when it has no session)
   // the way VS Code does: folders first, listed when expanded, git status letters and colours, a
   // context menu, inline New File / New Folder / Rename, Delete to the Recycle Bin, and live refresh
   // from the watcher in main/explorer.js. Nodes are keyed by normPath so a path from the watcher, from
@@ -3215,7 +3266,7 @@
     return KIND_OF[ext] || 'file';
   }
 
-  const explorerRoot = () => { const s = curSession(); return (s && s.project) || C.newFor || null; };
+  const explorerRoot = () => { const s = curSession(); return (s && s.project) || C.newFor || S.project || null; };
 
   // Called from renderShell on every render: cheap unless the folder changed.
   function syncExplorerRoot() {
@@ -3668,15 +3719,27 @@
         ], { type: 'text/javascript' })),
       };
       const fail = (e) => { E.loading = null; reject(e instanceof Error ? e : new Error(String((e && e.message) || e))); };
+      ensureAmd().then((req) => {
+        req(['vs/editor/editor.main'], () => { E.monaco = window.monaco; setupMonaco(E.monaco); resolve(E.monaco); }, fail);
+      }, fail);
+    });
+    return E.loading;
+  }
+  // Monaco's AMD loader, which the terminal's xterm.js also loads through: once the loader is on the
+  // page, a UMD script added with a plain <script> tag would register as an anonymous AMD module.
+  let amdLoading = null;
+  function ensureAmd() {
+    if (amdLoading) return amdLoading;
+    amdLoading = new Promise((resolve, reject) => {
       const s = el('script', { src: `${MONACO_BASE}vs/loader.js` });
-      s.onerror = () => fail(new Error('monaco-editor is not installed (run npm install)'));
+      s.onerror = () => { amdLoading = null; reject(new Error('monaco-editor is not installed (run npm install)')); };
       s.onload = () => {
-        window.require.config({ paths: { vs: `${MONACO_BASE}vs` } });
-        window.require(['vs/editor/editor.main'], () => { E.monaco = window.monaco; setupMonaco(E.monaco); resolve(E.monaco); }, fail);
+        window.require.config({ paths: { vs: `${MONACO_BASE}vs`, ...XTERM_PATHS } });
+        resolve(window.require);
       };
       document.head.append(s);
     });
-    return E.loading;
+    return amdLoading;
   }
   function setupMonaco(m) {
     m.editor.defineTheme('cas', {
@@ -3705,6 +3768,7 @@
     E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyL, () => { if (C.ui) { showChatTab(); C.ui.ta.focus(); } });
     E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyB, () => setSideOpen(!S.ui.sideOpen));
     E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyJ, () => setDockOpen(!S.ui.dockOpen));
+    E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.Backquote, () => termToggle());
     E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.KeyE, () => { activate('explorer'); $('#exTree').focus(); });
     return E.editor;
   }
@@ -4066,6 +4130,323 @@
   }
   // ─────────────────────────────────────────────────────────
 
+  // ───── Terminal: shells in the bottom panel ────────────────────────────────────────────────────
+  // VS Code's integrated terminal: each terminal is a group of one or more panes side by side (split),
+  // each pane a real shell on a pseudo-terminal in the main process (main/terminal.js) drawn by xterm.js.
+  // The list on the right switches terminals; the panel title bar has New, Split and Kill. Shells live
+  // as long as this page: collapsing the panel keeps them, closing the Terminal tab kills them all.
+  const XTERM_BASE = new URL('../node_modules/@xterm/', location.href).href;
+  const XTERM_PATHS = { 'xterm': `${XTERM_BASE}xterm/lib/xterm`, 'xterm-fit': `${XTERM_BASE}addon-fit/lib/addon-fit`, 'xterm-links': `${XTERM_BASE}addon-web-links/lib/addon-web-links` };
+  // VS Code's dark terminal palette on the panel's background.
+  const TERM_THEME = {
+    background: '#181818', foreground: '#cccccc', cursor: '#cccccc', cursorAccent: '#181818', selectionBackground: '#264f78',
+    black: '#000000', red: '#cd3131', green: '#0dbc79', yellow: '#e5e510', blue: '#2472c8', magenta: '#bc3fbc', cyan: '#11a8cd', white: '#e5e5e5',
+    brightBlack: '#666666', brightRed: '#f14c4c', brightGreen: '#23d18b', brightYellow: '#f5f543', brightBlue: '#3b8eea', brightMagenta: '#d670d6', brightCyan: '#29b8db', brightWhite: '#e5e5e5',
+  };
+  // groups: terminals in list order, each { el, panes, focus }; a pane is { id (the shell's, once it
+  // started), xt, fit, host, div, group, size, shell, cwd, exited }. early: output that arrived before
+  // its pane learned the shell's id.
+  const T = { lib: null, loading: null, groups: [], active: null, byId: new Map(), early: new Map(), creating: 0 };
+
+  function ensureXterm() {
+    if (T.lib) return Promise.resolve(T.lib);
+    if (T.loading) return T.loading;
+    T.loading = new Promise((resolve, reject) => {
+      if (!document.querySelector('link[data-xterm]')) document.head.append(el('link', { rel: 'stylesheet', href: `${XTERM_BASE}xterm/css/xterm.css`, 'data-xterm': '' }));
+      const fail = (e) => { T.loading = null; reject(e instanceof Error ? e : new Error('xterm.js is not installed (run npm install)')); };
+      ensureAmd().then((req) => {
+        req(['xterm', 'xterm-fit', 'xterm-links'], (x, f, l) => {
+          T.lib = { Terminal: x.Terminal, FitAddon: f.FitAddon, WebLinksAddon: l.WebLinksAddon };
+          resolve(T.lib);
+        }, fail);
+      }, fail);
+    });
+    return T.loading;
+  }
+
+  const termPanes = () => T.groups.flatMap((g) => g.panes);
+  const termFocused = () => (T.active ? T.active.focus : null);
+
+  // A new terminal (group null) or a new pane beside the focused one in group g (split). T.creating
+  // counts opens in flight, so showing the view meanwhile does not start a second shell of its own.
+  async function termOpen(g, cwd) {
+    T.creating++;
+    try { return await termOpenNow(g, cwd); } finally { T.creating--; }
+  }
+  async function termOpenNow(g, cwd) {
+    if (!shown('terminal')) activate('terminal');
+    let lib;
+    try { lib = await ensureXterm(); } catch (e) { showBanner(`Terminal: ${e.message}`); return null; }
+    const host = el('div', { class: 'term-pane' });
+    const div = el('div', { class: 'term-split', role: 'separator', 'aria-label': 'Resize terminals' });
+    const xt = new lib.Terminal({
+      fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13, lineHeight: 1.1,
+      cursorBlink: true, scrollback: 5000, theme: TERM_THEME, allowTransparency: false, drawBoldTextInBrightColors: true,
+    });
+    const fit = new lib.FitAddon();
+    xt.loadAddon(fit);
+    // Links open on Ctrl+click, as in VS Code (the window's open handler sends http(s) to the browser).
+    xt.loadAddon(new lib.WebLinksAddon((e, uri) => { if (e.ctrlKey || e.metaKey) window.open(uri); }));
+    const p = { id: null, xt, fit, host, div, group: null, size: 1, shell: 'terminal', cwd: cwd || explorerRoot() || S.project || null, exited: false };
+    if (!g) {
+      g = { el: el('div', { class: 'term-group' }), panes: [], focus: null };
+      T.groups.push(g);
+    }
+    p.group = g;
+    const at = g.focus ? g.panes.indexOf(g.focus) + 1 : g.panes.length;
+    g.panes.splice(at, 0, p);
+    g.focus = p;
+    T.active = g;
+    renderTerminal();
+    xt.open(host);
+    termWire(p);
+    divDrag(p);
+    termFit(p);
+    xt.focus();
+    const r = await window.stage.terminal.create({ cwd: p.cwd, cols: xt.cols, rows: xt.rows }).catch((e) => ({ ok: false, error: e.message }));
+    if (!p.group) { if (r && r.ok) window.stage.terminal.kill(r.id); return null; } // killed while starting
+    if (!r || !r.ok) {
+      p.exited = true;
+      xt.write(`\x1b[31mThe terminal could not start: ${(r && r.error) || 'unknown error'}\x1b[0m\r\n`);
+      renderTermList();
+      return p;
+    }
+    p.id = r.id;
+    p.shell = r.shell;
+    p.cwd = r.cwd;
+    // ConPTY reflows wrapped lines itself; xterm.js needs to know so the two agree.
+    if (r.build) xt.options.windowsPty = { backend: 'conpty', buildNumber: r.build };
+    T.byId.set(r.id, p);
+    if (T.early.has(r.id)) { xt.write(T.early.get(r.id)); T.early.delete(r.id); }
+    // Fitted while the shell was starting: tell it the size it has now.
+    window.stage.terminal.resize(r.id, xt.cols, xt.rows);
+    renderTermList();
+    return p;
+  }
+
+  // Keys, focus, clipboard and resizing for one pane.
+  function termWire(p) {
+    const { xt, host } = p;
+    xt.onData((d) => {
+      if (p.exited) { termKill(p); return; } // any key closes a pane whose shell has ended
+      if (p.id) window.stage.terminal.write(p.id, d);
+    });
+    xt.onResize(({ cols, rows }) => { if (p.id) window.stage.terminal.resize(p.id, cols, rows); });
+    // The panel's shortcuts stay with the app; the rest belongs to the shell. Ctrl+C copies a selection
+    // (and sends ^C without one), Ctrl+V and Ctrl+Shift+V paste, Ctrl+Shift+C copies.
+    xt.attachCustomKeyEventHandler((e) => {
+      if (e.type !== 'keydown' || !e.ctrlKey || e.altKey || e.metaKey) return true;
+      const k = e.key.toLowerCase();
+      if (e.code === 'Backquote' || (!e.shiftKey && k === 'j') || (e.shiftKey && e.code === 'Digit5')) return false;
+      if (k === 'c' && (e.shiftKey || xt.hasSelection())) {
+        e.preventDefault();
+        if (xt.hasSelection()) { window.stage.copy(xt.getSelection()); xt.clearSelection(); }
+        return false;
+      }
+      if (k === 'v') { e.preventDefault(); termPaste(p); return false; }
+      return true;
+    });
+    xt.textarea.addEventListener('focus', () => {
+      p.group.focus = p;
+      T.active = p.group;
+      window.stage.terminal.focus(true);
+      renderTermList();
+      termFocusMark();
+    });
+    xt.textarea.addEventListener('blur', () => window.stage.terminal.focus(false));
+    // Right-click copies a selection, or pastes when there is none (Windows Terminal and VS Code on Windows).
+    host.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (xt.hasSelection()) { window.stage.copy(xt.getSelection()); xt.clearSelection(); } else termPaste(p);
+      xt.focus();
+    });
+    let queued = false;
+    p.ro = new ResizeObserver(() => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; termFit(p); });
+    });
+    p.ro.observe(host);
+  }
+  async function termPaste(p) {
+    const text = await window.stage.paste().catch(() => '');
+    if (text && p.group) p.xt.paste(text);
+  }
+  // Fits a pane to its box; a hidden pane (panel collapsed, another terminal shown) has no size and keeps its own.
+  function termFit(p) {
+    if (!p.group || !p.host.offsetWidth || !p.host.offsetHeight) return;
+    try { p.fit.fit(); } catch { /* not rendered yet */ }
+  }
+
+  // The split divider before pane p: dragging moves the boundary with the pane on its left.
+  function divDrag(p) {
+    p.div.addEventListener('pointerdown', (e) => {
+      const g = p.group;
+      const i = g.panes.indexOf(p);
+      const a = g.panes[i - 1];
+      if (!a) return;
+      e.preventDefault();
+      p.div.setPointerCapture(e.pointerId);
+      p.div.classList.add('drag');
+      const left = a.host.getBoundingClientRect().left;
+      const right = p.host.getBoundingClientRect().right;
+      const sum = a.size + p.size;
+      const move = (ev) => {
+        const x = Math.min(right - 80, Math.max(left + 80, ev.clientX));
+        const share = (x - left) / Math.max(1, right - left);
+        a.size = sum * share;
+        p.size = sum - a.size;
+        layoutGroup(g);
+      };
+      const up = () => { p.div.classList.remove('drag'); p.div.removeEventListener('pointermove', move); p.div.removeEventListener('pointerup', up); };
+      p.div.addEventListener('pointermove', move);
+      p.div.addEventListener('pointerup', up);
+    });
+    p.div.addEventListener('dblclick', () => { for (const x of p.group.panes) x.size = 1; layoutGroup(p.group); });
+  }
+
+  // Puts a node list into parent in order, moving only nodes that are out of place (moving a live
+  // terminal's element would drop its focus).
+  function syncChildren(parent, nodes) {
+    nodes.forEach((n, i) => { if (parent.children[i] !== n) parent.insertBefore(n, parent.children[i] || null); });
+    while (parent.children.length > nodes.length) parent.lastElementChild.remove();
+  }
+  function layoutGroup(g) {
+    syncChildren(g.el, g.panes.flatMap((p, i) => (i ? [p.div, p.host] : [p.host])));
+    for (const p of g.panes) setVar(p.host, 'flex', `${p.size} 1 0`);
+    toggle(g.el, 'multi', g.panes.length > 1);
+  }
+  function termFocusMark() {
+    for (const p of termPanes()) toggle(p.host, 'focus', p.group.focus === p);
+  }
+
+  function renderTerminal() {
+    if (!T.groups.includes(T.active)) T.active = T.groups[0] || null;
+    syncChildren($('#termPanes'), T.groups.map((g) => g.el));
+    for (const g of T.groups) {
+      layoutGroup(g);
+      if (g.el.hidden !== (g !== T.active)) g.el.hidden = g !== T.active;
+    }
+    termFocusMark();
+    renderTermList();
+  }
+
+  // The list of terminals on the right: one row per pane, a split terminal's panes joined by tree marks
+  // as in VS Code. A row's × kills that pane.
+  function renderTermList() {
+    const list = $('#termList');
+    const rows = [];
+    T.groups.forEach((g, gi) => g.panes.forEach((p, pi) => {
+      const n = g.panes.length;
+      const mark = n < 2 ? '' : pi === 0 ? '┌' : pi === n - 1 ? '└' : '├';
+      const on = g === T.active && g.focus === p;
+      rows.push(el('div', {
+        class: `term-row${on ? ' on' : ''}${p.exited ? ' ended' : ''}`, role: 'tab', 'aria-selected': String(on), title: p.cwd || '',
+        onclick: () => termShow(p),
+        onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); termKill(p); } },
+      },
+      el('span', { class: 'tree', text: mark }),
+      el('span', { class: 'ic terminal', 'aria-hidden': 'true' }),
+      el('span', { class: 'lbl', text: `${gi + 1}${n > 1 ? `.${pi + 1}` : ''}: ${p.shell}${p.exited ? ' (ended)' : ''}` }),
+      el('span', { class: 'x', role: 'button', tabindex: '0', title: 'Kill Terminal', 'aria-label': 'Kill Terminal', onclick: (e) => { e.stopPropagation(); termKill(p); } })));
+    }));
+    list.replaceChildren(...rows);
+    list.hidden = rows.length === 0;
+  }
+
+  function termShow(p) {
+    if (!p || !p.group) return;
+    p.group.focus = p;
+    T.active = p.group;
+    if (!shown('terminal')) activate('terminal');
+    renderTerminal();
+    p.xt.focus();
+  }
+
+  // Kills one pane's shell and removes it; the last one closes the Terminal tab, as VS Code hides its panel.
+  function termKill(p) {
+    if (!p || !p.group) return;
+    const g = p.group;
+    const hadFocus = p.host.contains(document.activeElement);
+    if (p.id) { window.stage.terminal.kill(p.id); T.byId.delete(p.id); T.early.delete(p.id); }
+    if (p.ro) p.ro.disconnect();
+    p.xt.dispose();
+    p.host.remove();
+    p.div.remove();
+    p.group = null;
+    const i = g.panes.indexOf(p);
+    g.panes.splice(i, 1);
+    if (g.focus === p) g.focus = g.panes[Math.min(i, g.panes.length - 1)] || null;
+    if (!g.panes.length) {
+      const gi = T.groups.indexOf(g);
+      T.groups.splice(gi, 1);
+      g.el.remove();
+      if (T.active === g) T.active = T.groups[Math.min(gi, T.groups.length - 1)] || null;
+    }
+    if (hadFocus) window.stage.terminal.focus(false);
+    if (!T.groups.length) { closeDockTab('terminal'); return; }
+    renderTerminal();
+    const next = termFocused();
+    if (next && (hadFocus || shown('terminal'))) next.xt.focus();
+  }
+  function termKillAll() {
+    for (const p of termPanes()) termKill(p);
+  }
+
+  function termNew() { return termOpen(null); }
+  function termSplit() {
+    const f = termFocused();
+    return f ? termOpen(T.active, f.cwd) : termOpen(null);
+  }
+
+  function onTermData({ id, data }) {
+    const p = T.byId.get(id);
+    if (p) p.xt.write(data);
+    else T.early.set(id, (T.early.get(id) || '') + data);
+  }
+  // A shell that ended by itself (exit, or it crashed): exit code 0 closes its pane, as VS Code does;
+  // otherwise the pane says so and closes on the next key.
+  function onTermExit({ id, code }) {
+    const p = T.byId.get(id);
+    T.early.delete(id);
+    if (!p) return;
+    T.byId.delete(id);
+    p.id = null;
+    if (!code) { termKill(p); return; }
+    p.exited = true;
+    p.xt.write(`\r\n\x1b[90m[The process exited with code ${code}. Press any key to close this terminal.]\x1b[0m`);
+    renderTermList();
+  }
+
+  // After the shell's panels move: the Terminal tools show with the Terminal view, and an open Terminal
+  // view always has a shell in it.
+  function syncTerminal() {
+    const on = shown('terminal');
+    const tools = $('#termTools');
+    if (tools.hidden !== !on) tools.hidden = !on;
+    if (!on) return;
+    if (!T.groups.length && !T.creating) { termOpen(null); return; }
+    requestAnimationFrame(() => { for (const p of T.active ? T.active.panes : []) termFit(p); });
+  }
+
+  // Ctrl+` shows the terminal and focuses it, or hides the panel when the terminal already has focus.
+  function termToggle() {
+    const f = termFocused();
+    if (shown('terminal') && f && f.host.contains(document.activeElement)) { setDockOpen(false); return; }
+    if (!shown('terminal')) activate('terminal');
+    const p = termFocused();
+    if (p) p.xt.focus();
+  }
+
+  function wireTerminal() {
+    window.stage.terminal.onData(onTermData);
+    window.stage.terminal.onExit(onTermExit);
+    $('#termNew').addEventListener('click', () => termNew());
+    $('#termSplit').addEventListener('click', () => termSplit());
+    $('#termKill').addEventListener('click', () => termKill(termFocused()));
+  }
+  // ─────────────────────────────────────────────────────────
+
   // ───── Tab-strip tools, settings ────────────────────────────────────────────────────
   function showBanner(text) {
     const b = $('#banner');
@@ -4259,6 +4640,12 @@
     window.addEventListener('focus', repinChat);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) repinChat(); });
     document.addEventListener('keydown', (e) => {
+      // Ctrl+` shows or hides the terminal, Ctrl+Shift+` opens a new one, Ctrl+Shift+5 splits it. Every
+      // other key typed in a terminal belongs to its shell, except Ctrl+J (the panel).
+      if (e.ctrlKey && !e.altKey && e.code === 'Backquote') { e.preventDefault(); if (e.shiftKey) termNew(); else termToggle(); return; }
+      const inTerm = e.target instanceof Element && !!e.target.closest('.term-pane');
+      if (e.ctrlKey && e.shiftKey && !e.altKey && e.code === 'Digit5' && (inTerm || shown('terminal'))) { e.preventDefault(); termSplit(); return; }
+      if (inTerm && !(e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'j')) return;
       if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'l' && C.ui) {
         e.preventDefault();
         if (document.activeElement === C.ui.ta) { C.ui.ta.blur(); return; }
@@ -4326,7 +4713,16 @@
     $('#btnHistory').addEventListener('click', (e) => { e.stopPropagation(); toggleSessionsMenu(); });
     $('#btnNewChat').addEventListener('click', () => newSession());
     $('#btnReloadChat').addEventListener('click', () => { const s = curSession(); if (s) loadActivity(s, true); });
-    $('#btnOpenFolder').addEventListener('click', () => { const f = (curSession() || {}).project || C.newFor; if (f) window.stage.folders.open(f); });
+    // Expand or collapse every tool and thinking row at once; rows drawn later follow the saved choice.
+    $('#btnExpandChat').addEventListener('click', () => {
+      S.chatExpand = !S.chatExpand;
+      store.set('chatExpand', S.chatExpand);
+      S.activity.open = new Map();
+      const box = S.activity.view && S.activity.view.querySelector('.messages');
+      if (box) for (const d of box.querySelectorAll('details.tool, details.thinking')) d.open = S.chatExpand;
+      renderTitleRow();
+    });
+    $('#btnOpenFolder').addEventListener('click', () => { const f = (curSession() || {}).project || C.newFor || S.project; if (f) window.stage.folders.open(f); });
     $('#search').addEventListener('input', (e) => { S.search = e.target.value; dirty(); });
 
     $('#logFilter').addEventListener('change', (e) => { S.logFilter = e.target.value; rebuildLog(); });
@@ -4400,6 +4796,7 @@
     window.stage.vscode.onInstalled(onVsInstalled);
     window.stage.bridge.onStatus(onBridgeStatus);
     window.stage.explorer.onChanged(onExplorerChanged);
+    wireTerminal(); // before the first renderShell, which may start a shell
     window.stage.onKey(keyCommand);
     window.stage.update.status().then(onUpdateStatus);
     window.stage.vscode.status().then(onVsStatus);
@@ -4457,6 +4854,12 @@
     editor: () => ({ loaded: !!E.monaco, file: S.ui && S.ui.file, docs: [...E.docs.values()].map((d) => ({ path: d.path, kind: d.kind, dirty: d.dirty, eol: d.eol, conflict: d.conflict, missing: d.missing })) }),
     type: (text) => { if (E.editor) E.editor.trigger('cas', 'type', { text }); },
     text: () => (E.editor && E.editor.getModel() ? E.editor.getValue() : null),
+    terminal: {
+      list: () => T.groups.map((g) => ({ active: g === T.active, panes: g.panes.map((p) => ({ id: p.id, shell: p.shell, cwd: p.cwd, exited: p.exited, focus: g.focus === p, cols: p.xt.cols, rows: p.xt.rows, w: p.host.offsetWidth })) })),
+      create: () => termNew(), split: () => termSplit(), kill: (id) => termKill(id ? T.byId.get(id) : termFocused()), toggle: termToggle,
+      write: (id, d) => window.stage.terminal.write(id || (termFocused() || {}).id, d),
+      text: (id) => { const p = id ? T.byId.get(id) : termFocused(); if (!p) return null; const b = p.xt.buffer.active; const out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join('\n').trimEnd(); },
+    },
   };
 
   boot().catch((e) => showBanner(`Failed to start: ${e.message}`));

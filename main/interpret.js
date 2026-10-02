@@ -22,6 +22,21 @@ function textOf(content) {
   return '';
 }
 
+// Record rules shared by the live interpreter and the transcript (transcript.js): the tool results a
+// user record carries, and its prompt text when it is a prompt the person actually typed.
+function toolResultsOf(rec) {
+  const c = rec.message && rec.message.content;
+  return Array.isArray(c) ? c.filter((b) => b && b.type === 'tool_result') : [];
+}
+
+function promptOf(rec) {
+  if (rec.type !== 'user' || rec.isMeta || toolResultsOf(rec).length) return null;
+  const t = textOf(rec.message && rec.message.content).trim();
+  return t && !t.startsWith('<') ? t : null;
+}
+
+const INTERRUPTED = /^\[Request interrupted/;
+
 function interpret(sess, agentId, rec, classify) {
   const out = [];
   const msg = rec.message;
@@ -53,7 +68,7 @@ function interpret(sess, agentId, rec, classify) {
   }
 
   if (rec.type === 'user') {
-    const results = Array.isArray(content) ? content.filter((c) => c && c.type === 'tool_result') : [];
+    const results = toolResultsOf(rec);
     if (results.length) {
       const failed = results.find((c) => c.is_error);
       out.push(failed
@@ -61,10 +76,9 @@ function interpret(sess, agentId, rec, classify) {
         : { agentId, state: 'thinking', detail: '' });
       return out;
     }
-    if (rec.isMeta) return out;
-    const t = textOf(content).trim();
-    if (!t || t.startsWith('<')) return out;
-    if (/^\[Request interrupted/.test(t)) out.push({ agentId, state: 'done', detail: 'Interrupted' });
+    const t = promptOf(rec);
+    if (!t) return out;
+    if (INTERRUPTED.test(t)) out.push({ agentId, state: 'done', detail: 'Interrupted' });
     else out.push({ agentId, state: 'thinking', detail: clip(t, 140), prompt: true });
   }
   return out;
@@ -131,4 +145,4 @@ function cleanReply(text) {
   return pad ? lines.map((l) => l.slice(Math.min(pad, /^ */.exec(l)[0].length))).join('\n') : text;
 }
 
-module.exports = { newSessionState, interpret, textOf, previewOf, viewOf, sigOf, PROSE_RESULTS, cleanReply, cut };
+module.exports = { newSessionState, interpret, textOf, promptOf, toolResultsOf, INTERRUPTED, previewOf, viewOf, sigOf, PROSE_RESULTS, cleanReply, cut };

@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('stage', {
   notifyPrefs: call('notify:prefs'),
   attention: call('window:attention'),
   copy: call('clipboard:write'),
+  paste: call('clipboard:read'),
   openVsSession: call('vscode:session'),
   agents: {
     open: call('agents:open'),
@@ -116,6 +117,16 @@ contextBridge.exposeInMainWorld('stage', {
     openVs: call('explorer:openVs'),
     reveal: call('explorer:reveal'),
     onChanged: on('explorer:changed'),
+  },
+  // Integrated terminal (main/terminal.js): shells on pseudo-terminals, owned by this window.
+  terminal: {
+    create: call('term:create'),
+    write: call('term:write'),
+    resize: call('term:resize'),
+    kill: call('term:kill'),
+    focus: call('term:focus'),
+    onData: on('term:data'),
+    onExit: on('term:exit'),
   },
   config: {
     open: call('config:open'),

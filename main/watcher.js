@@ -4,12 +4,12 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { EventEmitter } = require('events');
-const { newSessionState, interpret, textOf, viewOf, PROSE_RESULTS, cleanReply, cut } = require('./interpret');
-const { clip } = require('./classify');
+const { newSessionState, interpret, textOf, toolResultsOf, INTERRUPTED } = require('./interpret');
+const { newTranscript, feed, view } = require('./transcript');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROJECTS_ROOT = path.join(os.homedir(), '.claude', 'projects');
-const PLAN_FILE = /[\\/]\.claude[\\/]plans[\\/][^\\/]+\.md$/i;
+const VIEW_CACHE = 8; // sessions whose transcripts stay fed between activity-pane reloads
 const TITLE_RE = /"type":"(ai-title|custom-title)".*?"(?:aiTitle|customTitle)":"((?:[^"\\]|\\.)*)"/g;
 
 function readRange(file, start, end) {
@@ -33,19 +33,30 @@ function unescapeJson(s) {
   try { return JSON.parse(`"${s}"`); } catch { return s; }
 }
 
+// A plan file's text for the plans list, or null when it is missing or too large to show.
+function readPlan(file) {
+  try {
+    if (fs.statSync(file).size > 500000) return null;
+    return fs.readFileSync(file, 'utf8');
+  } catch { return null; }
+}
+
 class Watcher extends EventEmitter {
-  constructor({ config, classify }) {
+  constructor({ config, classify, root = PROJECTS_ROOT }) {
     super();
     this.config = config;
     this.classify = classify;
+    this.root = root;
     this.files = new Map();
     this.sessions = new Map();
+    this.views = new Map(); // `${projectKey}|${sessionId}` -> { tools, files }, least recently used first
     this.timers = [];
   }
 
   setConfig(config, classify) {
     this.config = config;
     this.classify = classify;
+    this.views.clear(); // tool rows carry classify's state and detail
   }
 
   start() {
@@ -67,10 +78,10 @@ class Watcher extends EventEmitter {
     const cutoff = Date.now() - (w.lookbackHours || 12) * 3600e3;
     const ignore = ignoreRegex(this.config);
     let projects;
-    try { projects = fs.readdirSync(PROJECTS_ROOT, { withFileTypes: true }); } catch { return; }
+    try { projects = fs.readdirSync(this.root, { withFileTypes: true }); } catch { return; }
     for (const p of projects) {
       if (!p.isDirectory() || (ignore && ignore.test(p.name))) continue;
-      const pdir = path.join(PROJECTS_ROOT, p.name);
+      const pdir = path.join(this.root, p.name);
       let entries;
       try { entries = fs.readdirSync(pdir, { withFileTypes: true }); } catch { continue; }
       // Main transcripts first, so the parent's Agent calls are known before its subagents are read.
@@ -217,10 +228,9 @@ class Watcher extends EventEmitter {
   // A prompt answered in its host shows up as that tool's result, an abandoned one as an interrupted
   // turn; the approvals bridge drops the matching card. Signatures come from the session's tool_use lines.
   answered(s, o) {
-    const c = o.message && o.message.content;
-    const sigs = Array.isArray(c) ? c.filter((b) => b && b.type === 'tool_result').map((b) => s.state.tools.get(b.tool_use_id)).filter(Boolean) : [];
+    const sigs = toolResultsOf(o).map((b) => s.state.tools.get(b.tool_use_id)).filter(Boolean);
     if (sigs.length) this.emit('tool-result', { sessionId: s.sessionId, sigs });
-    else if (/^\[Request interrupted/.test(textOf(c).trim())) this.emit('interrupted', { sessionId: s.sessionId });
+    else if (INTERRUPTED.test(textOf(o.message && o.message.content).trim())) this.emit('interrupted', { sessionId: s.sessionId });
   }
 
   allowed(s) {
@@ -250,131 +260,51 @@ class Watcher extends EventEmitter {
   // ───── Transcript for the activity pane ────────────────────────────────────────────────────
   // The whole session as the pane shows it: prompts, replies, thinking, and every tool call with its
   // input preview and result. Subagent transcripts are nested under the Agent call that started them.
+  // Each file is fed to transcript.js as it grows, so a call reads only the bytes added since the last.
   transcript(projectKey, sessionId, limit = 400) {
-    const file = path.join(PROJECTS_ROOT, projectKey, `${sessionId}.jsonl`);
-    let raw;
-    try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return { error: e.message, items: [] }; }
-    const tools = new Map();
-    const items = this.parseLines(raw, tools);
+    const key = `${projectKey}|${sessionId}`;
+    let v = this.views.get(key);
+    if (v) this.views.delete(key);
+    else v = { tools: new Map(), files: new Map() };
+    this.views.set(key, v);
+    for (const k of [...this.views.keys()].slice(0, -VIEW_CACHE)) this.views.delete(k);
+    const restart = () => { this.views.delete(key); return this.transcript(projectKey, sessionId, limit); };
 
-    const sdir = path.join(PROJECTS_ROOT, projectKey, sessionId, 'subagents');
-    let subs = [];
-    try { subs = fs.readdirSync(sdir).filter((n) => /^agent-.+\.jsonl$/.test(n)); } catch { /* no subagents */ }
-    const nested = [];
-    for (const n of subs) {
-      let meta = {};
-      try { meta = JSON.parse(fs.readFileSync(path.join(sdir, n.replace(/\.jsonl$/, '.meta.json')), 'utf8')); } catch { /* not written yet */ }
-      let body;
-      try { body = fs.readFileSync(path.join(sdir, n), 'utf8'); } catch { continue; }
-      nested.push({ toolUseId: meta.toolUseId, items: this.parseLines(body, tools) });
-    }
-    // Attach after every file is parsed, so a subagent spawned by another subagent still finds its parent.
-    for (const sub of nested) {
-      const parent = sub.toolUseId && tools.get(sub.toolUseId);
-      if (parent) parent.children = sub.items.slice(-limit);
-    }
-    const models = raw.match(/"model":"(claude-[^"]+)"/g);
-    const model = models ? models[models.length - 1].slice(9, -1) : null;
-    return { items: items.slice(-limit), truncated: items.length > limit, plans: this.plansOf(items), sql: this.sqlOf(items), model };
-  }
+    const main = this.grow(v, path.join(this.root, projectKey, `${sessionId}.jsonl`));
+    if (main.error) { this.views.delete(key); return { error: main.error, items: [] }; }
+    if (main.reset) return restart();
 
-  // The SQL shown in the chat, oldest first: every sql code block in a reply, subagent replies included.
-  sqlOf(items) {
-    const out = [];
-    const seen = new Set();
-    const add = (e) => {
-      const key = e.sql.trim();
-      if (!key || seen.has(key)) return;
-      seen.add(key);
-      out.push(e);
-    };
-    const walk = (list, agent) => {
-      list.forEach((it, i) => {
-        if (it.role === 'assistant') {
-          const re = /```sql[^\n]*\n([\s\S]*?)```/gi;
-          let m;
-          let n = 0;
-          while ((m = re.exec(it.text))) add({ id: `${agent}|${i}|${n++}`, kind: 'proposed', sql: m[1].trimEnd(), ts: it.ts, agent });
-        } else if (it.role === 'tool' && it.children) {
-          walk(it.children, (it.view && it.view.title) || 'subagent');
-        }
-      });
-    };
-    walk(items, 'Main agent');
-    return out;
-  }
-
-  // The session's plans, oldest first: each plan put up for approval, then any plan file whose
-  // current text was never put up (a draft still being written, or edited after approval).
-  plansOf(items) {
-    const plans = [];
-    const seen = new Set();
-    const files = new Map();
-    for (const it of items) {
-      if (it.role !== 'tool') continue;
-      if (it.plan && !seen.has(it.plan.trim())) {
-        seen.add(it.plan.trim());
-        const status = !it.done ? 'Awaiting approval' : it.error ? 'Not approved' : 'Approved';
-        plans.push({ id: it.id, text: it.plan, ts: it.ts, kind: 'plan', status });
+    const sdir = path.join(this.root, projectKey, sessionId, 'subagents');
+    let names = [];
+    try { names = fs.readdirSync(sdir).filter((n) => /^agent-.+\.jsonl$/.test(n)); } catch { /* no subagents */ }
+    const subs = [];
+    for (const n of names) {
+      const f = this.grow(v, path.join(sdir, n));
+      if (f.reset) return restart();
+      if (f.error) continue;
+      if (!f.meta) {
+        try { f.meta = JSON.parse(fs.readFileSync(path.join(sdir, n.replace(/\.jsonl$/, '.meta.json')), 'utf8')); } catch { /* not written yet */ }
       }
-      if (it.planPath) files.set(it.planPath, it.ts);
+      subs.push({ toolUseId: f.meta && f.meta.toolUseId, transcript: f.transcript });
     }
-    for (const [file, ts] of files) {
-      let text;
-      try {
-        if (fs.statSync(file).size > 500000) continue;
-        text = fs.readFileSync(file, 'utf8');
-      } catch { continue; }
-      if (!text.trim() || seen.has(text.trim())) continue;
-      plans.push({ id: `file:${file}`, text, ts, kind: 'draft', status: 'Draft', path: file });
-    }
-    for (const p of plans) p.title = ((/^#\s+(.+)$/m.exec(p.text) || [])[1] || 'Plan').trim();
-    return plans;
+    return view(main.transcript, subs, v.tools, readPlan, limit);
   }
 
-  parseLines(raw, tools) {
-    const items = [];
-    for (const line of raw.split('\n')) {
-      if (!line.trim()) continue;
-      let o;
-      try { o = JSON.parse(line); } catch { continue; }
-      const c = o.message && o.message.content;
-      const ts = Date.parse(o.timestamp) || null;
-      if (o.type === 'user' && !o.isMeta) {
-        if (Array.isArray(c) && c.some((b) => b.type === 'tool_result')) {
-          for (const b of c) {
-            if (b.type !== 'tool_result') continue;
-            const t = tools.get(b.tool_use_id);
-            const prose = !!t && !b.is_error && PROSE_RESULTS.includes(t.tool);
-            const body = textOf(b.content).trim();
-            const text = prose ? cut(cleanReply(body).trim(), 8000) : cut(body, 1500);
-            if (t) { t.done = true; t.error = !!b.is_error; t.result = text; t.resultMd = prose; }
-            else if (b.is_error) items.push({ role: 'error', text, ts });
-          }
-        } else {
-          const t = textOf(c).trim();
-          if (t && !t.startsWith('<')) items.push({ role: 'user', text: t, ts });
-        }
-      } else if (o.type === 'assistant' && Array.isArray(c)) {
-        for (const b of c) {
-          if (b.type === 'text' && b.text.trim()) items.push({ role: 'assistant', text: b.text, ts });
-          else if (b.type === 'thinking' && (b.thinking || '').trim()) items.push({ role: 'thinking', text: cut(b.thinking.trim(), 2000), ts });
-          else if (b.type === 'tool_use') {
-            const r = this.classify(b.name, b.input);
-            const input = b.input || {};
-            const t = {
-              role: 'tool', id: b.id, tool: b.name, state: r.state, text: r.detail,
-              desc: typeof input.description === 'string' ? cut(input.description.trim(), 300) : '',
-              view: viewOf(b.name, b.input), done: false, error: false, result: '', resultMd: false, ts,
-            };
-            if (b.name === 'ExitPlanMode' && input.plan) t.plan = String(input.plan);
-            if (['Write', 'Edit', 'MultiEdit'].includes(b.name) && PLAN_FILE.test(input.file_path || '')) t.planPath = input.file_path;            tools.set(b.id, t);
-            items.push(t);
-          }
-        }
-      }
+  // Feeds one file's new bytes into its transcript. A file smaller than what was already read has been
+  // rewritten, so the caller starts the session over.
+  grow(v, file) {
+    let f = v.files.get(file);
+    if (!f) { f = { offset: 0, meta: null, transcript: newTranscript() }; v.files.set(file, f); }
+    let size;
+    try { size = fs.statSync(file).size; } catch (e) { return { error: e.message }; }
+    if (size < f.offset) return { reset: true };
+    if (size > f.offset) {
+      let bytes;
+      try { bytes = readRange(file, f.offset, size); } catch (e) { return { error: e.message }; }
+      f.offset = size;
+      feed(f.transcript, bytes, v.tools, this.classify);
     }
-    return items;
+    return f;
   }
   // ─────────────────────────────────────────────────────────
 }

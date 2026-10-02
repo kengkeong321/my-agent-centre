@@ -16,6 +16,7 @@ const { Attachments } = require('./attachments');
 const { Notifier } = require('./notify');
 const { Explorer } = require('./explorer');
 const { Bridge } = require('./bridge');
+const { Terminals } = require('./terminal');
 
 // CAS_USER_DIR (dev aid) runs a second copy beside the installed one; the single-instance lock is per folder.
 app.setPath('userData', process.env.CAS_USER_DIR || path.join(app.getPath('appData'), 'ClaudeAgentStage'));
@@ -127,6 +128,16 @@ vscode.on('status', toPage('vscode:status'));
 vscode.on('progress', toPage('vscode:progress'));
 vscode.on('installed', toPage('vscode:installed'));
 explorer.on('changed', toPage('explorer:changed'));
+// Terminal output goes only to the window that owns the shell.
+const terminals = new Terminals();
+const toOwner = (ch) => ({ owner, ...payload }) => {
+  const w = pages().find((x) => x.webContents.id === owner);
+  if (w) w.webContents.send(ch, payload);
+};
+terminals.on('data', toOwner('term:data'));
+terminals.on('exit', toOwner('term:exit'));
+// Windows whose page has a terminal focused: their shell gets Ctrl+W / Ctrl+T / Ctrl+1…9.
+const termFocused = new Set();
 
 function snapshot() {
   return {
@@ -197,6 +208,7 @@ function registerIpc() {
 
   // The sandboxed page has no clipboard module; Copy buttons go through here.
   ipcMain.handle('clipboard:write', (_e, text) => { clipboard.writeText(String(text || '')); return true; });
+  ipcMain.handle('clipboard:read', () => clipboard.readText()); // the terminal's paste
 
   // Taskbar flash while an approval waits and the window is in the background; focus clears it.
   ipcMain.handle('window:attention', (_e, on) => {
@@ -254,6 +266,13 @@ function registerIpc() {
   ipcMain.handle('explorer:unwatch', safe(() => explorer.unwatch()));
   ipcMain.handle('explorer:openVs', safe((p) => explorer.openVs(p)));
   ipcMain.handle('explorer:reveal', safe((p) => explorer.reveal(p)));
+
+  // Integrated terminal (main/terminal.js): shells belong to the window that asked for them.
+  ipcMain.handle('term:create', async (e, opts) => { try { return terminals.create(e.sender, opts || {}); } catch (err) { return { ok: false, error: err.message }; } });
+  ipcMain.handle('term:write', safe((id, data) => terminals.write(id, data)));
+  ipcMain.handle('term:resize', safe((id, cols, rows) => terminals.resize(id, cols, rows)));
+  ipcMain.handle('term:kill', safe((id) => terminals.kill(id)));
+  ipcMain.handle('term:focus', (e, on) => { if (on) termFocused.add(e.sender.id); else termFocused.delete(e.sender.id); });
 
   ipcMain.handle('config:open', () => shell.openPath(cfgInfo.path));
   ipcMain.handle('config:reload', () => {
@@ -325,6 +344,7 @@ function createWindow() {
       return;
     }
     if (input.shift || input.meta) return;
+    if (termFocused.has(win.webContents.id)) return; // a focused terminal's shell gets these keys
     const k = String(input.key || '').toLowerCase();
     const cmd = k === 'w' ? 'close-tab' : k === 't' ? 'new-session' : /^[1-9]$/.test(k) ? `tab:${k}` : null;
     if (!cmd) return;
@@ -449,6 +469,7 @@ if (!app.requestSingleInstanceLock()) {
     bridge.stop();
     chats.closeAll();
     flutter.stopAll();
+    terminals.killAll();
     mirror.stopAll();
     updates.stop();
     vscode.stop();
