@@ -547,8 +547,8 @@
     }
   }
 
-  // VS Code-style tabs: one per opened session (closable), the untitled "Claude Code" tab while nothing
-  // is selected, and the Agents tab when it is open. Plan and SQL are pop-ups, not tabs.
+  // VS Code-style tabs: one per opened session (closable), the untitled "Claude Code" tab after them while
+  // nothing is selected, and the Agents tab when it is open. Plan and SQL are pop-ups, not tabs.
   // A session that finished while it was not on screen shows a green dot on its tab until it is viewed;
   // "viewed" is remembered per session as the last activity time seen.
   function markSeenDone(s) {
@@ -568,7 +568,6 @@
     if (cur && act === 'chat') markSeenDone(cur);
     const seen = store.get('seenDone', {});
     const items = [];
-    if (!S.selected) items.push({ id: 'chat', label: 'Claude Code', icon: 'claude', st: '', ask: false, title: C.newFor ? `New session in ${C.newFor}` : 'Claude Code', on: act === 'chat' });
     for (const key of S.ui.tabs) {
       if (isFileTab(key)) {
         const p = key.slice(FILE.length);
@@ -585,6 +584,8 @@
       const dot = st === 'ask' ? 'ask' : st === 'idle' && s.lastTs > (seen[key] || 0) ? 'done' : '';
       items.push({ id: key, label, icon: 'claude', st, dot, ask: st === 'ask', title: s.project ? `${label} · ${s.project}` : label, closable: true, session: true, on: act === 'chat' && S.selected === key });
     }
+    // After the open tabs, so a new session opens to the right; select() later appends its key in the same slot.
+    if (!S.selected) items.push({ id: 'chat', label: 'Claude Code', icon: 'claude', st: '', ask: false, title: C.newFor ? `New session in ${C.newFor}` : 'Claude Code', on: act === 'chat' });
     const sig = JSON.stringify(items);
     if (bar.dataset.sig === sig) return;
     bar.dataset.sig = sig;
@@ -709,7 +710,8 @@
     if (pb.hidden !== !plan) pb.hidden = !plan;
     if (plan) {
       pb.title = `${plan.title} · ${plan.status}`;
-      paintFlag(pb, plan.status === 'Awaiting approval' ? 'ask' : planFlag(plan));
+      // Answered here: no pill, not even while the transcript still reads Awaiting approval.
+      paintFlag(pb, planAnswered(plan) ? null : plan.status === 'Awaiting approval' ? 'ask' : planFlag(plan));
     }
     const sql = curSql();
     const sb = $('#btnSql');
@@ -890,9 +892,25 @@
 
   // "Seen" is remembered per plan text, so an edited plan shows up again as UPDATED.
   const planSig = (p) => `${p.id}|${p.text.length}`;
+  // A plan answered here (from the composer card or the pop-up) is remembered by its text, because its
+  // id changes from `ask:<reqId>` to the tool_use id once the watcher parses the transcript.
+  function planTextSig(text) {
+    const t = String(text || '').trim();
+    let h = 5381;
+    for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
+    return `txt:${h.toString(36)}:${t.length}`;
+  }
+  const planAnswered = (p) => !!(p && p.text) && store.get('seenPlans', []).includes(planTextSig(p.text));
+  function markPlanAnswered(text) {
+    if (!text) return;
+    const k = planTextSig(text);
+    const seen = store.get('seenPlans', []);
+    if (seen.includes(k)) return;
+    store.set('seenPlans', [...seen, k].slice(-300));
+  }
   function planFlag(p) {
     const seen = store.get('seenPlans', []);
-    if (seen.includes(planSig(p))) return null;
+    if (seen.includes(planSig(p)) || planAnswered(p)) return null;
     return seen.some((x) => x.startsWith(`${p.id}|`)) ? 'UPDATED' : 'NEW';
   }
   function markPlanSeen(p) {
@@ -1016,6 +1034,8 @@
       bar.classList.add('sent');
       for (const b of bar.querySelectorAll('button, textarea')) b.disabled = true;
       answerPlan(ask, decision, message);
+      // An answer ends the prompt, so the pop-up closes; "answer in VS Code instead" leaves it open.
+      if (decision !== 'release') closePagePopup();
     };
     bar = el('div', { class: 'plan-actions' },
       el('div', { class: 'lbl' }, 'Claude is waiting for your decision on this plan ', hostChip(ask)),
@@ -1054,7 +1074,8 @@
   // Sends the answer; an approval also switches the chat's mode chip to the mode it starts in.
   function answerPlan(ask, decision, message) {
     window.stage.chat.reply({ reqId: ask.reqId, decision, message });
-    const mode = { 'plan-ask': 'default', 'plan-bypass': 'bypassPermissions', 'plan-edits': 'acceptEdits' }[decision];
+    if (decision !== 'release') { markPlanAnswered(ask.plan || (ask.view && ask.view.text)); dirty(); }
+    const mode ={ 'plan-ask': 'default', 'plan-bypass': 'bypassPermissions', 'plan-edits': 'acceptEdits' }[decision];
     const c = C.chats.get(ask.chatId);
     if (mode && c) {
       c.mode = mode;
@@ -1725,8 +1746,62 @@
     if (C.ui) C.ui.ta.focus();
   }
 
+  // Folders that watched sessions ran in, most recently active first, without the one already shown.
+  function recentFolders() {
+    const by = new Map();
+    for (const s of S.sessions.values()) {
+      if (!s.project) continue;
+      const k = normPath(s.project);
+      const cur = by.get(k);
+      if (!cur || s.lastTs > cur.ts) by.set(k, { path: s.project, ts: s.lastTs || 0 });
+    }
+    const skip = normPath(C.newFor);
+    return [...by.entries()].filter(([k]) => k !== skip).map(([, f]) => f)
+      .sort((a, b) => b.ts - a.ts)
+      .map((f) => ({ ...f, name: f.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || f.path }));
+  }
+
+  async function chooseRecent(p) {
+    const r = await window.stage.folders.validate(p);
+    if (r && r.ok) startNewIn(r.path); else showBanner((r && r.error) || 'That folder does not exist.');
+  }
+
+  const RECENT_SHOWN = 5;
+  const recentRow = (f, after) => el('button', {
+    class: 'menu-item', title: f.path,
+    onclick: () => { if (after) after(); chooseRecent(f.path); },
+  }, el('span', { class: 'grow' }, el('span', { text: f.name }), el('span', { class: 'sub', text: f.path })),
+  el('span', { class: 'tag', text: timeAgo(f.ts) }));
+
+  // The quick list under the buttons: the newest few folders, and More… for the rest. Rebuilt in place
+  // only when the folder order changes, so the hint and focus are untouched.
+  function renderRecentList(box) {
+    const list = recentFolders();
+    const sig = list.map((f) => f.path).join('|');
+    if (box._sig === sig) return;
+    box._sig = sig;
+    if (!list.length) { box.replaceChildren(); return; }
+    box.replaceChildren(el('div', { class: 'small muted label', text: 'Recent folders' }),
+      ...list.slice(0, RECENT_SHOWN).map((f) => recentRow(f)),
+      ...(list.length > RECENT_SHOWN ? [el('button', { class: 'btn sm more', onclick: openRecentFolders }, `More (${list.length - RECENT_SHOWN})…`)] : []));
+  }
+
+  // Every recent folder in a modal; a row starts the new session there. Escape or a click outside closes.
+  function openRecentFolders() {
+    const close = () => ov.remove();
+    const sheet = el('div', { class: 'sheet confirm recent-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Recent folders' },
+      el('header', {}, el('b', { text: 'Recent folders' })),
+      el('div', { class: 'list' }, ...recentFolders().map((f) => recentRow(f, close))),
+      el('div', { class: 'row' }, el('button', { class: 'btn', onclick: close }, 'Close')));
+    const ov = el('div', { class: 'overlay confirm', onclick: (e) => { if (e.target === ov) close(); } }, sheet);
+    ov._cancel = close;
+    document.body.append(ov);
+    const first = sheet.querySelector('.menu-item');
+    if (first) first.focus();
+  }
+
   function newSessionView() {
-    if (C.newView && C.newView._for === C.newFor) return C.newView;
+    if (C.newView && C.newView._for === C.newFor) { renderRecentList(C.newView._recent); return C.newView; }
     const v = el('div', { class: 'welcome new-session' }, wordmark(), el('div', { class: 'hero' },
       clawdGif(),
       el('b', { text: 'New session' }),
@@ -1740,9 +1815,12 @@
           },
         }, 'Change folder…'),
         el('button', { class: 'btn sm', onclick: () => { C.newFor = null; renderPanel(); } }, 'Cancel')),
+      el('div', { class: 'recent' }),
       el('div', { class: 'small muted hint', text: 'Type the first message below. / lists commands and skills.' })));
     v._for = C.newFor;
     v._hint = v.querySelector('.hint');
+    v._recent = v.querySelector('.recent');
+    renderRecentList(v._recent);
     C.newView = v;
     return v;
   }
@@ -3861,11 +3939,11 @@
     if (editorTab() === 'editor' && S.ui.file) { closeFileTab(S.ui.file); return; }
     if (S.selected && S.ui.tabs.includes(S.selected)) closeSessionTab(S.selected);
   }
-  // The tab strip as drawn: the untitled Claude Code tab when nothing is selected, then S.ui.tabs.
+  // The tab strip as drawn: S.ui.tabs, then the untitled Claude Code tab when nothing is selected.
   function tabOrder() {
     const o = [];
-    if (!S.selected) o.push('chat');
     for (const k of S.ui.tabs) if (isFileTab(k) || S.sessions.has(k)) o.push(k);
+    if (!S.selected) o.push('chat');
     return o;
   }
   function activateTab(id) {

@@ -660,6 +660,12 @@ body.agents-window .titlebar { display: none; }
 .new-session b { color: var(--text); font-size: 14px; }
 .new-session .path { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 .new-session .row { display: flex; gap: 6px; }
+.new-session .recent { width: min(460px, 100%); display: flex; flex-direction: column; gap: 2px; margin-top: 10px; text-align: left; }
+.new-session .recent:empty { display: none; }
+.new-session .recent .label { padding: 0 9px 4px; }
+.new-session .recent .more { align-self: center; margin-top: 4px; }
+.sheet.confirm.recent-sheet { width: min(560px, 92vw); max-width: none; }
+.recent-sheet .list { display: flex; flex-direction: column; gap: 2px; max-height: 60vh; overflow: auto; padding: 3px; margin-bottom: 12px; }
 .chat { position: relative; }
 /* Pinned prompt at the top of the transcript */
 .pin { position: absolute; left: 14px; right: 14px; top: 6px; z-index: 5; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--surface-2) 70%, var(--bg)); color: var(--text); font-size: 12.5px; text-align: left; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, .35); }
