@@ -162,6 +162,7 @@ contextBridge.exposeInMainWorld('stage', {
     revert: call('git:revert'),
     init: call('git:init'),
     cancel: call('git:cancel'),
+    avatars: call('git:avatars'),
     fetch: call('git:fetch'),
     pull: call('git:pull'),
     push: call('git:push'),

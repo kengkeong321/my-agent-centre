@@ -239,6 +239,7 @@
           <span id="ghSyncCounts" class="gh-counts"></span>
         </button>
         <span class="grow"></span>
+        <button id="ghMe" class="gh-me" aria-label="Your GitHub profile" hidden></button>
         <button id="ghMore" class="icon-sm" title="More actions" aria-label="More actions" aria-haspopup="true"><svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>
       </div>
       <div id="ghProgress" class="gh-strip gh-progress" hidden><span class="gh-spin" aria-hidden="true"></span><span id="ghProgressText" class="grow"></span></div>
@@ -258,7 +259,7 @@
             </div>
             <div id="ghFiles" class="gh-files" role="listbox" tabindex="0" aria-label="Changed files"></div>
             <div class="gh-commitbox">
-              <input id="ghSummary" type="text" placeholder="Summary (required)" aria-label="Commit summary" spellcheck="true">
+              <div class="gh-sumrow"><span id="ghMeSmall" class="gh-me-small" hidden></span><input id="ghSummary" type="text" placeholder="Summary (required)" aria-label="Commit summary" spellcheck="true"></div>
               <textarea id="ghDesc" placeholder="Description" aria-label="Commit description" rows="4" spellcheck="true"></textarea>
               <label class="gh-amend small"><input id="ghAmend" type="checkbox"> Amend last commit</label>
               <button id="ghCommit" class="btn primary gh-commit-btn" disabled>Commit</button>

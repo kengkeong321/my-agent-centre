@@ -1,6 +1,6 @@
 // Claude Dev Tool — Electron main process: window, IPC, and the event hub that forwards
 // what the transcript watcher sees to the page.
-const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, clipboard, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { loadConfig } = require('./config');
@@ -19,6 +19,7 @@ const { Explorer } = require('./explorer');
 const { Bridge } = require('./bridge');
 const { Terminals } = require('./terminal');
 const { Git } = require('./git');
+const { Avatars } = require('./avatars');
 const { Usage } = require('./usage');
 
 // The app used to be called Claude Agent Stage. Its data folder moves once to the new name:
@@ -132,6 +133,8 @@ const attachments = new Attachments(USER_DIR);
 const explorer = new Explorer(() => config, (p) => folders.validate(p));
 // The GitHub tab's git commands (main/git.js), shared by every window.
 const git = new Git();
+// Commit authors' GitHub profile pictures for that tab, as data: URLs (main/avatars.js).
+const avatars = new Avatars({ dir: path.join(USER_DIR, 'avatars'), fetch: (url, opts) => net.fetch(url, opts) });
 const toPage = (ch) => (payload) => { for (const w of pages()) w.webContents.send(ch, payload); };
 chats.on('chat', toPage('chat:event'));
 chats.on('permission', toPage('chat:permission'));
@@ -378,6 +381,7 @@ function registerIpc() {
   ipcMain.handle('git:revert', safe((repo, sha) => git.revert(repo, sha)));
   ipcMain.handle('git:init', safe((dir) => git.init(dir)));
   ipcMain.handle('git:cancel', safe((repo) => git.cancel(repo)));
+  ipcMain.handle('git:avatars', safe(async (emails) => ({ ok: true, map: await avatars.get(emails) })));
   for (const op of ['fetch', 'pull', 'push']) {
     ipcMain.handle(`git:${op}`, async (e, repo) => { try { return await git[op](repo, { onProgress: progressTo(e.sender, repo, op) }); } catch (err) { return { ok: false, error: err.message }; } });
   }

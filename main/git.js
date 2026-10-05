@@ -234,11 +234,13 @@ class Git {
   // Everything the toolbar and the Changes list need in one call.
   info(repo) {
     return this.with(repo, async (top) => {
-      const [st, gd, remotes, pullRebase] = await Promise.all([
+      const [st, gd, remotes, pullRebase, userName, userEmail] = await Promise.all([
         this.run(top, ['status', '--porcelain=v2', '--branch', '--show-stash', '-z', '--untracked-files=all', '--find-renames']),
         this.gitDir(top),
         this.run(top, ['remote', '-v']),
         this.run(top, ['config', '--get', 'pull.rebase']),
+        this.run(top, ['config', '--get', 'user.name']),
+        this.run(top, ['config', '--get', 'user.email']),
       ]);
       if (st.code !== 0) return { ok: false, error: errText(st) };
       const s = parseStatusV2(st.stdout);
@@ -257,6 +259,7 @@ class Git {
         conflicted: s.files.filter((f) => f.conflicted).length,
         remotes: list, remote: origin ? origin.name : null, webUrl: origin ? origin.web : null,
         pullRebase: pullRebase.stdout.trim() || null,
+        userName: userName.stdout.trim() || null, userEmail: userEmail.stdout.trim() || null, // who commits here
       };
     });
   }

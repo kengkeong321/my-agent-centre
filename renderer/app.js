@@ -4309,8 +4309,94 @@
     undo: null, // sha of the commit made here last, offered for Undo while it is HEAD and unpushed
     de: null, models: null, diffKey: null,
     split: store.get('gh.split', true), ws: store.get('gh.ws', false),
+    av: new Map(), avWant: new Set(), avTimer: null, avOn: store.get('gh.avatars', true), // profile pictures by email
   };
   const GH_ST = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Conflicted' };
+
+  // ── Profile pictures: looked up by commit email in the main process (main/avatars.js), which hands back
+  // data: URLs. Until one arrives (or when there is none) a coloured circle shows the initials. Pictures
+  // are filled into every matching circle in place, so lists are not rebuilt and keep their scroll.
+  const GH_AV_COLORS = ['#d97757', '#4daafc', '#3fb950', '#d29922', '#bc8cff', '#f778ba', '#39c5cf', '#e3b341'];
+  const ghLogin = (email) => { const m = /^(?:\d+\+)?([a-z0-9][a-z0-9-]{0,38})@users\.noreply\.github\.com$/i.exec(String(email || '').trim()); return m ? m[1] : null; };
+  const ghAvHas = (e) => { const v = G.av.get(e); return typeof v === 'string' && v.startsWith('data:'); };
+  function ghAv(email, name, size) {
+    const e = String(email || '').trim().toLowerCase();
+    const span = el('span', {
+      class: 'gh-av', 'data-email': e, 'data-name': name || '', 'aria-hidden': 'true',
+      title: name ? `${name}${e ? ` <${e}>` : ''}` : e, style: `width:${size}px;height:${size}px;font-size:${Math.max(9, Math.round(size * 0.42))}px`,
+    });
+    ghAvFill(span);
+    ghAvNeed(e);
+    return span;
+  }
+  function ghAvFill(span) {
+    const e = span.dataset.email;
+    if (G.avOn && ghAvHas(e)) {
+      const v = G.av.get(e);
+      const img = span.querySelector('img');
+      if (img && img.getAttribute('src') === v) return;
+      span.style.background = '';
+      span.replaceChildren(el('img', { src: v, alt: '' }));
+      return;
+    }
+    const n = String(span.dataset.name || e || '?').trim();
+    const parts = n.replace(/@.*$/, '').split(/[\s._+-]+/).filter(Boolean);
+    const ini = parts.length ? (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase() : '?';
+    let h = 0;
+    for (const ch of e || n) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    span.style.background = GH_AV_COLORS[h % GH_AV_COLORS.length];
+    if (span.textContent !== ini || span.firstElementChild) span.replaceChildren(ini);
+  }
+  function ghAvNeed(e) {
+    if (!G.avOn || !e || !e.includes('@') || G.av.has(e)) return;
+    G.av.set(e, 'pending');
+    G.avWant.add(e);
+    clearTimeout(G.avTimer);
+    G.avTimer = setTimeout(ghAvFetch, 60);
+  }
+  async function ghAvFetch() {
+    const list = [...G.avWant];
+    G.avWant.clear();
+    if (!list.length || !G.avOn) { for (const e of list) G.av.delete(e); return; }
+    let r = null;
+    try { r = await window.stage.git.avatars(list); } catch { /* answered below as no picture */ }
+    const map = r && r.ok ? r.map || {} : {};
+    for (const e of list) G.av.set(e, map[e] || null);
+    ghAvPaint();
+  }
+  const ghAvPaint = () => { for (const s of document.querySelectorAll('.gh-av[data-email]')) ghAvFill(s); };
+  // The ⋯ menu's switch: off shows initials only and asks GitHub for nothing.
+  function ghAvToggle() {
+    G.avOn = !G.avOn;
+    store.set('gh.avatars', G.avOn);
+    if (G.avOn) {
+      for (const [k, v] of [...G.av]) if (v !== 'pending' && !ghAvHas(k)) G.av.delete(k); // try the misses again
+      for (const s of document.querySelectorAll('.gh-av[data-email]')) ghAvNeed(s.dataset.email);
+    }
+    ghAvPaint();
+    ghSay(G.avOn ? 'Profile pictures on.' : 'Profile pictures off: nothing is sent to GitHub.');
+  }
+  // Who commits here (the repository's git user.name / user.email): toolbar and commit box.
+  function ghRenderMe() {
+    const i = G.info;
+    const has = !!(i && (i.userEmail || i.userName));
+    const login = has ? ghLogin(i.userEmail) : null;
+    const sig = JSON.stringify([has, i && i.userEmail, i && i.userName]);
+    const me = $('#ghMe');
+    const small = $('#ghMeSmall');
+    if (me.dataset.sig === sig) return;
+    me.dataset.sig = sig;
+    me.hidden = !has;
+    small.hidden = !has;
+    if (!has) { me.replaceChildren(); small.replaceChildren(); return; }
+    const who = `${i.userName || '(no user.name)'} <${i.userEmail || 'no user.email'}>`;
+    me.title = login ? `Committing as ${who} · open github.com/${login}` : `Committing as ${who}`;
+    me.dataset.login = login || '';
+    me.disabled = !login;
+    me.replaceChildren(ghAv(i.userEmail, i.userName, 26));
+    small.title = `Committing as ${who}`;
+    small.replaceChildren(ghAv(i.userEmail, i.userName, 22));
+  }
   const GH_STATE = { merge: 'Merge', rebase: 'Rebase', 'cherry-pick': 'Cherry-pick', revert: 'Revert' };
   const ghAbs = (rel) => `${G.cur}\\${String(rel).replace(/\//g, '\\')}`;
   const ghDirOf = (p) => { const s = String(p || ''); const i = s.lastIndexOf('\\'); return i > 0 ? s.slice(0, i) : s; };
@@ -4650,6 +4736,7 @@
     setText(counts, parts.join(' '));
     counts.hidden = !parts.length;
     $('#ghMore').disabled = !G.cur;
+    ghRenderMe();
   }
   function ghRenderStrips() {
     const p = $('#ghProgress');
@@ -4781,8 +4868,10 @@
         onclick: () => ghSelectCommit(c.sha),
         oncontextmenu: (e) => { e.preventDefault(); e.stopPropagation(); if (!on) ghSelectCommit(c.sha); ghCommitMenu(e, c, idx); },
       },
-      el('div', { class: 'gh-c-sum' }, el('span', { class: 'grow gh-c-text', text: c.summary || '(no message)' }), L.unpushed.has(c.sha) ? el('span', { class: 'gh-up', title: 'Not pushed yet', text: '↑' }) : null),
-      el('div', { class: 'gh-c-meta' }, el('span', { class: 'gh-c-who', text: `${c.author} · ${timeAgo(c.date)}` }), ...refs.slice(0, 3).map((r) => el('span', { class: 'gh-ref', text: r }))));
+      ghAv(c.email, c.author, 22),
+      el('div', { class: 'gh-c-body' },
+        el('div', { class: 'gh-c-sum' }, el('span', { class: 'grow gh-c-text', text: c.summary || '(no message)' }), L.unpushed.has(c.sha) ? el('span', { class: 'gh-up', title: 'Not pushed yet', text: '↑' }) : null),
+        el('div', { class: 'gh-c-meta' }, el('span', { class: 'gh-c-who', text: `${c.author} · ${timeAgo(c.date)}` }), ...refs.slice(0, 3).map((r) => el('span', { class: 'gh-ref', text: r })))));
     });
     if (L.loading) rows.push(el('div', { class: 'gh-none', text: 'Loading…' }));
     else if (!L.commits.length) rows.push(el('div', { class: 'gh-none', text: 'No commits yet.' }));
@@ -4805,15 +4894,16 @@
       const nl = text.indexOf('\n');
       const sum = nl < 0 ? text : text.slice(0, nl);
       const body = nl < 0 ? '' : text.slice(nl + 1).trim();
-      sig = JSON.stringify(['c', c.sha, text, c.files && c.files.map((f) => f.path), c.file]);
-      head = [
-        el('div', { class: 'gh-i-sum', text: sum }),
-        body ? el('pre', { class: 'gh-i-body', text: body }) : null,
-        el('div', { class: 'gh-i-meta' },
-          lc ? el('span', { text: `${lc.author} <${lc.email}> · ${new Date(lc.date).toLocaleString()}` }) : null,
-          el('button', { class: 'gh-sha', title: 'Copy the full SHA', onclick: () => { window.stage.copy(c.sha); ghSay('SHA copied.'); } }, c.sha.slice(0, 7)),
-          c.files ? el('span', { text: `${c.files.length} changed file${c.files.length === 1 ? '' : 's'}` }) : null),
-      ];
+      sig = JSON.stringify(['c', c.sha, text, c.files && c.files.map((f) => f.path), c.file, !!lc]);
+      head = [el('div', { class: 'gh-i-top' },
+        lc ? ghAv(lc.email, lc.author, 32) : null,
+        el('div', { class: 'gh-i-main' },
+          el('div', { class: 'gh-i-sum', text: sum }),
+          body ? el('pre', { class: 'gh-i-body', text: body }) : null,
+          el('div', { class: 'gh-i-meta' },
+            lc ? el('span', { text: `${lc.author} <${lc.email}> · ${new Date(lc.date).toLocaleString()}` }) : null,
+            el('button', { class: 'gh-sha', title: 'Copy the full SHA', onclick: () => { window.stage.copy(c.sha); ghSay('SHA copied.'); } }, c.sha.slice(0, 7)),
+            c.files ? el('span', { text: `${c.files.length} changed file${c.files.length === 1 ? '' : 's'}` }) : null)))];
       files = c.files || [];
       cur = c.file;
       pick = (f) => { c.file = f.path; ghRenderRight(); ghShowSelection(); };
@@ -4979,6 +5069,8 @@
       '-',
       { label: i && i.remote ? `Fetch ${i.remote}` : 'Fetch', disabled: !i || !i.remote || !!G.busy, run: () => ghNet('fetch') },
       { label: 'Refresh', run: () => ghRefresh({ log: true }) },
+      '-',
+      { label: `${G.avOn ? '✓ ' : ''}Show profile pictures`, run: ghAvToggle },
     ], 'gh-more');
   }
 
@@ -5387,6 +5479,7 @@
     $('#ghSplit').addEventListener('click', () => setSplit(true));
     $('#ghUnified').addEventListener('click', () => setSplit(false));
     $('#ghWs').addEventListener('change', (e) => { G.ws = e.target.checked; store.set('gh.ws', G.ws); if (G.de) G.de.updateOptions({ ignoreTrimWhitespace: G.ws }); });
+    $('#ghMe').addEventListener('click', () => { const l = $('#ghMe').dataset.login; if (l) window.open(`https://github.com/${encodeURIComponent(l)}`); });
     $('#ghEmptyAdd').addEventListener('click', ghAddRepo);
     $('#ghEmptyClone').addEventListener('click', ghClone);
     $('#ghEmptyInit').addEventListener('click', ghCreateRepo);
