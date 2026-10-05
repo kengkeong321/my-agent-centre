@@ -2,6 +2,7 @@
 // kengkeong321/my-agent-centre-releases repo (build.publish in package.json); electron-updater reads its
 // latest.yml, downloads the new setup in the background, and installs it on restart or on the next quit.
 // Only the installed (NSIS) build updates: a dev run (electron .) and the portable exe skip every check.
+// It checks 10 s after launch and every 4 hours after that; the "Check for app update" menu item runs one now.
 const { app } = require('electron');
 const { EventEmitter } = require('events');
 
