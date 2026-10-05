@@ -549,7 +549,8 @@
   function renderActbar(side, dock) {
     for (const b of $('#actbar').querySelectorAll('.act[data-view]')) {
       const id = b.dataset.view;
-      const vis = isVisible(id);
+      // The GitHub icon is always there: its tab only exists once the icon has been pressed.
+      const vis = id === GH ? !A.mode : isVisible(id);
       if (b.hidden !== !vis) b.hidden = !vis;
       const w = PANELS[id].where;
       const on = w === 'tab' ? editorTab() === id : w === 'dock' ? S.ui.dockOpen && id === dock : S.ui.sideOpen && id === side;
