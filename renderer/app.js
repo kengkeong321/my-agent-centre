@@ -98,13 +98,16 @@
   const A = (() => { const q = new URLSearchParams(location.search); return { mode: q.get('view') === 'agents', key: q.get('session') || null }; })();
   // Set now, not in boot(): the Agents window has no title bar, and it must not show for a frame.
   if (A.mode) document.body.classList.add('agents-window');
+  // Folder window: a further main window opened on one folder (?project=path) from the title-bar picker.
+  // It starts on that folder and never saves its filter, so the primary window restores its own.
+  const W = (() => { const q = new URLSearchParams(location.search); return { project: q.get('project') || null }; })();
 
   const S = {
     info: null,
     cfg: null,
     sessions: new Map(),
     selected: null,
-    project: store.get('project', null),
+    project: W.project || store.get('project', null),
     sources: new Set(store.get('sources', ['vscode', 'cli'])),
     search: '',
     // stick: the chat pane follows the newest item until the user scrolls up.
@@ -379,6 +382,8 @@
     flutter: { label: () => 'Flutter', icon: 'phone', where: 'dock' },
     // Shells in the bottom panel (see Terminal); the Agents window has none.
     terminal: { label: () => 'Terminal', icon: 'terminal', where: 'dock', visible: () => !A.mode },
+    // The GitHub tab (see GitHub): one fixed tab in the strip, opened from its activity-bar icon.
+    github: { label: () => 'GitHub', icon: 'github', where: 'tab', visible: () => !A.mode && !!S.ui && S.ui.tabs.includes(GH) },
   };
 
   // side: the view in the side panel. dock/docks: the bottom panel's shown tab and its open tabs in strip
@@ -443,7 +448,10 @@
     S.ui.tabs.splice(i, 1);
     saveShell();
     if (S.selected === key) {
-      const next = S.ui.tabs.slice(0, i).reverse().concat(S.ui.tabs.slice(i)).find((k) => S.sessions.has(k));
+      const near = S.ui.tabs.slice(0, i).reverse().concat(S.ui.tabs.slice(i));
+      const next = near.find((k) => S.sessions.has(k));
+      // The GitHub tab beside it takes over when it is the nearest tab and the closed one was on screen.
+      if (editorTab() === 'chat' && near.find((k) => k === GH || S.sessions.has(k)) === GH) { select(null); showGithubTab(); return; }
       select(next || null);
       return;
     }
@@ -482,6 +490,7 @@
   function toggleView(id) {
     const p = PANELS[id];
     if (!p) return;
+    if (id === GH) { openGithubTab(); return; } // a second press keeps the tab and brings it to the front
     if (p.where === 'dock') { if (S.ui.dockOpen && dockView() === id) setDockOpen(false); else activate(id); return; }
     if (S.ui.sideOpen && sideView() === id) setSideOpen(false); else activate(id);
   }
@@ -514,6 +523,7 @@
     syncExplorerRoot();
     renderExplorer();
     renderEditor();
+    ghSync();
   }
 
   // The bottom panel's tab strip: one tab per open view, as in VS Code's panel. A tab's × closes that
@@ -541,7 +551,8 @@
       const id = b.dataset.view;
       const vis = isVisible(id);
       if (b.hidden !== !vis) b.hidden = !vis;
-      const on = PANELS[id].where === 'dock' ? S.ui.dockOpen && id === dock : S.ui.sideOpen && id === side;
+      const w = PANELS[id].where;
+      const on = w === 'tab' ? editorTab() === id : w === 'dock' ? S.ui.dockOpen && id === dock : S.ui.sideOpen && id === side;
       toggle(b, 'on', on);
       b.setAttribute('aria-pressed', String(on));
     }
@@ -569,6 +580,11 @@
     const seen = store.get('seenDone', {});
     const items = [];
     for (const key of S.ui.tabs) {
+      if (key === GH) {
+        if (A.mode) continue;
+        items.push({ id: GH, label: 'GitHub', icon: 'github', st: '', gh: true, title: G.cur ? `GitHub · ${G.cur}` : 'GitHub', closable: true, on: act === 'github' });
+        continue;
+      }
       if (isFileTab(key)) {
         const p = key.slice(FILE.length);
         const d = E.docs.get(exKey(p));
@@ -591,14 +607,14 @@
     bar.dataset.sig = sig;
     // File tabs: italic while a preview, a dot in place of × while unsaved, the git colour on the name.
     // The × itself is drawn by CSS (.stab .x::before). Middle-click closes any tab, as in VS Code.
-    const closeTab = (x) => (x.file ? closeFileTab(x.path) : closeSessionTab(x.id));
+    const closeTab = (x) => (x.gh ? closeGithubTab() : x.file ? closeFileTab(x.path) : closeSessionTab(x.id));
     bar.replaceChildren(...items.map((x) => el('button', {
-      class: `stab${x.on ? ' on' : ''}${x.ask ? ' asks' : ''}${x.file ? ' file' : ''}${x.preview ? ' preview' : ''}${x.git ? ` g-${x.git}` : ''}`,
-      role: 'tab', 'aria-selected': String(x.on), 'data-id': x.id, title: x.title, 'data-session': x.session || x.file ? '1' : null,
-      onclick: () => { if (x.file) showFileTab(x.path, true); else { if (x.id === 'chat') select(null); else select(x.id); showChatTab(); } },
+      class: `stab${x.on ? ' on' : ''}${x.ask ? ' asks' : ''}${x.file ? ' file' : ''}${x.preview ? ' preview' : ''}${x.git ? ` g-${x.git}` : ''}${x.gh ? ' gh' : ''}`,
+      role: 'tab', 'aria-selected': String(x.on), 'data-id': x.id, title: x.title, 'data-session': x.session || x.file || x.gh ? '1' : null,
+      onclick: () => { if (x.gh) showGithubTab(); else if (x.file) showFileTab(x.path, true); else { if (x.id === 'chat') select(null); else select(x.id); showChatTab(); } },
       ondblclick: x.file ? () => pinTab(x.path) : null,
       onauxclick: x.closable ? (e) => { if (e.button === 1) { e.preventDefault(); closeTab(x); } } : null,
-      onpointerdown: x.session || x.file ? (e) => onTabPointerDown(e, x.id) : null,
+      onpointerdown: x.session || x.file || x.gh ? (e) => onTabPointerDown(e, x.id) : null,
     }, // finished and not yet viewed → green dot, needs you → sky-blue dot, working → the coral sunburst
     x.file ? el('span', { class: 'ex-ic', 'data-kind': x.kind, 'data-glyph': GLYPH[x.kind] || '', 'aria-hidden': 'true' })
       : x.dot ? el('span', { class: `tdot ${x.dot}`, 'aria-hidden': 'true' })
@@ -3792,6 +3808,7 @@
   // ── Live refresh: the watcher names what changed; only open folders are listed again, open files
   // are checked against the disk, and git runs once the burst is over.
   function onExplorerChanged(ev) {
+    if (G.live) ghSchedule(600); // the GitHub tab re-reads its status too
     if (!X.root || normPath(ev.root) !== exKey(X.root)) return;
     if (ev.lost) { X.lost = ev.lost; X.ver++; dirty(); return; }
     const rootK = exKey(X.root);
@@ -3975,10 +3992,11 @@
     if (S.ui.preview === p) S.ui.preview = null;
     disposeDoc(p);
     if (S.ui.file === p) {
-      const next = S.ui.tabs.slice(0, j).reverse().concat(S.ui.tabs.slice(j)).find((k) => isFileTab(k) || S.sessions.has(k));
+      const next = S.ui.tabs.slice(0, j).reverse().concat(S.ui.tabs.slice(j)).find((k) => isFileTab(k) || k === GH || S.sessions.has(k));
       S.ui.file = null;
       if (wasActive) {
         if (next && isFileTab(next)) { S.ui.file = next.slice(FILE.length); S.ui.tab = 'editor'; loadDoc(S.ui.file); }
+        else if (next === GH) { const f = fileTabs()[0]; S.ui.file = f ? f.slice(FILE.length) : null; S.ui.tab = 'github'; }
         else { S.ui.tab = 'chat'; if (next && S.selected !== next) select(next); }
       } else { const f = fileTabs()[0]; S.ui.file = f ? f.slice(FILE.length) : null; }
     }
@@ -3991,18 +4009,19 @@
   function closeActiveTab() {
     closeCtx();
     closeMenus();
+    if (editorTab() === 'github') { closeGithubTab(); return; }
     if (editorTab() === 'editor' && S.ui.file) { closeFileTab(S.ui.file); return; }
     if (S.selected && S.ui.tabs.includes(S.selected)) closeSessionTab(S.selected);
   }
   // The tab strip as drawn: S.ui.tabs, then the untitled Claude Code tab when nothing is selected.
   function tabOrder() {
     const o = [];
-    for (const k of S.ui.tabs) if (isFileTab(k) || S.sessions.has(k)) o.push(k);
+    for (const k of S.ui.tabs) if (isFileTab(k) || (k === GH && !A.mode) || S.sessions.has(k)) o.push(k);
     if (!S.selected) o.push('chat');
     return o;
   }
   function activateTab(id) {
-    if (id === 'chat') { select(null); showChatTab(); } else if (isFileTab(id)) showFileTab(id.slice(FILE.length), true); else { select(id); showChatTab(); }
+    if (id === 'chat') { select(null); showChatTab(); } else if (id === GH) showGithubTab(); else if (isFileTab(id)) showFileTab(id.slice(FILE.length), true); else { select(id); showChatTab(); }
   }
   // Shortcuts the main process forwards (before the default menu sees them): Ctrl+W closes the active
   // tab, Ctrl+T starts a new session, Ctrl+1…9 pick a tab by position (9 = the last one).
@@ -4264,6 +4283,1119 @@
       const first = sheet.querySelector('.btn.primary') || sheet.querySelector('.btn');
       if (first) first.focus();
     });
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── GitHub: a GitHub Desktop-style tab ────────────────────────────────────
+  // One fixed tab ("github" in S.ui.tabs), opened from its activity-bar icon. It shows one repository
+  // at a time: the one picked in the toolbar's repository menu (remembered), or until then the
+  // Explorer folder's repository. Toolbar: repository, branch, and one Fetch / Pull / Push / Publish
+  // button. Left: Changes (tick the files to commit, then the commit box) or History. Right: Monaco's
+  // diff editor. All git runs in the main process (main/git.js); every write re-reads the status.
+  const GH = 'github';
+  const G = {
+    repo: store.get('gh.repo', null), // picked in the repository menu; null follows the Explorer
+    repos: store.get('gh.repos', []), // the repository menu's list, most recent first
+    cur: null, // the repository on screen
+    info: null, infoError: null, live: false, seq: 0, timer: null, poll: null, wired: false,
+    busy: null, progress: '', msg: null, msgTimer: null,
+    view: store.get('gh.view', 'changes') === 'history' ? 'history' : 'changes',
+    unchecked: new Set(), // changed files left out of the next commit (everything else goes in)
+    sel: null, // the Changes list's selection: { kind: 'file', path } | { kind: 'stash' }
+    log: null, // { commits, unpushed: Set, more, loading }
+    commit: null, // the History selection: { sha, files, message, file }
+    stash: null, // the newest stash on screen: { ref, files, message, file }
+    undo: null, // sha of the commit made here last, offered for Undo while it is HEAD and unpushed
+    de: null, models: null, diffKey: null,
+    split: store.get('gh.split', true), ws: store.get('gh.ws', false),
+  };
+  const GH_ST = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Conflicted' };
+  const GH_STATE = { merge: 'Merge', rebase: 'Rebase', 'cherry-pick': 'Cherry-pick', revert: 'Revert' };
+  const ghAbs = (rel) => `${G.cur}\\${String(rel).replace(/\//g, '\\')}`;
+  const ghDirOf = (p) => { const s = String(p || ''); const i = s.lastIndexOf('\\'); return i > 0 ? s.slice(0, i) : s; };
+  const ghIncluded = () => (G.info ? G.info.files.filter((f) => !G.unchecked.has(f.path)) : []);
+  // The commit box's text is kept per repository (and across restarts) until it is committed.
+  function ghSaveDraft() {
+    if (!G.cur) return;
+    const all = store.get('gh.draft', {});
+    const v = { s: $('#ghSummary').value, d: $('#ghDesc').value };
+    if (v.s || v.d) all[normPath(G.cur)] = v; else delete all[normPath(G.cur)];
+    store.set('gh.draft', all);
+  }
+  function ghLoadDraft() {
+    const v = (G.cur && store.get('gh.draft', {})[normPath(G.cur)]) || {};
+    $('#ghSummary').value = v.s || '';
+    $('#ghDesc').value = v.d || '';
+  }
+
+  // ── The tab
+  function openGithubTab() {
+    if (!S.ui || A.mode) return;
+    if (!S.ui.tabs.includes(GH)) { // to the right of the active tab, as files open
+      const t = editorTab();
+      const after = t === 'editor' && S.ui.file ? S.ui.tabs.indexOf(FILE + S.ui.file) : t === 'chat' && S.selected ? S.ui.tabs.indexOf(S.selected) : -1;
+      S.ui.tabs.splice(after >= 0 ? after + 1 : S.ui.tabs.length, 0, GH);
+    }
+    showGithubTab();
+  }
+  function showGithubTab() {
+    if (!S.ui || A.mode) return;
+    if (!S.ui.tabs.includes(GH)) S.ui.tabs.push(GH);
+    S.ui.tab = 'github';
+    saveShell();
+    $('#tabs').dataset.sig = '';
+    renderShell();
+    dirty();
+  }
+  // The × on the GitHub tab: the neighbour (left first) takes over, as when a file tab closes.
+  function closeGithubTab() {
+    const i = S.ui.tabs.indexOf(GH);
+    if (i < 0) return;
+    const wasActive = editorTab() === 'github';
+    S.ui.tabs.splice(i, 1);
+    if (wasActive) {
+      const next = S.ui.tabs.slice(0, i).reverse().concat(S.ui.tabs.slice(i)).find((k) => isFileTab(k) || S.sessions.has(k));
+      if (next && isFileTab(next)) { showFileTab(next.slice(FILE.length), true); return; }
+      S.ui.tab = 'chat';
+      if (next && S.selected !== next) select(next);
+    }
+    saveShell();
+    $('#tabs').dataset.sig = '';
+    renderShell();
+    dirty();
+  }
+  // Called from renderShell: starts reading when the tab comes on screen, stops polling when it goes.
+  function ghSync() {
+    const on = !A.mode && !!S.ui && editorTab() === 'github';
+    if (on === G.live) return;
+    G.live = on;
+    clearInterval(G.poll);
+    G.poll = null;
+    if (!on) return;
+    ghWire();
+    ghRefresh();
+    G.poll = setInterval(() => { if (G.live && !G.busy && document.hasFocus()) ghRefresh(); }, 10000);
+  }
+  function ghSchedule(ms = 400) {
+    clearTimeout(G.timer);
+    G.timer = setTimeout(() => { if (G.live) ghRefresh(); }, ms);
+  }
+
+  // ── Reading
+  // The repository to show when none was picked: the Explorer folder's.
+  async function ghAutoRepo() {
+    if (X.git.repo) return X.git.repo;
+    const root = explorerRoot();
+    if (!root) return null;
+    const t = await window.stage.git.top(root);
+    return t.ok ? t.repo : null;
+  }
+  function ghReset(repo) {
+    G.cur = repo || null;
+    G.info = null;
+    G.infoError = null;
+    G.unchecked.clear();
+    G.sel = null;
+    G.log = null;
+    G.commit = null;
+    G.stash = null;
+    G.undo = null;
+    G.diffKey = null;
+    $('#ghAmend').checked = false;
+    ghLoadDraft();
+    $('#tabs').dataset.sig = '';
+  }
+  // Re-reads the status (and the history's first page when log is set) and redraws.
+  async function ghRefresh(opts = {}) {
+    const seq = ++G.seq;
+    const repo = G.repo || await ghAutoRepo();
+    if (seq !== G.seq) return;
+    if (normPath(repo) !== normPath(G.cur) || (!repo && G.cur)) { ghReset(repo); renderTabstrip(editorTab()); }
+    if (!repo) { ghRender(); ghShowSelection(); return; }
+    const r = await window.stage.git.info(repo);
+    if (seq !== G.seq) return;
+    if (!r.ok) { G.info = null; G.infoError = r.error; ghRender(); return; }
+    const wasState = G.info && G.info.state;
+    G.info = r;
+    G.infoError = null;
+    const paths = new Set(r.files.map((f) => f.path));
+    for (const p of G.unchecked) if (!paths.has(p)) G.unchecked.delete(p);
+    if (G.sel && G.sel.kind === 'file' && !paths.has(G.sel.path)) G.sel = null;
+    if (G.sel && G.sel.kind === 'stash' && !r.stash) { G.sel = null; G.stash = null; }
+    if (!G.sel && r.files.length) G.sel = { kind: 'file', path: r.files[0].path };
+    // A merge that stopped on conflicts brings its message for the commit box, as git would.
+    if (r.state && !wasState && r.mergeMsg && !$('#ghSummary').value.trim()) {
+      const [first, ...rest] = r.mergeMsg.split('\n');
+      $('#ghSummary').value = first;
+      $('#ghDesc').value = rest.join('\n').trim();
+      ghSaveDraft();
+    }
+    if (opts.log) { G.log = null; G.stash = G.sel && G.sel.kind === 'stash' ? null : G.stash; }
+    ghRender();
+    if (G.view === 'history' && !G.log) ghLoadLog();
+    else ghShowSelection();
+  }
+
+  async function ghLoadLog() {
+    if (!G.cur) return;
+    if (!G.log) G.log = { commits: [], unpushed: new Set(), more: true, loading: false };
+    const L = G.log;
+    if (L.loading || !L.more) return;
+    L.loading = true;
+    const first = !L.commits.length;
+    const r = await window.stage.git.log(G.cur, { skip: L.commits.length, limit: 100 });
+    if (G.log !== L) return;
+    L.loading = false;
+    if (!r.ok) { L.more = false; ghSay(r.error, true); ghRenderHistory(); return; }
+    if (first) L.unpushed = new Set(r.unpushed);
+    L.commits.push(...r.commits);
+    L.more = r.more;
+    if (first) {
+      const keep = G.commit && L.commits.find((c) => c.sha === G.commit.sha);
+      if (keep) { G.commit.files = null; ghSelectCommit(G.commit.sha, G.commit.file); }
+      else if (L.commits.length) ghSelectCommit(L.commits[0].sha);
+      else { G.commit = null; ghRenderRight(); ghShowSelection(); }
+    }
+    ghRenderHistory();
+  }
+
+  async function ghSelectCommit(sha, file) {
+    G.commit = { sha, files: null, message: '', file: file || null };
+    ghRenderHistory();
+    ghRenderRight();
+    ghShowSelection();
+    const r = await window.stage.git.commitFiles(G.cur, sha);
+    if (!G.commit || G.commit.sha !== sha) return;
+    if (!r.ok) { ghSay(r.error, true); return; }
+    G.commit.files = r.files;
+    G.commit.message = r.message;
+    if (!r.files.find((f) => f.path === G.commit.file)) G.commit.file = r.files[0] ? r.files[0].path : null;
+    ghRenderRight();
+    ghShowSelection();
+  }
+
+  async function ghLoadStash() {
+    const st = { ref: 'stash@{0}', files: null, file: null, message: '', count: 0 };
+    G.stash = st;
+    ghRenderRight();
+    const [l, f] = await Promise.all([window.stage.git.stashList(G.cur), window.stage.git.stashFiles(G.cur, st.ref)]);
+    if (G.stash !== st) return;
+    if (!f.ok) { ghSay(f.error, true); return; }
+    st.files = f.files;
+    st.file = f.files[0] ? f.files[0].path : null;
+    st.message = l.ok && l.list[0] ? l.list[0].message : '';
+    st.count = l.ok ? l.list.length : 0;
+    ghRenderRight();
+    ghShowSelection();
+  }
+
+  // ── Selection and the diff
+  function ghSelect(sel) {
+    G.sel = sel;
+    if (sel.kind !== 'stash') G.stash = null;
+    ghRenderFiles();
+    ghRenderRight();
+    ghShowSelection();
+  }
+  function ghSetView(v) {
+    G.view = v === 'history' ? 'history' : 'changes';
+    store.set('gh.view', G.view);
+    ghRender();
+    if (G.view === 'history' && !G.log) ghLoadLog(); else ghShowSelection();
+  }
+
+  // Shows what the selection points at: a changed file, the stash's file, or the commit's file.
+  function ghShowSelection() {
+    if (!G.cur) { setText($('#ghDiffPath'), ''); ghDiffMsg(''); return; }
+    if (G.view === 'history') {
+      const c = G.commit;
+      if (!c) { setText($('#ghDiffPath'), ''); ghDiffMsg(G.log && !G.log.loading ? 'No commits yet.' : ''); return; }
+      if (!c.files) { ghDiffMsg('Loading…'); return; }
+      const f = c.files.find((x) => x.path === c.file);
+      if (!f) { setText($('#ghDiffPath'), ''); ghDiffMsg('No files changed in this commit.'); return; }
+      ghDiff({ mode: 'commit', sha: c.sha, path: f.path, oldPath: f.oldPath, status: f.status });
+      return;
+    }
+    const s = G.sel;
+    if (s && s.kind === 'stash') {
+      if (!G.stash) { ghLoadStash(); ghDiffMsg('Loading…'); return; }
+      const f = G.stash.files && G.stash.files.find((x) => x.path === G.stash.file);
+      if (!f) { ghDiffMsg(G.stash.files ? 'The stash has no files.' : 'Loading…'); return; }
+      ghDiff({ mode: 'stash', sha: G.stash.ref, path: f.path, oldPath: f.oldPath, status: f.status });
+      return;
+    }
+    const f = s && G.info && G.info.files.find((x) => x.path === s.path);
+    if (!f) { setText($('#ghDiffPath'), ''); ghNoChanges(); return; }
+    ghDiff({ path: f.path, oldPath: f.oldPath, status: f.status, untracked: f.untracked });
+  }
+  // The right side with nothing changed, as GitHub Desktop has it: the next useful step.
+  function ghNoChanges() {
+    const i = G.info;
+    if (!i) { ghDiffMsg(G.infoError || ''); return; }
+    const acts = [];
+    if (i.remote && i.branch && !i.upstream && i.oid) acts.push({ label: `Publish ${i.branch}`, primary: true, run: () => ghNet('push') });
+    else if (i.ahead) acts.push({ label: `Push ${i.ahead} commit${i.ahead === 1 ? '' : 's'} to ${i.remote}`, primary: true, run: () => ghNet('push') });
+    else if (i.behind) acts.push({ label: `Pull ${i.behind} commit${i.behind === 1 ? '' : 's'} from ${i.remote}`, primary: true, run: () => ghNet('pull') });
+    acts.push({ label: 'Show in Explorer', run: () => window.stage.folders.open(G.cur) });
+    acts.push({ label: 'Open in terminal', run: () => termOpen(null, G.cur) });
+    ghDiffMsg('No local changes', acts, 'There are no uncommitted changes in this repository.');
+  }
+  function ghDiffMsg(text, actions, sub) {
+    G.diffKey = null;
+    const host = $('#ghDiffHost');
+    if (!host.hidden) host.hidden = true;
+    const m = $('#ghDiffMsg');
+    m.hidden = false;
+    m.replaceChildren(
+      text ? el('p', { class: 'gh-dm-t', text }) : null,
+      sub ? el('p', { class: 'muted small', text: sub }) : null,
+      actions && actions.length ? el('div', { class: 'row' }, ...actions.map((a) => el('button', { class: `btn sm${a.primary ? ' primary' : ''}`, disabled: !!G.busy, onclick: a.run }, a.label))) : null);
+  }
+  function ghDiffEditor(m) {
+    if (G.de) return G.de;
+    G.de = m.editor.createDiffEditor($('#ghDiffHost'), {
+      theme: 'cas', readOnly: true, originalEditable: false, automaticLayout: true, renderSideBySide: G.split, ignoreTrimWhitespace: G.ws,
+      useInlineViewWhenSpaceIsLimited: false, fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13,
+      minimap: { enabled: false }, scrollBeyondLastLine: false, renderOverviewRuler: true, renderMarginRevertIcon: false,
+      hideUnchangedRegions: { enabled: true, contextLineCount: 3, minimumLineCount: 5, revealLineCount: 20 },
+    });
+    return G.de;
+  }
+  async function ghDiff(req) {
+    const key = JSON.stringify([G.cur, req]);
+    G.diffKey = key;
+    setText($('#ghDiffPath'), req.oldPath && req.oldPath !== req.path ? `${req.oldPath} → ${req.path}` : req.path);
+    const r = await window.stage.git.diff(G.cur, req);
+    if (G.diffKey !== key) return;
+    if (!r.ok) { ghDiffMsg(r.error); return; }
+    if (r.binary) { ghDiffMsg('Binary file', null, 'The changes in a binary file are not shown.'); return; }
+    if (r.tooLarge) { ghDiffMsg('File too large', null, 'Files over 2 MB are not shown.'); return; }
+    let m;
+    try { m = await ensureMonaco(); } catch (e) { ghDiffMsg(`Could not load the diff view: ${e.message}`); return; }
+    if (G.diffKey !== key) return;
+    const de = ghDiffEditor(m);
+    const lang = langFor(req.path);
+    const cur = G.models;
+    if (cur && cur.path === req.path && cur.lang === lang) {
+      if (cur.ra !== r.original) { cur.a.setValue(r.original); cur.ra = r.original; }
+      if (cur.rb !== r.modified) { cur.b.setValue(r.modified); cur.rb = r.modified; }
+      cur.key = key;
+    } else {
+      const a = m.editor.createModel(r.original, lang);
+      const b = m.editor.createModel(r.modified, lang);
+      de.setModel({ original: a, modified: b });
+      if (cur) { cur.a.dispose(); cur.b.dispose(); }
+      G.models = { a, b, ra: r.original, rb: r.modified, path: req.path, lang, key };
+    }
+    $('#ghDiffMsg').hidden = true;
+    $('#ghDiffHost').hidden = false;
+  }
+
+  // ── Drawing
+  function ghRender() {
+    ghRenderBar();
+    ghRenderStrips();
+    const has = !!G.cur && !G.infoError;
+    $('#ghMain').hidden = !has;
+    $('#ghEmpty').hidden = has;
+    if (!has) {
+      $('#ghEmptyText').replaceChildren(el('b', { text: G.cur ? baseName(G.cur) : 'No repository' }), G.infoError ? el('span', { class: 'gh-err-inline', text: ` — ${G.infoError}` }) : null);
+      return;
+    }
+    for (const b of document.querySelectorAll('.gh-vtab')) { const on = b.dataset.ghView === G.view; toggle(b, 'on', on); b.setAttribute('aria-selected', String(on)); }
+    const n = G.info ? G.info.files.length : 0;
+    setText($('#ghChangesCount'), n ? String(n) : '');
+    $('#ghChanges').hidden = G.view !== 'changes';
+    $('#ghHistory').hidden = G.view !== 'history';
+    ghRenderFiles();
+    ghRenderCommitBox();
+    if (G.view === 'history') ghRenderHistory();
+    ghRenderRight();
+  }
+
+  function ghSyncState() {
+    const i = G.info;
+    const remote = (i && i.remote) || 'origin';
+    if (G.busy === 'fetch' || G.busy === 'pull' || G.busy === 'push') {
+      return { label: `${{ fetch: 'Fetching', pull: 'Pulling', push: 'Pushing' }[G.busy]} ${remote}…`, sub: 'Click to cancel', cancel: true };
+    }
+    if (!i) return { label: 'Fetch origin', sub: '', disabled: true };
+    const sub = i.lastFetched ? `Last fetched ${timeAgo(i.lastFetched)}` : 'Never fetched';
+    if (!i.remote) return { label: 'No remote', sub: 'Nothing to sync with', disabled: true, title: 'This repository has no remote. Add one in a terminal: git remote add origin <url>' };
+    if (i.detached) return { label: `Fetch ${remote}`, sub, action: 'fetch' };
+    if (!i.upstream) return { label: 'Publish branch', sub: `Push ${i.branch} to ${remote}`, action: 'push', disabled: !i.oid, title: i.oid ? '' : 'Make a commit first.' };
+    if (i.behind) return { label: `Pull ${remote}`, sub, action: 'pull', ahead: i.ahead, behind: i.behind };
+    if (i.ahead) return { label: `Push ${remote}`, sub, action: 'push', ahead: i.ahead };
+    return { label: `Fetch ${remote}`, sub, action: 'fetch' };
+  }
+  function ghRenderBar() {
+    const i = G.info;
+    setText($('#ghRepoName'), G.cur ? baseName(G.cur) : 'No repository');
+    $('#ghRepoBtn').title = G.cur || 'Choose a repository';
+    setText($('#ghBranchName'), !i ? '—' : i.detached ? `Detached at ${String(i.oid || '').slice(0, 7)}` : i.branch || '—');
+    $('#ghBranchBtn').disabled = !i;
+    $('#ghBranchBtn').title = i && i.upstream ? `${i.branch} → ${i.upstream}` : '';
+    const s = ghSyncState();
+    setText($('#ghSyncLabel'), s.label);
+    setText($('#ghSyncSub'), s.sub);
+    const btn = $('#ghSyncBtn');
+    btn.disabled = !!s.disabled || (!!G.busy && !s.cancel);
+    btn.title = s.title || '';
+    toggle(btn, 'busy', !!s.cancel);
+    const counts = $('#ghSyncCounts');
+    const parts = [];
+    if (s.behind) parts.push(`↓${s.behind}`);
+    if (s.ahead) parts.push(`↑${s.ahead}`);
+    setText(counts, parts.join(' '));
+    counts.hidden = !parts.length;
+    $('#ghMore').disabled = !G.cur;
+  }
+  function ghRenderStrips() {
+    const p = $('#ghProgress');
+    p.hidden = !G.busy;
+    if (G.busy) setText($('#ghProgressText'), G.progress || `${{ commit: 'Committing', checkout: 'Switching branch', fetch: 'Fetching', pull: 'Pulling', push: 'Pushing', clone: 'Cloning', merge: 'Merging', stash: 'Stashing', discard: 'Discarding changes', revert: 'Reverting', undo: 'Undoing' }[G.busy] || 'Working'}…`);
+    const m = $('#ghMsg');
+    m.hidden = !G.msg;
+    if (G.msg) {
+      const sig = JSON.stringify(G.msg);
+      if (m.dataset.sig !== sig) {
+        m.dataset.sig = sig;
+        toggle(m, 'err', !!G.msg.err);
+        toggle(m, 'ok', !G.msg.err);
+        m.replaceChildren(el('span', { class: 'grow gh-msg-text', text: G.msg.text }), el('button', { class: 'icon-sm', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => ghSay(null), text: '×' }));
+      }
+    }
+    const c = $('#ghConflict');
+    const i = G.info;
+    const st = i && i.state;
+    c.hidden = !st;
+    if (st) {
+      const sig = JSON.stringify([st, i.conflicted, !!G.busy]);
+      if (c.dataset.sig !== sig) {
+        c.dataset.sig = sig;
+        const what = GH_STATE[st] || 'Operation';
+        const text = i.conflicted
+          ? `${what} in progress: ${i.conflicted} conflicted file${i.conflicted === 1 ? '' : 's'}. Open each one, fix the conflict markers, then right-click it and choose Mark as resolved.`
+          : `${what} in progress. Every conflict is resolved: commit to finish.`;
+        c.replaceChildren(el('span', { class: 'grow', text }), el('button', { class: 'btn sm', disabled: !!G.busy, onclick: ghAbort }, `Abort ${what.toLowerCase()}`));
+      }
+    }
+  }
+  // A message under the toolbar: errors stay until dismissed, other notes go after a few seconds.
+  function ghSay(text, err) {
+    clearTimeout(G.msgTimer);
+    G.msg = text ? { text: String(text), err: !!err } : null;
+    if (G.msg && !err) G.msgTimer = setTimeout(() => { G.msg = null; ghRenderStrips(); }, 5000);
+    ghRenderStrips();
+  }
+
+  // One row in a file list: the changed files (with a tick box), a commit's or a stash's files.
+  function ghFileRow(f, o) {
+    const name = baseName(f.path);
+    const dir = f.path.slice(0, f.path.length - name.length);
+    const merging = !!(G.info && G.info.state === 'merge');
+    return el('div', {
+      class: `gh-file${o.selected ? ' sel' : ''}${f.conflicted ? ' conflict' : ''}`, role: 'option', 'aria-selected': String(!!o.selected), 'data-path': f.path,
+      title: `${f.oldPath ? `${f.oldPath} → ${f.path}` : f.path} · ${GH_ST[f.status] || f.status}`,
+      onclick: (e) => { if (!e.target.closest('input')) o.onSelect(); },
+      oncontextmenu: o.menu ? (e) => { e.preventDefault(); e.stopPropagation(); o.onSelect(); o.menu(e); } : null,
+    },
+    o.checkbox ? el('input', {
+      type: 'checkbox', checked: !G.unchecked.has(f.path), disabled: merging || !!G.busy, 'aria-label': `Include ${f.path} in the commit`,
+      onchange: (e) => { if (e.target.checked) G.unchecked.delete(f.path); else G.unchecked.add(f.path); ghRenderFiles(); ghRenderCommitBox(); },
+    }) : null,
+    el('span', { class: 'gh-path' },
+      f.oldPath ? el('span', { class: 'gh-dir', text: `${f.oldPath} → ` }) : null,
+      el('span', { class: 'gh-dir', text: dir }), el('span', { class: 'gh-name', text: name })),
+    el('span', { class: `gh-st s-${f.status}`, 'aria-label': GH_ST[f.status] || f.status, text: f.status }));
+  }
+  function ghRenderFiles() {
+    const box = $('#ghFiles');
+    const i = G.info;
+    const files = i ? i.files : [];
+    const merging = !!(i && i.state === 'merge');
+    setText($('#ghCount'), files.length === 1 ? '1 changed file' : `${files.length} changed files`);
+    const all = $('#ghAll');
+    const n = files.filter((f) => !G.unchecked.has(f.path)).length;
+    all.checked = files.length > 0 && n === files.length;
+    all.indeterminate = n > 0 && n < files.length;
+    all.disabled = !files.length || merging || !!G.busy;
+    const sig = JSON.stringify([files.map((f) => [f.path, f.oldPath, f.status, f.conflicted]), [...G.unchecked], G.sel, i && i.stash, merging, !!G.busy]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    const rows = files.map((f) => ghFileRow(f, {
+      checkbox: true, selected: !!(G.sel && G.sel.kind === 'file' && G.sel.path === f.path),
+      onSelect: () => ghSelect({ kind: 'file', path: f.path }), menu: (e) => ghFileMenu(e, f),
+    }));
+    if (i && i.stash) {
+      const on = !!(G.sel && G.sel.kind === 'stash');
+      rows.push(el('div', {
+        class: `gh-file gh-stashrow${on ? ' sel' : ''}`, role: 'option', 'aria-selected': String(on), title: 'Changes you stashed', onclick: () => ghSelect({ kind: 'stash' }),
+      }, el('span', { class: 'gh-path' }, el('span', { class: 'gh-name', text: 'Stashed changes' })), el('span', { class: 'gh-st', text: i.stash > 1 ? String(i.stash) : '' })));
+    }
+    if (!rows.length) rows.push(el('div', { class: 'gh-none', text: i ? 'No local changes' : '' }));
+    box.replaceChildren(...rows);
+    const s = box.querySelector('.gh-file.sel');
+    if (s) s.scrollIntoView({ block: 'nearest' });
+  }
+  function ghRenderCommitBox() {
+    const i = G.info;
+    const merging = !!(i && i.state === 'merge');
+    const n = ghIncluded().length;
+    const amend = $('#ghAmend').checked;
+    const summary = $('#ghSummary').value.trim();
+    const btn = $('#ghCommit');
+    const branch = i ? i.branch || 'HEAD' : '';
+    const label = merging ? ['Commit merge'] : amend ? ['Amend last commit'] : [`Commit ${n ? `${n} file${n === 1 ? '' : 's'} ` : ''}to `, el('b', { text: branch })];
+    const sig = JSON.stringify([merging, amend, n, branch]);
+    if (btn.dataset.sig !== sig) { btn.dataset.sig = sig; btn.replaceChildren(...label); }
+    btn.disabled = !i || !!G.busy || !summary || (merging ? i.conflicted > 0 : !n && !amend);
+    btn.title = !summary ? 'Enter a summary first' : merging && i.conflicted ? 'Resolve every conflict first' : !n && !amend ? 'Tick at least one file' : 'Ctrl+Enter';
+    $('#ghAmend').disabled = !i || !i.oid || merging || !!G.busy;
+    $('#ghSummary').disabled = !i;
+    $('#ghDesc').disabled = !i;
+    const u = $('#ghUndo');
+    const show = !!(G.undo && i && !i.state && i.oid === G.undo.sha && (!i.upstream || i.ahead > 0));
+    u.hidden = !show;
+    if (show) {
+      const sig2 = JSON.stringify([G.undo, !!G.busy]);
+      if (u.dataset.sig !== sig2) {
+        u.dataset.sig = sig2;
+        u.replaceChildren(el('span', { class: 'grow', text: `Committed: ${G.undo.summary}` }), el('button', { class: 'btn sm', disabled: !!G.busy, onclick: ghUndo }, 'Undo'));
+      }
+    }
+  }
+  function ghRenderHistory() {
+    const box = $('#ghCommits');
+    const L = G.log;
+    const sig = JSON.stringify([L ? L.commits.length : -1, L && L.more, L && L.loading, L ? [...L.unpushed].length : 0, G.commit && G.commit.sha, L && L.commits[0] && L.commits[0].sha]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    if (!L) { box.replaceChildren(el('div', { class: 'gh-none', text: 'Loading…' })); return; }
+    const rows = L.commits.map((c, idx) => {
+      const on = !!(G.commit && G.commit.sha === c.sha);
+      const refs = c.refs.map((r) => r.replace(/^HEAD -> /, '').replace(/^tag: /, '🏷 ')).filter((r) => r && r !== 'HEAD');
+      return el('div', {
+        class: `gh-crow${on ? ' sel' : ''}`, role: 'option', 'aria-selected': String(on), 'data-sha': c.sha, title: `${c.summary}\n${c.author} · ${new Date(c.date).toLocaleString()}`,
+        onclick: () => ghSelectCommit(c.sha),
+        oncontextmenu: (e) => { e.preventDefault(); e.stopPropagation(); if (!on) ghSelectCommit(c.sha); ghCommitMenu(e, c, idx); },
+      },
+      el('div', { class: 'gh-c-sum' }, el('span', { class: 'grow gh-c-text', text: c.summary || '(no message)' }), L.unpushed.has(c.sha) ? el('span', { class: 'gh-up', title: 'Not pushed yet', text: '↑' }) : null),
+      el('div', { class: 'gh-c-meta' }, el('span', { class: 'gh-c-who', text: `${c.author} · ${timeAgo(c.date)}` }), ...refs.slice(0, 3).map((r) => el('span', { class: 'gh-ref', text: r }))));
+    });
+    if (L.loading) rows.push(el('div', { class: 'gh-none', text: 'Loading…' }));
+    else if (!L.commits.length) rows.push(el('div', { class: 'gh-none', text: 'No commits yet.' }));
+    box.replaceChildren(...rows);
+  }
+  // The right side's header (the commit or the stash) and its file list.
+  function ghRenderRight() {
+    const info = $('#ghInfo');
+    const cf = $('#ghCFiles');
+    let head = null;
+    let files = null;
+    let cur = null;
+    let pick = null;
+    let menu = null;
+    let sig = null;
+    if (G.view === 'history' && G.commit) {
+      const c = G.commit;
+      const lc = G.log && G.log.commits.find((x) => x.sha === c.sha);
+      const text = c.message || (lc ? lc.summary : '');
+      const nl = text.indexOf('\n');
+      const sum = nl < 0 ? text : text.slice(0, nl);
+      const body = nl < 0 ? '' : text.slice(nl + 1).trim();
+      sig = JSON.stringify(['c', c.sha, text, c.files && c.files.map((f) => f.path), c.file]);
+      head = [
+        el('div', { class: 'gh-i-sum', text: sum }),
+        body ? el('pre', { class: 'gh-i-body', text: body }) : null,
+        el('div', { class: 'gh-i-meta' },
+          lc ? el('span', { text: `${lc.author} <${lc.email}> · ${new Date(lc.date).toLocaleString()}` }) : null,
+          el('button', { class: 'gh-sha', title: 'Copy the full SHA', onclick: () => { window.stage.copy(c.sha); ghSay('SHA copied.'); } }, c.sha.slice(0, 7)),
+          c.files ? el('span', { text: `${c.files.length} changed file${c.files.length === 1 ? '' : 's'}` }) : null),
+      ];
+      files = c.files || [];
+      cur = c.file;
+      pick = (f) => { c.file = f.path; ghRenderRight(); ghShowSelection(); };
+      menu = (f) => (e) => ghPathMenu(e, f);
+    } else if (G.view === 'changes' && G.sel && G.sel.kind === 'stash' && G.stash) {
+      const s = G.stash;
+      sig = JSON.stringify(['s', s.ref, s.message, s.files && s.files.map((f) => f.path), s.file, !!G.busy, s.count]);
+      head = [
+        el('div', { class: 'gh-i-sum', text: 'Stashed changes' }),
+        el('div', { class: 'gh-i-meta' }, el('span', { text: s.message || '' }), s.count > 1 ? el('span', { text: `${s.count} stashes · showing the newest` }) : null),
+        el('div', { class: 'gh-i-acts' },
+          el('button', { class: 'btn sm primary', disabled: !!G.busy, onclick: ghStashRestore }, 'Restore'),
+          el('button', { class: 'btn sm', disabled: !!G.busy, onclick: ghStashDiscard }, 'Discard')),
+      ];
+      files = s.files || [];
+      cur = s.file;
+      pick = (f) => { s.file = f.path; ghRenderRight(); ghShowSelection(); };
+      menu = (f) => (e) => ghPathMenu(e, f);
+    }
+    if (info.hidden !== !head) info.hidden = !head;
+    if (cf.hidden !== !files) cf.hidden = !files;
+    if (!head) { info.dataset.sig = ''; return; }
+    if (info.dataset.sig === sig) return;
+    info.dataset.sig = sig;
+    info.replaceChildren(...head);
+    cf.replaceChildren(...files.map((f) => ghFileRow(f, { selected: f.path === cur, onSelect: () => pick(f), menu: menu(f) })));
+  }
+
+  // ── Menus and small sheets
+  function ghMenu(e, items, cls) {
+    closeCtx();
+    closeMenus();
+    const m = el('div', { class: `menu ctx gh-m${cls ? ` ${cls}` : ''}`, role: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` },
+      ...items.filter(Boolean).map((it) => (it === '-' ? el('hr')
+        : it.section ? el('div', { class: 'menu-section', text: it.section })
+          : el('button', { class: `menu-item${it.danger ? ' danger' : ''}`, role: 'menuitem', disabled: !!it.disabled, onclick: () => { closeCtx(); it.run(); } }, el('span', { class: 'lbl', text: it.label })))));
+    document.body.append(m);
+    ghClamp(m);
+    const f = m.querySelector('.menu-item:not([disabled])');
+    if (f) f.focus();
+    return m;
+  }
+  function ghClamp(m) {
+    const r = m.getBoundingClientRect();
+    if (r.right > window.innerWidth) m.style.left = `${Math.max(4, window.innerWidth - r.width - 4)}px`;
+    if (r.bottom > window.innerHeight) m.style.top = `${Math.max(4, window.innerHeight - r.height - 4)}px`;
+  }
+  // A drop-down under a toolbar button: a filter box, a list, and a footer.
+  function ghDrop(btn, { title, placeholder, headExtra, foot }) {
+    closeCtx();
+    closeMenus();
+    const r = btn.getBoundingClientRect();
+    const filter = el('input', { type: 'search', class: 'gh-drop-filter', placeholder: placeholder || 'Filter', 'aria-label': placeholder || 'Filter', spellcheck: 'false' });
+    const list = el('div', { class: 'gh-drop-list' }, el('div', { class: 'gh-none', text: 'Loading…' }));
+    const m = el('div', { class: 'menu ctx gh-m gh-drop', role: 'dialog', 'aria-label': title || 'Menu', style: `left:${Math.round(r.left)}px;top:${Math.round(r.bottom + 4)}px` },
+      title ? el('div', { class: 'menu-section', text: title }) : null,
+      el('div', { class: 'gh-drop-head' }, filter, headExtra || null), list, foot ? el('div', { class: 'gh-drop-foot' }, ...foot) : null);
+    document.body.append(m);
+    ghClamp(m);
+    filter.focus();
+    filter.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); const first = list.querySelector('.menu-item:not([disabled])'); if (first) first.click(); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); const first = list.querySelector('.menu-item:not([disabled])'); if (first) first.focus(); }
+    });
+    list.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const items = [...list.querySelectorAll('.menu-item:not([disabled])')];
+      const k = items.indexOf(document.activeElement);
+      const n = e.key === 'ArrowDown' ? Math.min(items.length - 1, k + 1) : k - 1;
+      if (n < 0) filter.focus(); else items[n].focus();
+    });
+    return { m, filter, list };
+  }
+  // A one-line text question; resolves with the text, or null on Cancel / Escape.
+  function ghAsk({ title, text, value = '', placeholder = '', ok = 'OK', check }) {
+    return new Promise((resolve) => {
+      let done = false;
+      const input = el('input', { type: 'text', class: 'gh-ask', value, placeholder, spellcheck: 'false', 'aria-label': title });
+      const err = el('div', { class: 'form-error' });
+      const go = el('button', { class: 'btn primary', onclick: () => { const v = input.value.trim(); const bad = !v ? 'Enter a value.' : check ? check(v) : null; if (bad) { err.textContent = bad; return; } finish(v); } }, ok);
+      const sheet = el('div', { class: 'sheet confirm gh-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        el('header', {}, el('b', { text: title })), text ? el('p', { text }) : null, input, err,
+        el('div', { class: 'row' }, go, el('button', { class: 'btn', onclick: () => finish(null) }, 'Cancel')));
+      const ov = el('div', { class: 'overlay confirm', onclick: (e) => { if (e.target === ov) finish(null); } }, sheet);
+      const finish = (v) => { if (done) return; done = true; ov.remove(); resolve(v); };
+      ov._cancel = () => finish(null);
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
+      document.body.append(ov);
+      input.focus();
+      input.select();
+    });
+  }
+
+  // Right-click on a changed file.
+  function ghFileMenu(e, f) {
+    const abs = ghAbs(f.path);
+    const name = baseName(f.path);
+    const ext = name.lastIndexOf('.') > 0 ? name.slice(name.lastIndexOf('.')) : '';
+    const n = ghIncluded().length;
+    ghMenu(e, [
+      f.conflicted ? { label: 'Mark as resolved', disabled: !!G.busy, run: () => ghOp('resolve', () => window.stage.git.markResolved(G.cur, [f.path])) } : null,
+      f.conflicted ? '-' : null,
+      { label: 'Discard changes…', danger: true, disabled: !!G.busy, run: () => ghDiscard([f]) },
+      n > 1 ? { label: `Discard ${n} ticked changes…`, danger: true, disabled: !!G.busy, run: () => ghDiscard(ghIncluded()) } : null,
+      '-',
+      { label: 'Ignore file (add to .gitignore)', disabled: !f.untracked || !!G.busy, run: () => ghIgnore(f.path) },
+      ext ? { label: `Ignore all ${ext} files (add to .gitignore)`, disabled: !f.untracked || !!G.busy, run: () => ghIgnore(`*${ext}`) } : null,
+      '-',
+      { label: 'Copy file path', run: () => window.stage.copy(abs) },
+      { label: 'Copy relative file path', run: () => window.stage.copy(f.path) },
+      { label: 'Show in Explorer', disabled: f.status === 'D', run: () => window.stage.explorer.reveal(abs) },
+      { label: 'Open in editor', disabled: f.status === 'D', run: () => openFile(abs, { pin: true, focus: true }) },
+    ]);
+  }
+  // Right-click on a file of a commit or the stash.
+  function ghPathMenu(e, f) {
+    const abs = ghAbs(f.path);
+    ghMenu(e, [
+      { label: 'Copy file path', run: () => window.stage.copy(abs) },
+      { label: 'Copy relative file path', run: () => window.stage.copy(f.path) },
+      { label: 'Show in Explorer', run: () => window.stage.explorer.reveal(abs) },
+      { label: 'Open in editor', run: () => openFile(abs, { pin: true, focus: true }) },
+    ]);
+  }
+  // Right-click on a commit in History.
+  function ghCommitMenu(e, c, idx) {
+    const L = G.log;
+    const canUndo = idx === 0 && L && L.unpushed.has(c.sha) && !(G.info && G.info.state);
+    ghMenu(e, [
+      { label: 'Undo commit…', disabled: !canUndo || !!G.busy, run: ghUndo },
+      { label: 'Revert changes in commit', disabled: !!G.busy, run: () => ghRevert(c) },
+      { label: 'Create branch from commit…', disabled: !!G.busy, run: () => ghNewBranch(c.sha) },
+      '-',
+      { label: 'Copy SHA', run: () => window.stage.copy(c.sha) },
+      { label: 'Copy summary', run: () => window.stage.copy(c.summary) },
+      G.info && G.info.webUrl ? { label: 'View on GitHub', run: () => window.open(`${G.info.webUrl}/commit/${c.sha}`) } : null,
+    ]);
+  }
+  // The ⋯ beside the changed-file count.
+  function ghChangesMenu(e) {
+    const i = G.info;
+    const n = i ? i.files.length : 0;
+    ghMenu(e, [
+      { label: 'Stash all changes', disabled: !n || !!G.busy || !!(i && i.state), run: () => ghOp('stash', () => window.stage.git.stash(G.cur)) },
+      { label: 'Discard all changes…', danger: true, disabled: !n || !!G.busy, run: () => ghDiscard(i.files) },
+      '-',
+      { label: 'Include all', disabled: !n, run: () => { G.unchecked.clear(); ghRender(); } },
+      { label: 'Exclude all', disabled: !n, run: () => { for (const f of i.files) G.unchecked.add(f.path); ghRender(); } },
+    ]);
+  }
+  // The ⋯ at the right end of the toolbar.
+  function ghMoreMenu(e) {
+    const i = G.info;
+    ghMenu(e, [
+      i && i.webUrl ? { label: 'View on GitHub', run: () => window.open(i.webUrl) } : null,
+      i && i.webUrl && i.branch && i.upstream ? { label: 'View branch on GitHub', run: () => window.open(`${i.webUrl}/tree/${i.branch.split('/').map(encodeURIComponent).join('/')}`) } : null,
+      i && i.webUrl && i.branch && i.upstream ? { label: 'Create pull request on GitHub', run: () => window.open(`${i.webUrl}/pull/new/${i.branch.split('/').map(encodeURIComponent).join('/')}`) } : null,
+      i && i.webUrl ? '-' : null,
+      { label: 'Show in Explorer', run: () => window.stage.folders.open(G.cur) },
+      { label: 'Open in terminal', run: () => termOpen(null, G.cur) },
+      { label: 'Copy repository path', run: () => window.stage.copy(G.cur) },
+      '-',
+      { label: i && i.remote ? `Fetch ${i.remote}` : 'Fetch', disabled: !i || !i.remote || !!G.busy, run: () => ghNet('fetch') },
+      { label: 'Refresh', run: () => ghRefresh({ log: true }) },
+    ], 'gh-more');
+  }
+
+  // ── Repository menu
+  async function ghRepoMenu() {
+    if (!G.wired) ghWire();
+    const add = el('button', { class: 'btn sm', onclick: () => { closeCtx(); ghAddRepo(); } }, 'Add…');
+    const { list, filter } = ghDrop($('#ghRepoBtn'), {
+      placeholder: 'Filter repositories', headExtra: add,
+      foot: [
+        el('button', { class: 'btn sm', onclick: () => { closeCtx(); ghClone(); } }, 'Clone repository…'),
+        el('button', { class: 'btn sm', onclick: () => { closeCtx(); ghCreateRepo(); } }, 'Create new repository…'),
+      ],
+    });
+    const auto = await ghAutoRepo();
+    if (!list.isConnected) return;
+    const draw = () => {
+      const q = filter.value.trim().toLowerCase();
+      const seen = new Set();
+      const rows = [];
+      const row = (p, tag, removable) => el('button', {
+        class: `menu-item gh-repo${normPath(p) === normPath(G.cur) ? ' active' : ''}`, role: 'menuitem', title: p,
+        onclick: () => { closeCtx(); ghSetRepo(p, tag === 'explorer'); },
+      },
+      el('span', { class: 'grow' }, el('span', { text: baseName(p) }), el('span', { class: 'sub', text: p })),
+      tag === 'explorer' ? el('span', { class: 'tag', text: 'Explorer folder' }) : null,
+      removable ? el('span', { class: 'gh-x', role: 'button', title: 'Remove from this list', 'aria-label': `Remove ${baseName(p)} from this list`, onclick: (e) => { e.stopPropagation(); ghForget(p); draw(); }, text: '×' }) : null);
+      const match = (p) => !q || p.toLowerCase().includes(q);
+      if (auto && match(auto)) { rows.push(el('div', { class: 'menu-section', text: 'Explorer folder' }), row(auto, 'explorer', false)); seen.add(normPath(auto)); }
+      const rest = G.repos.filter((p) => !seen.has(normPath(p)) && match(p));
+      if (rest.length) rows.push(el('div', { class: 'menu-section', text: 'Recent' }), ...rest.map((p) => row(p, null, true)));
+      if (!rows.length) rows.push(el('div', { class: 'gh-none', text: q ? 'No repositories match.' : 'No repositories yet. Add one, clone one, or create one.' }));
+      list.replaceChildren(...rows);
+    };
+    filter.addEventListener('input', draw);
+    draw();
+  }
+  // follow: the Explorer folder's repository was chosen, so the tab follows the Explorer again.
+  function ghSetRepo(p, follow) {
+    G.repo = follow ? null : p || null;
+    store.set('gh.repo', G.repo);
+    if (G.repo) { G.repos = [G.repo, ...G.repos.filter((x) => normPath(x) !== normPath(G.repo))].slice(0, 30); store.set('gh.repos', G.repos); }
+    ghSay(null);
+    ghRefresh();
+  }
+  function ghForget(p) {
+    G.repos = G.repos.filter((x) => normPath(x) !== normPath(p));
+    store.set('gh.repos', G.repos);
+    if (G.repo && normPath(G.repo) === normPath(p)) { G.repo = null; store.set('gh.repo', null); ghRefresh(); }
+  }
+  async function ghAddRepo() {
+    const r = await window.stage.folders.pick(G.cur || explorerRoot());
+    if (!r) return;
+    if (!r.ok) { ghSay(r.error, true); return; }
+    const t = await window.stage.git.top(r.path);
+    if (t.ok) { ghSetRepo(t.repo); return; }
+    if (!t.notRepo) { ghSay(t.error, true); return; }
+    const v = await confirmSheet({
+      title: 'Not a git repository', text: `${r.path} is not a git repository. Create one there?`,
+      buttons: [{ label: 'Create repository', value: 'init', cls: 'primary' }, { label: 'Cancel', value: null }],
+    });
+    if (v) ghInitAt(r.path);
+  }
+  async function ghCreateRepo() {
+    const r = await window.stage.folders.pick(G.cur ? ghDirOf(G.cur) : explorerRoot());
+    if (!r) return;
+    if (!r.ok) { ghSay(r.error, true); return; }
+    ghInitAt(r.path);
+  }
+  async function ghInitAt(dir) {
+    const r = await window.stage.git.init(dir);
+    if (!r.ok) { ghSay(r.error, true); return; }
+    ghSetRepo(r.repo);
+    ghSay(r.existed ? `${baseName(r.repo)} is already a repository.` : `Created a repository in ${r.repo}.`);
+  }
+  // Clone by URL into a chosen folder.
+  function ghCloneSheet() {
+    return new Promise((resolve) => {
+      let done = false;
+      let parent = store.get('gh.cloneDir', null) || (G.cur ? ghDirOf(G.cur) : '');
+      let named = false;
+      const url = el('input', { type: 'text', class: 'gh-ask', placeholder: 'https://github.com/owner/repo.git or git@github.com:owner/repo.git', spellcheck: 'false', 'aria-label': 'Repository URL' });
+      const name = el('input', { type: 'text', class: 'gh-ask', placeholder: 'Folder name', spellcheck: 'false', 'aria-label': 'Folder name' });
+      const where = el('span', { class: 'gh-clone-where grow', text: parent || 'No folder chosen' });
+      const err = el('div', { class: 'form-error' });
+      const guess = () => { if (!named) name.value = url.value.trim().replace(/[\\/]+$/, '').replace(/\.git$/, '').split(/[\\/:]/).pop() || ''; };
+      url.addEventListener('input', guess);
+      name.addEventListener('input', () => { named = !!name.value; });
+      const choose = el('button', { class: 'btn sm', onclick: async () => { const r = await window.stage.folders.pick(parent || undefined); if (r && r.ok) { parent = r.path; where.textContent = parent; } } }, 'Choose…');
+      const go = el('button', {
+        class: 'btn primary', onclick: () => {
+          const u = url.value.trim();
+          if (!u) { err.textContent = 'Enter the repository URL.'; return; }
+          if (!parent) { err.textContent = 'Choose the folder to clone into.'; return; }
+          if (!name.value.trim()) { err.textContent = 'Enter a folder name.'; return; }
+          store.set('gh.cloneDir', parent);
+          finish({ url: u, parent, name: name.value.trim() });
+        },
+      }, 'Clone');
+      const sheet = el('div', { class: 'sheet confirm gh-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Clone a repository' },
+        el('header', {}, el('b', { text: 'Clone a repository' })),
+        el('label', { class: 'gh-field' }, el('span', { class: 'small muted', text: 'Repository URL' }), url),
+        el('div', { class: 'gh-field' }, el('span', { class: 'small muted', text: 'Clone into' }), el('div', { class: 'gh-clone-row' }, where, choose)),
+        el('label', { class: 'gh-field' }, el('span', { class: 'small muted', text: 'Folder name' }), name),
+        err, el('div', { class: 'row' }, go, el('button', { class: 'btn', onclick: () => finish(null) }, 'Cancel')));
+      const ov = el('div', { class: 'overlay confirm', onclick: (e) => { if (e.target === ov) finish(null); } }, sheet);
+      const finish = (v) => { if (done) return; done = true; ov.remove(); resolve(v); };
+      ov._cancel = () => finish(null);
+      for (const i of [url, name]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
+      document.body.append(ov);
+      url.focus();
+    });
+  }
+  async function ghClone() {
+    const v = await ghCloneSheet();
+    if (!v) return;
+    const r = await ghOp('clone', () => window.stage.git.clone(v), { any: true });
+    if (r && r.ok) { ghSetRepo(r.repo); ghSay(`Cloned into ${r.repo}.`); }
+  }
+
+  // ── Branch menu
+  async function ghBranchMenu(mode = 'switch') {
+    if (!G.cur || !G.info) return;
+    const i = G.info;
+    const merge = mode === 'merge';
+    const { list, filter } = ghDrop($('#ghBranchBtn'), {
+      title: merge ? `Merge into ${i.branch}` : null,
+      placeholder: 'Filter branches',
+      headExtra: merge ? null : el('button', { class: 'btn sm', onclick: () => { closeCtx(); ghNewBranch(); } }, 'New branch'),
+      foot: merge || !i.branch ? null : [el('button', { class: 'btn sm grow', onclick: (e) => { e.stopPropagation(); ghBranchMenu('merge'); } }, `Choose a branch to merge into ${i.branch}…`)],
+    });
+    const r = await window.stage.git.branches(G.cur);
+    if (!list.isConnected) return;
+    if (!r.ok) { list.replaceChildren(el('div', { class: 'gh-none', text: r.error })); return; }
+    const locals = new Set(r.local.map((b) => b.name));
+    const draw = () => {
+      const q = filter.value.trim().toLowerCase();
+      const match = (n) => !q || n.toLowerCase().includes(q);
+      const row = (b, remote) => el('button', {
+        class: `menu-item gh-br${b.current ? ' active' : ''}`, role: 'menuitem', disabled: merge && b.current,
+        title: remote ? `${b.name} (on ${b.remote})` : b.upstream ? `${b.name} → ${b.upstream}${b.gone ? ' (gone)' : ''}` : b.name,
+        onclick: () => { closeCtx(); if (merge) ghMerge(b.name); else if (!b.current) ghCheckout(b.name, remote); },
+        oncontextmenu: remote || merge ? null : (e) => { e.preventDefault(); e.stopPropagation(); ghBranchCtx(e, b); },
+      },
+      el('span', { class: 'gh-br-ic', text: b.current ? '✓' : '' }),
+      el('span', { class: 'lbl', text: b.name }),
+      b.ahead || b.behind ? el('span', { class: 'gh-ab', text: `${b.behind ? `↓${b.behind}` : ''}${b.ahead ? `↑${b.ahead}` : ''}` }) : null,
+      el('span', { class: 'sub', text: b.date ? ago(b.date) : '' }));
+      const rows = [];
+      const cur = r.local.find((b) => b.current);
+      const recent = r.recent.map((n) => r.local.find((b) => b.name === n)).filter((b) => b && !b.current && match(b.name));
+      const rs = new Set(recent.map((b) => b.name));
+      const other = r.local.filter((b) => !b.current && !rs.has(b.name) && match(b.name));
+      const remote = r.remote.filter((b) => !locals.has(b.branch) && match(b.name));
+      if (!merge && cur && match(cur.name)) rows.push(el('div', { class: 'menu-section', text: 'Current branch' }), row(cur, false));
+      if (recent.length) rows.push(el('div', { class: 'menu-section', text: 'Recent branches' }), ...recent.map((b) => row(b, false)));
+      if (other.length) rows.push(el('div', { class: 'menu-section', text: merge ? 'Branches' : 'Other branches' }), ...other.map((b) => row(b, false)));
+      if (remote.length) rows.push(el('div', { class: 'menu-section', text: 'Remote branches' }), ...remote.map((b) => row(b, true)));
+      if (!rows.length) rows.push(el('div', { class: 'gh-none', text: q ? 'No branches match.' : 'No other branches.' }));
+      list.replaceChildren(...rows);
+    };
+    filter.addEventListener('input', draw);
+    draw();
+  }
+  function ghBranchCtx(e, b) {
+    const i = G.info;
+    ghMenu(e, [
+      { label: 'Rename…', disabled: !!G.busy, run: () => ghRenameBranch(b) },
+      { label: 'Delete…', danger: true, disabled: b.current || !!G.busy, run: () => ghDeleteBranch(b) },
+      '-',
+      { label: `Merge into ${i && i.branch ? i.branch : 'current branch'}`, disabled: b.current || !!G.busy || !(i && i.branch), run: () => ghMerge(b.name) },
+      { label: 'Create branch from here…', disabled: !!G.busy, run: () => ghNewBranch(b.name) },
+      { label: 'Copy branch name', run: () => window.stage.copy(b.name) },
+    ]);
+  }
+
+  // ── Writes
+  // Runs one write: marks the tab busy, shows git's error, and re-reads the status afterwards.
+  // opts.log also reloads History; opts.quiet(r) keeps an expected failure for the caller to handle.
+  async function ghOp(name, fn, opts = {}) {
+    if (G.busy || (!G.cur && !opts.any)) return null;
+    G.busy = name;
+    G.progress = '';
+    ghSay(null);
+    ghRender();
+    let r;
+    try { r = await fn(); } catch (e) { r = { ok: false, error: e.message }; }
+    G.busy = null;
+    G.progress = '';
+    if (r && !r.ok && r.error !== 'Canceled.' && !(opts.quiet && opts.quiet(r))) ghSay(r.error, true);
+    if (r && r.error === 'Canceled.') ghSay('Canceled.');
+    $('#ghFiles').dataset.sig = '';
+    await ghRefresh({ log: opts.log !== false });
+    if (shown('explorer')) scheduleGit(200);
+    return r;
+  }
+  async function ghCommit() {
+    const i = G.info;
+    if (!i || G.busy) return;
+    const merging = i.state === 'merge';
+    const amend = $('#ghAmend').checked;
+    const files = merging ? i.files : ghIncluded();
+    const paths = files.flatMap((f) => (f.oldPath ? [f.path, f.oldPath] : [f.path]));
+    if (amend && i.upstream && !i.ahead) {
+      const v = await confirmSheet({
+        title: 'Amend a pushed commit?', text: 'The last commit is already on the remote. Amending it rewrites history: pushing afterwards needs a force push, which this tab does not do.',
+        buttons: [{ label: 'Amend anyway', value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
+      });
+      if (!v) return;
+    }
+    const summary = $('#ghSummary').value;
+    const r = await ghOp('commit', () => window.stage.git.commit(G.cur, { summary, description: $('#ghDesc').value, amend, paths }));
+    if (r && r.ok) {
+      $('#ghSummary').value = '';
+      $('#ghDesc').value = '';
+      $('#ghAmend').checked = false;
+      ghSaveDraft();
+      G.unchecked.clear();
+      G.undo = { sha: r.sha, summary: summary.trim() };
+      ghRender();
+    }
+  }
+  async function ghAmendToggle() {
+    const on = $('#ghAmend').checked;
+    if (on && !$('#ghSummary').value.trim() && G.cur) { // start from the last commit's message, as GitHub Desktop does
+      const r = await window.stage.git.log(G.cur, { limit: 1 });
+      const c = r.ok && r.commits[0];
+      if (c && $('#ghAmend').checked && !$('#ghSummary').value.trim()) { $('#ghSummary').value = c.summary; $('#ghDesc').value = c.body || ''; ghSaveDraft(); }
+    }
+    ghRenderCommitBox();
+  }
+  async function ghDiscard(files) {
+    if (!files.length) return;
+    const one = files.length === 1;
+    const v = await confirmSheet({
+      title: one ? 'Discard changes?' : `Discard ${files.length} changes?`,
+      text: `${one ? `Your changes to ${files[0].path} will be lost.` : 'Your changes to these files will be lost.'} New files go to the Recycle Bin.`,
+      buttons: [{ label: 'Discard changes', value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
+    });
+    if (!v) return;
+    ghOp('discard', () => window.stage.git.discard(G.cur, files.map((f) => ({ path: f.path, oldPath: f.oldPath, status: f.status, untracked: f.untracked }))), { log: false });
+  }
+  const ghIgnore = (pattern) => ghOp('ignore', () => window.stage.git.ignore(G.cur, pattern), { log: false });
+  async function ghAbort() {
+    const what = (GH_STATE[G.info && G.info.state] || 'operation').toLowerCase();
+    const v = await confirmSheet({
+      title: `Abort the ${what}?`, text: `Everything goes back to how it was before the ${what} started. Conflict fixes made so far are lost.`,
+      buttons: [{ label: `Abort ${what}`, value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
+    });
+    if (!v) return;
+    await ghOp('abort', () => window.stage.git.abort(G.cur));
+    $('#ghSummary').value = '';
+    $('#ghDesc').value = '';
+    ghSaveDraft();
+    ghRenderCommitBox();
+  }
+  // Fetch / pull / push (push publishes a branch with no upstream). The button cancels while one runs.
+  async function ghNet(op) {
+    const r = await ghOp(op, () => window.stage.git[op](G.cur), { quiet: (x) => x.rejected || x.conflict });
+    if (!r) return;
+    if (r.rejected) ghSay('The push was rejected: the remote has commits you do not have yet. Pull first, then push.', true);
+    else if (r.conflict) ghSetView('changes');
+    else if (r.ok && r.published) ghSay(`Published ${G.info && G.info.branch ? G.info.branch : 'the branch'}.`);
+  }
+  function ghSyncClick() {
+    if (G.busy === 'fetch' || G.busy === 'pull' || G.busy === 'push') { window.stage.git.cancel(G.cur); return; }
+    const s = ghSyncState();
+    if (s.action) ghNet(s.action);
+  }
+  async function ghCheckout(name, remote) {
+    const r = await ghOp('checkout', () => window.stage.git.checkout(G.cur, name, { remote }), { quiet: (x) => x.dirty });
+    if (!r || r.ok || !r.dirty) return;
+    const v = await confirmSheet({
+      title: 'Switch branch?', text: `Your changes would be overwritten by switching to ${name}. Stash them first? You get them back from Stashed changes in the Changes list.`,
+      buttons: [{ label: 'Stash and switch', value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
+    });
+    if (!v) return;
+    await ghOp('checkout', async () => {
+      const s = await window.stage.git.stash(G.cur);
+      if (!s.ok) return s;
+      return window.stage.git.checkout(G.cur, name, { remote });
+    });
+  }
+  async function ghNewBranch(from) {
+    const name = await ghAsk({
+      title: from ? `New branch from ${/^[0-9a-f]{40}$/i.test(from) ? from.slice(0, 7) : from}` : `New branch from ${G.info && G.info.branch ? G.info.branch : 'here'}`,
+      placeholder: 'feature/my-change', ok: 'Create branch',
+    });
+    if (!name) return;
+    ghOp('branch', () => window.stage.git.createBranch(G.cur, name.replace(/\s+/g, '-'), { from: from || null }));
+  }
+  async function ghRenameBranch(b) {
+    const name = await ghAsk({ title: `Rename ${b.name}`, value: b.name, ok: 'Rename' });
+    if (!name || name === b.name) return;
+    ghOp('branch', () => window.stage.git.renameBranch(G.cur, b.name, name.replace(/\s+/g, '-')));
+  }
+  async function ghDeleteBranch(b) {
+    const v = await confirmSheet({
+      title: `Delete ${b.name}?`, text: 'The branch is deleted on this computer only; a copy on the remote stays.',
+      buttons: [{ label: 'Delete', value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
+    });
+    if (!v) return;
+    const r = await ghOp('branch', () => window.stage.git.deleteBranch(G.cur, b.name), { quiet: (x) => x.unmerged });
+    if (!r || r.ok || !r.unmerged) return;
+    const f = await confirmSheet({
+      title: `${b.name} is not merged`, text: 'Its commits are on no other branch. Deleting it anyway loses them.',
+      buttons: [{ label: 'Delete anyway', value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
+    });
+    if (f) ghOp('branch', () => window.stage.git.deleteBranch(G.cur, b.name, { force: true }));
+  }
+  async function ghMerge(name) {
+    const r = await ghOp('merge', () => window.stage.git.merge(G.cur, name), { quiet: (x) => x.conflict });
+    if (!r) return;
+    if (r.conflict) ghSetView('changes');
+    else if (r.ok) ghSay(r.upToDate ? `Already up to date with ${name}.` : `Merged ${name} into ${G.info && G.info.branch ? G.info.branch : 'the current branch'}.`);
+  }
+  async function ghUndo() {
+    const v = await confirmSheet({
+      title: 'Undo the last commit?', text: 'Its changes stay in your working files and its message goes back into the commit box.',
+      buttons: [{ label: 'Undo commit', value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
+    });
+    if (!v) return;
+    const r = await ghOp('undo', () => window.stage.git.undo(G.cur));
+    if (r && r.ok) {
+      G.undo = null;
+      $('#ghSummary').value = r.summary || '';
+      $('#ghDesc').value = r.description || '';
+      ghSaveDraft();
+      ghSetView('changes');
+      ghRenderCommitBox();
+    }
+  }
+  async function ghRevert(c) {
+    const r = await ghOp('revert', () => window.stage.git.revert(G.cur, c.sha), { quiet: (x) => x.conflict });
+    if (r && r.conflict) ghSetView('changes');
+  }
+  async function ghStashRestore() {
+    const ref = G.stash ? G.stash.ref : 'stash@{0}';
+    const r = await ghOp('stash', () => window.stage.git.stashPop(G.cur, ref), { log: false, quiet: (x) => x.conflict });
+    if (r && r.conflict) ghSay('Restoring the stash hit conflicts. Resolve them; the stash is kept until you discard it.', true);
+    if (r && r.ok) { G.sel = null; G.stash = null; ghRefresh(); }
+  }
+  async function ghStashDiscard() {
+    const v = await confirmSheet({
+      title: 'Discard the stash?', text: 'The stashed changes are deleted for good.',
+      buttons: [{ label: 'Discard stash', value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
+    });
+    if (!v) return;
+    const ref = G.stash ? G.stash.ref : 'stash@{0}';
+    const r = await ghOp('stash', () => window.stage.git.stashDrop(G.cur, ref), { log: false });
+    if (r && r.ok) { G.sel = null; G.stash = null; ghRefresh(); }
+  }
+
+  // ── Keyboard in the file lists
+  function ghListKeys(e, box, onMove) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return false;
+    const rows = [...box.querySelectorAll('.gh-file[data-path], .gh-crow, .gh-stashrow')];
+    if (!rows.length) return false;
+    const i = rows.findIndex((r) => r.classList.contains('sel'));
+    const j = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 : e.key === 'ArrowDown' ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1);
+    e.preventDefault();
+    if (j !== i) onMove(rows[j]);
+    return true;
+  }
+
+  function ghWire() {
+    if (G.wired) return;
+    G.wired = true;
+    const stop = (fn) => (e) => { e.stopPropagation(); fn(e); };
+    $('#ghRepoBtn').addEventListener('click', stop(() => ghRepoMenu()));
+    $('#ghBranchBtn').addEventListener('click', stop(() => ghBranchMenu()));
+    $('#ghSyncBtn').addEventListener('click', ghSyncClick);
+    $('#ghMore').addEventListener('click', stop(() => { const r = $('#ghMore').getBoundingClientRect(); ghMoreMenu({ clientX: r.right - 230, clientY: r.bottom + 4 }); }));
+    $('#ghChangesMore').addEventListener('click', stop(() => { const r = $('#ghChangesMore').getBoundingClientRect(); ghChangesMenu({ clientX: r.left, clientY: r.bottom + 4 }); }));
+    for (const b of document.querySelectorAll('.gh-vtab')) b.addEventListener('click', () => ghSetView(b.dataset.ghView));
+    $('#ghAll').addEventListener('change', (e) => {
+      if (!G.info) return;
+      if (e.target.checked) G.unchecked.clear(); else for (const f of G.info.files) G.unchecked.add(f.path);
+      ghRenderFiles();
+      ghRenderCommitBox();
+    });
+    for (const id of ['#ghSummary', '#ghDesc']) $(id).addEventListener('input', () => { ghSaveDraft(); ghRenderCommitBox(); });
+    $('#ghAmend').addEventListener('change', ghAmendToggle);
+    $('#ghCommit').addEventListener('click', ghCommit);
+    for (const id of ['#ghSummary', '#ghDesc']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); if (!$('#ghCommit').disabled) ghCommit(); } });
+    $('#ghFiles').addEventListener('keydown', (e) => {
+      if (e.key === ' ' && G.sel && G.sel.kind === 'file' && !(G.info && G.info.state === 'merge')) {
+        e.preventDefault();
+        const p = G.sel.path;
+        if (G.unchecked.has(p)) G.unchecked.delete(p); else G.unchecked.add(p);
+        ghRenderFiles();
+        ghRenderCommitBox();
+        return;
+      }
+      ghListKeys(e, $('#ghFiles'), (row) => ghSelect(row.classList.contains('gh-stashrow') ? { kind: 'stash' } : { kind: 'file', path: row.dataset.path }));
+    });
+    $('#ghCommits').addEventListener('keydown', (e) => ghListKeys(e, $('#ghCommits'), (row) => { ghSelectCommit(row.dataset.sha); row.scrollIntoView({ block: 'nearest' }); }));
+    $('#ghCFiles').addEventListener('keydown', (e) => ghListKeys(e, $('#ghCFiles'), (row) => { const t = G.view === 'history' ? G.commit : G.stash; if (t) { t.file = row.dataset.path; ghRenderRight(); ghShowSelection(); } }));
+    $('#ghCommits').addEventListener('scroll', () => {
+      const b = $('#ghCommits');
+      if (G.log && G.log.more && !G.log.loading && b.scrollTop + b.clientHeight > b.scrollHeight - 300) ghLoadLog();
+    });
+    const seg = () => { toggle($('#ghSplit'), 'on', G.split); toggle($('#ghUnified'), 'on', !G.split); $('#ghWs').checked = G.ws; };
+    seg();
+    const setSplit = (v) => { G.split = v; store.set('gh.split', v); seg(); if (G.de) G.de.updateOptions({ renderSideBySide: v }); };
+    $('#ghSplit').addEventListener('click', () => setSplit(true));
+    $('#ghUnified').addEventListener('click', () => setSplit(false));
+    $('#ghWs').addEventListener('change', (e) => { G.ws = e.target.checked; store.set('gh.ws', G.ws); if (G.de) G.de.updateOptions({ ignoreTrimWhitespace: G.ws }); });
+    $('#ghEmptyAdd').addEventListener('click', ghAddRepo);
+    $('#ghEmptyClone').addEventListener('click', ghClone);
+    $('#ghEmptyInit').addEventListener('click', ghCreateRepo);
+    window.stage.git.onProgress((p) => {
+      if (!G.busy || !p || !p.line) return;
+      G.progress = p.line;
+      setText($('#ghProgressText'), p.line);
+    });
+    window.addEventListener('focus', () => { if (G.live && !G.busy) ghSchedule(150); });
+    makeResizer($('#ghResizer'), '--gh-left-w', 'ghLeftW', (ev) => ev.clientX - $('#ghLeft').getBoundingClientRect().left, () => 220, () => Math.max(260, window.innerWidth * 0.55));
   }
   // ─────────────────────────────────────────────────────────
 
@@ -4593,12 +5725,22 @@
 
   function setProject(p) {
     S.project = p || null;
-    store.set('project', S.project);
+    if (!W.project) store.set('project', S.project);
+    window.stage.window.setProject(S.project);
     setText($('#projectLabel'), S.project ? baseName(S.project) : 'All projects');
     $('#btnProject').title = S.project || 'All projects';
     closeProjectMenu();
     $('#stage').dataset.sig = '';
     select(S.selected);
+  }
+
+  // A folder chosen in the title-bar picker: a window on "All projects" takes it; a window that already
+  // shows a folder opens the new one in its own window; a window already on it comes to the front.
+  async function chooseFolder(p) {
+    if (S.project && normPath(S.project) === normPath(p)) { closeProjectMenu(); return; }
+    const r = await window.stage.window.openFolder(p, { inPlace: !S.project });
+    if (!r || !r.ok) { showBanner((r && r.error) || 'Could not open the folder.'); return; }
+    if (r.inPlace) setProject(r.path); else closeProjectMenu();
   }
 
   async function openProjectMenu(hint) {
@@ -4614,7 +5756,7 @@
     list.replaceChildren(...S.known.map((k) => el('button', {
       class: `menu-item${S.project && normPath(S.project) === normPath(k.path) ? ' active' : ''}`,
       disabled: !k.exists, title: k.exists ? k.path : 'Folder not found',
-      onclick: () => setProject(k.path),
+      onclick: () => chooseFolder(k.path),
     }, el('span', { class: 'grow' }, el('span', { text: k.name }), el('span', { class: 'sub', text: k.path })), el('span', { class: 'tag', text: kindLabel[k.kind] || k.kind }))));
   }
 
@@ -4646,7 +5788,7 @@
     const r = await window.stage.folders.pick(S.project);
     if (!r) return;
     if (!r.ok) { showBanner(r.error); return; }
-    setProject(r.path);
+    chooseFolder(r.path);
   }
 
   // Settings > Sources: which session sources (VS Code, CLI, SDK) the list and the log show.
@@ -4752,7 +5894,7 @@
       const r = await window.stage.folders.validate($('#pathInput').value);
       if (!r.ok) { $('#pathError').style.color = ''; setText($('#pathError'), r.error); return; }
       $('#pathInput').value = '';
-      setProject(r.path);
+      chooseFolder(r.path);
     });
     $('#projectMenu').querySelector('[data-project=""]').addEventListener('click', () => setProject(null));
     $('#btnOpenVs').addEventListener('click', () => {
@@ -4966,6 +6108,7 @@
       dirty();
     });
     setText($('#projectLabel'), S.project ? baseName(S.project) : 'All projects');
+    if (!A.mode) window.stage.window.setProject(S.project); // main.js finds the window already on a folder
     renderSources();
     // Approvals bridge: current state, and the first-run offer's buttons.
     $('#btnBridgeOn').onclick = () => setBridge(true);
@@ -5044,6 +6187,11 @@
     editor: () => ({ loaded: !!E.monaco, file: S.ui && S.ui.file, docs: [...E.docs.values()].map((d) => ({ path: d.path, kind: d.kind, dirty: d.dirty, eol: d.eol, conflict: d.conflict, missing: d.missing })) }),
     type: (text) => { if (E.editor) E.editor.trigger('cas', 'type', { text }); },
     text: () => (E.editor && E.editor.getModel() ? E.editor.getValue() : null),
+    github: {
+      open: openGithubTab, close: closeGithubTab, refresh: ghRefresh, setRepo: ghSetRepo, view: ghSetView,
+      select: (p) => ghSelect({ kind: 'file', path: p }), commit: ghCommit, branchMenu: ghBranchMenu, repoMenu: ghRepoMenu,
+      state: () => ({ repo: G.cur, pinned: G.repo, branch: G.info && G.info.branch, files: G.info ? G.info.files.map((f) => `${f.status} ${f.path}`) : null, view: G.view, sel: G.sel, busy: G.busy, msg: G.msg, error: G.infoError, commits: G.log ? G.log.commits.length : null, commit: G.commit && G.commit.sha, diff: G.models ? G.models.path : null, diffShown: !$('#ghDiffHost').hidden }),
+    },
     terminal: {
       list: () => T.groups.map((g) => ({ active: g === T.active, panes: g.panes.map((p) => ({ id: p.id, shell: p.shell, cwd: p.cwd, exited: p.exited, focus: g.focus === p, cols: p.xt.cols, rows: p.xt.rows, w: p.host.offsetWidth })) })),
       create: () => termNew(), split: () => termSplit(), kill: (id) => termKill(id ? T.byId.get(id) : termFocused()), toggle: termToggle,

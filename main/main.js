@@ -18,6 +18,7 @@ const { Notifier } = require('./notify');
 const { Explorer } = require('./explorer');
 const { Bridge } = require('./bridge');
 const { Terminals } = require('./terminal');
+const { Git } = require('./git');
 const { Usage } = require('./usage');
 
 // The app used to be called Claude Agent Stage. Its data folder moves once to the new name:
@@ -49,8 +50,12 @@ const APP_ID = app.isPackaged ? 'com.bantu2u.claude-dev-tool' : 'com.bantu2u.cla
 app.setAppUserModelId(APP_ID);
 const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
 
-let win = null;
+let win = null; // the primary main window: tray, toasts and a second launch bring this one up
 let agentsWin = null; // the Agents view in its own window, at most one
+// Main windows' project filters (webContents id -> folder), reported by each page. Choosing a folder
+// another window already shows focuses that window instead of opening a duplicate.
+const winProject = new Map();
+const mainWindows = () => pages().filter((w) => w !== agentsWin);
 const pages = () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
 let tray = null;
 let quitting = false;
@@ -125,6 +130,8 @@ const selfUpdate = new SelfUpdate();
 const vscode = new VsCode(() => config.vscode);
 const attachments = new Attachments(USER_DIR);
 const explorer = new Explorer(() => config, (p) => folders.validate(p));
+// The GitHub tab's git commands (main/git.js), shared by every window.
+const git = new Git();
 const toPage = (ch) => (payload) => { for (const w of pages()) w.webContents.send(ch, payload); };
 chats.on('chat', toPage('chat:event'));
 chats.on('permission', toPage('chat:permission'));
@@ -152,7 +159,19 @@ selfUpdate.on('status', toPage('app-update:status'));
 vscode.on('status', toPage('vscode:status'));
 vscode.on('progress', toPage('vscode:progress'));
 vscode.on('installed', toPage('vscode:installed'));
-explorer.on('changed', toPage('explorer:changed'));
+// File-tree watchers, one per window: two windows on different folders must not steal one watcher
+// from each other. The shared `explorer` serves the stateless calls (list, read, write, git).
+const explorerWatchers = new Map(); // webContents id -> Explorer
+function explorerFor(wc) {
+  let x = explorerWatchers.get(wc.id);
+  if (x) return x;
+  x = new Explorer(() => config, (p) => folders.validate(p));
+  x.on('changed', (ev) => { if (!wc.isDestroyed()) wc.send('explorer:changed', ev); });
+  explorerWatchers.set(wc.id, x);
+  const id = wc.id;
+  wc.once('destroyed', () => { x.unwatch(); explorerWatchers.delete(id); });
+  return x;
+}
 // Title-bar usage meter: polled every minute, and re-read soon after a turn ends or limits move.
 const usage = new Usage(chats);
 usage.on('update', toPage('usage:update'));
@@ -182,7 +201,7 @@ function snapshot() {
 function registerIpc() {
   ipcMain.handle('init', () => ({ ...publicConfig(), snapshot: snapshot() }));
 
-  ipcMain.handle('folders:pick', (_e, def) => folders.pick(win, def));
+  ipcMain.handle('folders:pick', (e, def) => folders.pick(BrowserWindow.fromWebContents(e.sender) || win, def));
   ipcMain.handle('folders:validate', (_e, p) => folders.validate(p));
   ipcMain.handle('folders:known', () => folders.known());
   ipcMain.handle('folders:open', (_e, p) => {
@@ -242,9 +261,35 @@ function registerIpc() {
   ipcMain.handle('clipboard:read', () => clipboard.readText()); // the terminal's paste
 
   // Taskbar flash while an approval waits and the window is in the background; focus clears it.
-  ipcMain.handle('window:attention', (_e, on) => {
-    if (win && !win.isDestroyed() && !win.isFocused()) win.flashFrame(!!on);
+  ipcMain.handle('window:attention', (e, on) => {
+    const w = BrowserWindow.fromWebContents(e.sender);
+    if (w && !w.isDestroyed() && !w.isFocused()) w.flashFrame(!!on);
   });
+
+  // ───── Folder windows ────────────────────────────────────────────────────
+  // Each main window reports its project filter, so a folder already showing can be found.
+  ipcMain.handle('window:setProject', (e, p) => {
+    if (p) winProject.set(e.sender.id, String(p)); else winProject.delete(e.sender.id);
+    return true;
+  });
+  // The title-bar picker chose a folder. Another window already on it comes to the front; a window on
+  // "All projects" takes the folder itself (inPlace); otherwise the folder opens in a new window.
+  ipcMain.handle('window:openFolder', (e, p, opts) => {
+    const v = folders.validate(p);
+    if (!v.ok) return v;
+    const norm = (x) => String(x || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    const other = mainWindows().find((w) => w.webContents.id !== e.sender.id && norm(winProject.get(w.webContents.id)) === norm(v.path));
+    if (other) {
+      if (other.isMinimized()) other.restore();
+      other.show();
+      other.focus();
+      return { ok: true, focused: true, path: v.path };
+    }
+    if ((opts || {}).inPlace) return { ok: true, inPlace: true, path: v.path };
+    createWindow(v.path);
+    return { ok: true, opened: true, path: v.path };
+  });
+  // ─────────────────────────────────────────────────────────
   // The Settings menu's notification switches; config.json "notify" holds the defaults.
   ipcMain.handle('notify:prefs', (_e, p) => { notifier.setPrefs(p); return true; });
 
@@ -299,10 +344,47 @@ function registerIpc() {
   ipcMain.handle('explorer:stat', safe((p) => explorer.stat(p)));
   ipcMain.handle('explorer:write', safe((req) => explorer.write(req || {})));
   ipcMain.handle('explorer:gitStatus', safe((root) => explorer.gitStatus(root)));
-  ipcMain.handle('explorer:watch', safe((root) => explorer.watch(root)));
-  ipcMain.handle('explorer:unwatch', safe(() => explorer.unwatch()));
+  ipcMain.handle('explorer:watch', async (e, root) => { try { return explorerFor(e.sender).watch(root); } catch (err) { return { ok: false, error: err.message }; } });
+  ipcMain.handle('explorer:unwatch', async (e) => { try { return explorerFor(e.sender).unwatch(); } catch (err) { return { ok: false, error: err.message }; } });
   ipcMain.handle('explorer:openVs', safe((p) => explorer.openVs(p)));
   ipcMain.handle('explorer:reveal', safe((p) => explorer.reveal(p)));
+
+  // ───── GitHub tab (main/git.js) ────────────────────────────────────────────────────
+  // Read calls and writes answer { ok, ... }. Fetch / pull / push / clone stream git's progress lines to
+  // the window that asked, as git:progress { repo, op, line }.
+  const progressTo = (wc, repo, op) => (line) => { if (!wc.isDestroyed()) wc.send('git:progress', { repo, op, line }); };
+  ipcMain.handle('git:top', safe((p) => git.top(p)));
+  ipcMain.handle('git:info', safe((repo) => git.info(repo)));
+  ipcMain.handle('git:diff', safe((repo, req) => git.diff(repo, req || {})));
+  ipcMain.handle('git:log', safe((repo, opts) => git.log(repo, opts || {})));
+  ipcMain.handle('git:commitFiles', safe((repo, sha) => git.commitFiles(repo, sha)));
+  ipcMain.handle('git:branches', safe((repo) => git.branches(repo)));
+  ipcMain.handle('git:stashList', safe((repo) => git.stashList(repo)));
+  ipcMain.handle('git:stashFiles', safe((repo, ref) => git.stashFiles(repo, ref)));
+  ipcMain.handle('git:commit', safe((repo, req) => git.commit(repo, req || {})));
+  ipcMain.handle('git:discard', safe((repo, files) => git.discard(repo, Array.isArray(files) ? files : [])));
+  ipcMain.handle('git:ignore', safe((repo, pattern) => git.ignore(repo, pattern)));
+  ipcMain.handle('git:markResolved', safe((repo, paths) => git.markResolved(repo, Array.isArray(paths) ? paths : [])));
+  ipcMain.handle('git:abort', safe((repo) => git.abort(repo)));
+  ipcMain.handle('git:checkout', safe((repo, name, opts) => git.checkout(repo, name, opts || {})));
+  ipcMain.handle('git:createBranch', safe((repo, name, opts) => git.createBranch(repo, name, opts || {})));
+  ipcMain.handle('git:renameBranch', safe((repo, from, to) => git.renameBranch(repo, from, to)));
+  ipcMain.handle('git:deleteBranch', safe((repo, name, opts) => git.deleteBranch(repo, name, opts || {})));
+  ipcMain.handle('git:merge', safe((repo, name) => git.merge(repo, name)));
+  ipcMain.handle('git:stash', safe((repo, msg) => git.stash(repo, msg)));
+  ipcMain.handle('git:stashPop', safe((repo, ref) => git.stashPop(repo, ref)));
+  ipcMain.handle('git:stashDrop', safe((repo, ref) => git.stashDrop(repo, ref)));
+  ipcMain.handle('git:undo', safe((repo) => git.undoLastCommit(repo)));
+  ipcMain.handle('git:revert', safe((repo, sha) => git.revert(repo, sha)));
+  ipcMain.handle('git:init', safe((dir) => git.init(dir)));
+  ipcMain.handle('git:cancel', safe((repo) => git.cancel(repo)));
+  for (const op of ['fetch', 'pull', 'push']) {
+    ipcMain.handle(`git:${op}`, async (e, repo) => { try { return await git[op](repo, { onProgress: progressTo(e.sender, repo, op) }); } catch (err) { return { ok: false, error: err.message }; } });
+  }
+  ipcMain.handle('git:clone', async (e, { url, parent, name } = {}) => {
+    try { return await git.clone(url, parent, name, { onProgress: progressTo(e.sender, null, 'clone') }); } catch (err) { return { ok: false, error: err.message }; }
+  });
+  // ─────────────────────────────────────────────────────────
 
   // Integrated terminal (main/terminal.js): shells belong to the window that asked for them.
   ipcMain.handle('term:create', async (e, opts) => { try { return terminals.create(e.sender, opts || {}); } catch (err) { return { ok: false, error: err.message }; } });
@@ -327,9 +409,18 @@ function loadBounds() {
   try { return JSON.parse(fs.readFileSync(boundsPath, 'utf8')); } catch { return { width: 1440, height: 900 }; }
 }
 
-function createWindow() {
-  const b = loadBounds();
-  win = new BrowserWindow({
+// The first main window is the primary (`win`): it restores window.json and the saved project filter.
+// A folder chosen in the title-bar picker opens a further main window on that folder (?project=path),
+// cascaded from the window in front; only the primary saves its bounds or hides to the tray.
+function createWindow(project = null) {
+  const primary = !win || win.isDestroyed();
+  let b = loadBounds();
+  if (!primary) {
+    const from = BrowserWindow.getFocusedWindow() || win;
+    const r = from.getNormalBounds();
+    b = { x: r.x + 30, y: r.y + 30, width: r.width, height: r.height };
+  }
+  const w = new BrowserWindow({
     ...b,
     minWidth: 380,
     minHeight: 520,
@@ -348,12 +439,13 @@ function createWindow() {
       sandbox: true,
     },
   });
-  if (b.maximized) win.maximize();
+  if (primary) win = w;
+  if (primary && b.maximized) w.maximize();
   // The portable exe runs from a temp folder that changes every build; point a taskbar pin at the
   // portable exe itself so it keeps working after a rebuild.
   const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
   if (process.platform === 'win32' && portableExe) {
-    win.setAppDetails({
+    w.setAppDetails({
       appId: APP_ID,
       relaunchCommand: `"${portableExe}"`,
       relaunchDisplayName: 'Claude Dev Tool',
@@ -361,48 +453,54 @@ function createWindow() {
       appIconIndex: 0,
     });
   }
-  win.once('ready-to-show', () => win.show());
-  if (process.env.CAS_SCREENSHOT) devScreenshot(win);
-  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  w.once('ready-to-show', () => w.show());
+  if (primary && process.env.CAS_SCREENSHOT) devScreenshot(w);
+  const page = path.join(__dirname, '..', 'renderer', 'index.html');
+  if (project) w.loadFile(page, { query: { project } }); else w.loadFile(page);
 
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  w.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
 
   // Ctrl +/−/0 go to the page instead of the default menu's whole-window zoom: the page zooms the
   // Agents view when it is showing and asks for the window zoom otherwise (page:zoom).
   // Ctrl+W, Ctrl+T and Ctrl+1…9 are tab shortcuts (stage:key). They are taken here, before the default
   // menu sees them, because its Window > Close item would otherwise close the window on Ctrl+W.
-  win.webContents.on('before-input-event', (e, input) => {
+  w.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown' || !input.control || input.alt) return;
     const dir = { '=': 'in', '+': 'in', '-': 'out', '_': 'out', '0': 'reset' }[input.key];
     if (dir) {
       e.preventDefault();
-      win.webContents.send('stage:zoom', dir);
+      w.webContents.send('stage:zoom', dir);
       return;
     }
     if (input.shift || input.meta) return;
-    if (termFocused.has(win.webContents.id)) return; // a focused terminal's shell gets these keys
+    if (termFocused.has(w.webContents.id)) return; // a focused terminal's shell gets these keys
     const k = String(input.key || '').toLowerCase();
     const cmd = k === 'w' ? 'close-tab' : k === 't' ? 'new-session' : /^[1-9]$/.test(k) ? `tab:${k}` : null;
     if (!cmd) return;
     e.preventDefault();
-    win.webContents.send('stage:key', cmd);
+    w.webContents.send('stage:key', cmd);
   });
 
-  win.on('close', (e) => {
+  w.on('close', (e) => {
+    if (w !== win) return; // a folder window just closes
     try {
-      fs.writeFileSync(boundsPath, JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() }));
+      fs.writeFileSync(boundsPath, JSON.stringify({ ...w.getNormalBounds(), maximized: w.isMaximized() }));
     } catch { /* non-fatal */ }
     if (!quitting && (config.ui || {}).minimizeToTray && tray) {
       e.preventDefault();
-      win.hide();
+      w.hide();
     }
   });
-  win.on('focus', () => { win.flashFrame(false); updates.onFocus(); vscode.onFocus(); usage.onFocus(); });
-  win.on('closed', () => { win = null; explorer.unwatch(); });
+  w.on('focus', () => { w.flashFrame(false); updates.onFocus(); vscode.onFocus(); usage.onFocus(); });
+  const wcId = w.webContents.id;
+  w.on('closed', () => {
+    winProject.delete(wcId);
+    if (win === w) win = mainWindows()[0] || null; // another main window takes over as primary
+  });
 }
 
 // The Agents view in its own window: the same page in "agents mode" (?view=agents&session=key). One
@@ -507,7 +605,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', () => {
     quitting = true;
     watcher.stop();
-    explorer.unwatch();
+    for (const x of explorerWatchers.values()) x.unwatch();
     bridge.stop();
     chats.closeAll();
     flutter.stopAll();
