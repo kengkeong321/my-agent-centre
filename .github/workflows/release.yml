@@ -2,8 +2,13 @@
 # kengkeong321/my-agent-centre-releases repo (build.publish in package.json). Installed copies of the app
 # read that repo's latest.yml (main/selfupdate.js), download the new setup and install it on restart.
 #
-# Version: major.minor come from package.json (edit by hand for a big release); the patch number is
-# this workflow's run number, so every release is higher than the last. Nothing is committed back.
+# Version: major.minor come from package.json (edit by hand for a big release); the patch number is the
+# next free one for that major.minor in the releases repo, so bumping package.json to 2.1.0 publishes
+# 2.1.0, then 2.1.1, 2.1.2, ... Nothing is committed back.
+#
+# Notes: the commit subjects since the previous release. Each release body ends with a hidden
+# "<!-- source: <sha> -->" marker naming the commit it was built from, and the next run lists the
+# commits after it. Without a marker it falls back to the newest git tag (v2.0.0 for the first 2.1).
 #
 # Needs the secret RELEASES_TOKEN: a fine-grained token with Contents: Read and write on
 # my-agent-centre-releases only.
@@ -27,6 +32,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # history and tags for the release notes
 
       - uses: actions/setup-node@v4
         with:
@@ -37,9 +44,18 @@ jobs:
 
       - name: Set version
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
           base=$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')")
-          npm version "$base.${{ github.run_number }}" --no-git-tag-version
+          last=-1
+          for t in $(gh release list --repo kengkeong321/my-agent-centre-releases --limit 200 \
+              --json tagName --jq '.[].tagName' | tr -d '\r'); do
+            p=${t#"v$base."}
+            if [[ $t == "v$base."* && $p =~ ^[0-9]+$ ]] && (( p > last )); then last=$p; fi
+          done
+          # --allow-same-version: package.json already says x.y.0 for the first release of a minor.
+          npm version "$base.$((last + 1))" --no-git-tag-version --allow-same-version
           echo "Building $(node -p "require('./package.json').version")"
 
       # electron-builder 26 uploads the setup and its blockmap in parallel, and each upload builds its own
@@ -54,8 +70,24 @@ jobs:
         run: |
           tag="v$(node -p "require('./package.json').version")"
           repo=kengkeong321/my-agent-centre-releases
-          gh release view "$tag" --repo "$repo" > /dev/null 2>&1 \
-            || gh release create "$tag" --repo "$repo" --title "${tag#v}" --notes ""
+          if gh release view "$tag" --repo "$repo" > /dev/null 2>&1; then exit 0; fi
+
+          prev=$(gh release list --repo "$repo" --limit 1 --json tagName --jq '.[0].tagName' | tr -d '\r')
+          from=""
+          if [ -n "$prev" ]; then
+            from=$(gh release view "$prev" --repo "$repo" --json body --jq .body \
+              | sed -n 's/.*<!-- source: \([0-9a-f]\{40\}\) -->.*/\1/p' | head -1)
+          fi
+          if [ -z "$from" ] || ! git cat-file -e "$from^{commit}" 2> /dev/null; then
+            from=$(git describe --tags --abbrev=0 --exclude "$tag" 2> /dev/null || true)
+          fi
+
+          notes="$RUNNER_TEMP/notes.md"
+          if [ -n "$from" ]; then log=$(git log --no-merges --format='- %s (%h)' "$from..HEAD")
+          else log=$(git log --no-merges --format='- %s (%h)' -n 20); fi
+          printf '## Changes\n\n%s\n\n<!-- source: %s -->\n' "${log:-- No code changes.}" "$GITHUB_SHA" > "$notes"
+          cat "$notes"
+          gh release create "$tag" --repo "$repo" --title "${tag#v}" --notes-file "$notes"
 
       - name: Build and publish installer
         run: npx electron-builder --win nsis --publish always
