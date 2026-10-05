@@ -42,6 +42,21 @@ jobs:
           npm version "$base.${{ github.run_number }}" --no-git-tag-version
           echo "Building $(node -p "require('./package.json').version")"
 
+      # electron-builder 26 uploads the setup and its blockmap in parallel, and each upload builds its own
+      # GitHub publisher (PublishManager checks its cache before an await and fills it after). Both find no
+      # release and both POST one; the loser gets 422 "Published releases must have a valid tag" and the run
+      # fails with latest.yml never uploaded. Creating the release first means both publishers find it and
+      # only upload. electron-builder accepts an existing published release for 2 hours after publishing.
+      - name: Create GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          tag="v$(node -p "require('./package.json').version")"
+          repo=kengkeong321/my-agent-centre-releases
+          gh release view "$tag" --repo "$repo" > /dev/null 2>&1 \
+            || gh release create "$tag" --repo "$repo" --title "${tag#v}" --notes ""
+
       - name: Build and publish installer
         run: npx electron-builder --win nsis --publish always
         env:
