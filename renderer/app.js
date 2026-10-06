@@ -107,7 +107,7 @@
   if (A.gh) document.body.classList.add('github-window');
   // Folder window: a further main window opened on one folder (?project=path) from the title-bar picker.
   // It starts on that folder and never saves its filter, so the primary window restores its own.
-  const W = (() => { const q = new URLSearchParams(location.search); return { project: q.get('project') || null, newSession: q.get('new') === '1' }; })();
+  const W = (() => { const q = new URLSearchParams(location.search); return { project: q.get('project') || null, newSession: q.get('new') === '1', session: q.get('session') || null }; })();
 
   const S = {
     info: null,
@@ -310,7 +310,7 @@
     // One row per session: status dot, title, folder, age. Clicking opens it as a tab and closes the pop-up.
     sync(box, list, (it) => it.s.key, () => {
       const b = el('button', {
-        class: 'session-item', onclick: () => { select(b.dataset.k); showChatTab(); closeMenus(); },
+        class: 'session-item', onclick: () => openSessionRow(b.dataset.k),
         oncontextmenu: (e) => { e.preventDefault(); sessionMenu(e, b.dataset.k); },
       },
         el('span', { class: 'dot' }), el('span', { class: 'title' }), el('span', { class: 'appr', hidden: true, text: 'Approve' }),
@@ -331,6 +331,21 @@
       setText(node.querySelector('.age'), ago(s.lastTs));
       node.title = `${s.project || ''}${s.project ? ' · ' : ''}${(SOURCES.find((x) => x.id === s.source) || { label: s.source }).label} · ${timeAgo(s.lastTs)}`;
     });
+  }
+
+  // A row from another folder than the one on screen (the window's folder, else the open session's or the
+  // New session screen's) opens in that folder's window, like the New session screen's folder choice.
+  async function openSessionRow(key) {
+    closeMenus();
+    const s = S.sessions.get(key);
+    const cur = curSession();
+    const here = S.project || (cur && cur.project) || C.newFor;
+    if (!A.solo && s && s.project && here && normPath(s.project) !== normPath(here)) {
+      const r = await window.stage.window.openFolder(s.project, { session: key });
+      if (r && r.ok) return;
+    }
+    select(key);
+    showChatTab();
   }
 
   // Stage: one session as a tree/grid of characters, or an overview tile per session. The plan and SQL
@@ -6403,6 +6418,8 @@
     }
     // Opened from the New session screen's folder choice (?new=1): start on this folder's New session.
     if (W.newSession && W.project && !A.solo) startNewIn(W.project);
+    // Opened from a sessions-menu row in another folder (?session=<key>): start on that session.
+    if (W.session && !A.solo) { select(W.session); showChatTab(); }
     renderPanel();
     initUsage();
     dirty();

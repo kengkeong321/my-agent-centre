@@ -293,7 +293,8 @@ function registerIpc() {
   });
   // The title-bar picker chose a folder. Another window already on it comes to the front; a window on
   // "All projects" takes the folder itself (inPlace); otherwise the folder opens in a new window.
-  // newSession (the New session screen's folder choice) lands that window on its New session screen.
+  // newSession (the New session screen's folder choice) lands that window on its New session screen;
+  // session (a sessions-menu row from another folder) lands it on that session.
   ipcMain.handle('window:openFolder', (e, p, opts) => {
     const o = opts || {};
     const v = folders.validate(p);
@@ -305,10 +306,11 @@ function registerIpc() {
       other.show();
       other.focus();
       if (o.newSession) other.webContents.send('stage:key', 'new-session');
+      if (o.session) other.webContents.send('stage:focus-session', { key: String(o.session) });
       return { ok: true, focused: true, path: v.path };
     }
     if (o.inPlace) return { ok: true, inPlace: true, path: v.path };
-    createWindow(v.path, { newSession: !!o.newSession });
+    createWindow(v.path, { newSession: !!o.newSession, session: o.session ? String(o.session) : null });
     return { ok: true, opened: true, path: v.path };
   });
   // ─────────────────────────────────────────────────────────
@@ -522,8 +524,8 @@ function createWindow(project = null, opts = {}) {
   w.once('ready-to-show', () => w.show());
   if (primary && process.env.CAS_SCREENSHOT && process.env.CAS_WINDOW !== 'github') devScreenshot(w);
   const page = path.join(__dirname, '..', 'renderer', 'index.html');
-  // ?new=1 opens the folder window on its New session screen.
-  if (project) w.loadFile(page, { query: opts.newSession ? { project, new: '1' } : { project } }); else w.loadFile(page);
+  // ?new=1 opens the folder window on its New session screen; ?session=<key> opens it on that session.
+  if (project) w.loadFile(page, { query: { project, ...(opts.newSession ? { new: '1' } : {}), ...(opts.session ? { session: opts.session } : {}) } }); else w.loadFile(page);
 
   w.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
