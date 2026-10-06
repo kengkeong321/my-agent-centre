@@ -149,6 +149,7 @@ contextBridge.exposeInMainWorld('stage', {
   git: {
     top: call('git:top'),
     info: call('git:info'),
+    aheadBehind: call('git:aheadBehind'),
     diff: call('git:diff'),
     log: call('git:log'),
     commitFiles: call('git:commitFiles'),

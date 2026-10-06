@@ -4524,9 +4524,8 @@
     small.hidden = !has;
     if (!has) { me.replaceChildren(); small.replaceChildren(); return; }
     const who = `${i.userName || '(no user.name)'} <${i.userEmail || 'no user.email'}>`;
-    me.title = login ? `Committing as ${who} · open github.com/${login}` : `Committing as ${who}`;
+    me.title = `Committing as ${who}`;
     me.dataset.login = login || '';
-    me.disabled = !login;
     me.replaceChildren(ghAv(i.userEmail, i.userName, 26));
     small.title = `Committing as ${who}`;
     small.replaceChildren(ghAv(i.userEmail, i.userName, 22));
@@ -5058,17 +5057,24 @@
     if (r.bottom > window.innerHeight) m.style.top = `${Math.max(4, window.innerHeight - r.height - 4)}px`;
   }
   // A drop-down under a toolbar button: a filter box, a list, and a footer.
-  function ghDrop(btn, { title, placeholder, headExtra, foot }) {
+  // dock: an element the drop-down covers exactly instead (GitHub Desktop's repository list over the sidebar).
+  function ghDrop(btn, { title, placeholder, headExtra, foot, dock }) {
     closeCtx();
     closeMenus();
     const r = btn.getBoundingClientRect();
+    const d = dock && dock.getBoundingClientRect();
+    const docked = d && d.width > 0 && d.height > 0;
     const filter = el('input', { type: 'search', class: 'gh-drop-filter', placeholder: placeholder || 'Filter', 'aria-label': placeholder || 'Filter', spellcheck: 'false' });
     const list = el('div', { class: 'gh-drop-list' }, el('div', { class: 'gh-none', text: 'Loading…' }));
-    const m = el('div', { class: 'menu ctx gh-m gh-drop', role: 'dialog', 'aria-label': title || 'Menu', style: `left:${Math.round(r.left)}px;top:${Math.round(r.bottom + 4)}px` },
+    const style = docked
+      ? `left:${Math.round(d.left)}px;top:${Math.round(d.top)}px;width:${Math.round(d.width)}px;height:${Math.round(d.height)}px`
+      : `left:${Math.round(r.left)}px;top:${Math.round(r.bottom + 4)}px`;
+    const m = el('div', { class: `menu ctx gh-m gh-drop${docked ? ' gh-docked' : ''}`, 'data-for': btn.id, role: 'dialog', 'aria-label': title || 'Menu', style },
       title ? el('div', { class: 'menu-section', text: title }) : null,
       el('div', { class: 'gh-drop-head' }, filter, headExtra || null), list, foot ? el('div', { class: 'gh-drop-foot' }, ...foot) : null);
     document.body.append(m);
-    ghClamp(m);
+    if (docked) window.addEventListener('resize', () => m.remove(), { once: true }); // the sidebar it covers moved
+    else ghClamp(m);
     filter.focus();
     filter.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); const first = list.querySelector('.menu-item:not([disabled])'); if (first) first.click(); }
@@ -5181,16 +5187,44 @@
   }
 
   // ── Repository menu
+  // Commits to pull / push per repository, from each one's last fetch: normPath → { behind, ahead }.
+  const GAB = {};
+  function ghAbLoad(paths) {
+    const list = [...new Set(paths.filter(Boolean))];
+    if (!list.length) return Promise.resolve();
+    return window.stage.git.aheadBehind(list).then((r) => { if (r && r.ok) for (const [p, v] of Object.entries(r.map)) GAB[normPath(p)] = v; }).catch(() => {});
+  }
+  // The ↓ / ↑ pill on a repository row, or null when it is in step with its upstream.
+  function ghAb(p) {
+    const cur = G.info && normPath(p) === normPath(G.cur);
+    const v = cur ? G.info : GAB[normPath(p)];
+    if (!v || (!v.behind && !v.ahead)) return null;
+    const t = [v.behind ? `↓${v.behind}` : '', v.ahead ? `↑${v.ahead}` : ''].filter(Boolean).join(' ');
+    const tip = [v.behind ? `${v.behind} commit${v.behind === 1 ? '' : 's'} to pull` : '', v.ahead ? `${v.ahead} commit${v.ahead === 1 ? '' : 's'} to push` : ''].filter(Boolean).join(', ');
+    return el('span', { class: 'gh-counts', title: tip, text: t });
+  }
+  // Whether a local clone is a private GitHub repository, when the account's list is loaded.
+  function ghPrivate(p) {
+    if (!GR.data) return false;
+    const n = normPath(p);
+    for (const g of GR.data.groups) for (const r of g.repos) { const l = GR.local[r.fullName.toLowerCase()]; if (l && normPath(l) === n) return !!r.private; }
+    return false;
+  }
   async function ghRepoMenu() {
     if (!G.wired) ghWire();
-    const add = el('button', { class: 'btn sm', onclick: () => { closeCtx(); ghAddRepo(); } }, 'Add…');
-    const { list, filter } = ghDrop($('#ghRepoBtn'), {
-      placeholder: 'Filter repositories', headExtra: add,
-      foot: [
-        el('button', { class: 'btn sm', onclick: () => { closeCtx(); ghClone(); } }, 'Clone repository…'),
-        el('button', { class: 'btn sm', onclick: () => { closeCtx(); ghCreateRepo(); } }, 'Create new repository…'),
-      ],
-    });
+    const add = el('button', {
+      class: 'btn sm', 'aria-haspopup': 'true',
+      onclick: (e) => {
+        e.stopPropagation();
+        const r = e.currentTarget.getBoundingClientRect();
+        ghMenu({ clientX: r.left, clientY: r.bottom + 2 }, [
+          { label: 'Clone repository…', run: () => ghClone() },
+          { label: 'Create new repository…', run: () => ghCreateRepo() },
+          { label: 'Add existing repository…', run: () => ghAddRepo() },
+        ]);
+      },
+    }, 'Add ▾');
+    const { list, filter } = ghDrop($('#ghRepoBtn'), { placeholder: 'Filter', headExtra: add, dock: $('#ghLeft') });
     const auto = await ghAutoRepo();
     if (!list.isConnected) return;
     const draw = () => {
@@ -5202,8 +5236,10 @@
         class: `menu-item gh-repo${normPath(p) === normPath(G.cur) ? ' active' : ''}`, role: 'menuitem', title: p,
         onclick: () => { closeCtx(); ghSetRepo(p, tag === 'explorer'); },
       },
-      el('span', { class: 'grow' }, el('span', { text: baseName(p) }), el('span', { class: 'sub', text: p })),
+      el('span', { class: `ic ${ghPrivate(p) ? 'lock' : 'repo'}` }),
+      el('span', { class: 'grow', text: baseName(p) }),
       tag === 'explorer' ? el('span', { class: 'tag', text: 'Explorer folder' }) : null,
+      ghAb(p),
       removable ? el('span', { class: 'gh-x', role: 'button', title: 'Remove from this list', 'aria-label': `Remove ${baseName(p)} from this list`, onclick: (e) => { e.stopPropagation(); ghForget(p); draw(); }, text: '×' }) : null);
       const match = (p) => !q || p.toLowerCase().includes(q);
       if (auto && match(auto)) { rows.push(el('div', { class: 'menu-section', text: 'Explorer folder' }), row(auto, 'explorer', false)); seen.add(normPath(auto)); }
@@ -5215,7 +5251,8 @@
     };
     filter.addEventListener('input', draw);
     draw();
-    ghRemoteLoad(false, [auto, ...G.repos]).then(draw);
+    ghAbLoad([auto, ...G.repos]).then(draw);
+    ghRemoteLoad(false, [auto, ...G.repos]).then(() => { draw(); return ghAbLoad(Object.values(GR.local)); }).then(draw);
   }
 
   // ── All of the GitHub account's repositories (main/github-repos.js), below Recent in the repository menu.
@@ -5245,24 +5282,32 @@
       if (r && r.ok) GR.data = r; else { GR.data = null; GR.error = (r && r.error) || 'Could not load GitHub repositories.'; }
     } catch (e) { GR.error = e.message; } finally { GR.loading = false; }
   }
+  // The toolbar profile picture's menu: the GitHub profile and the Git Credential Manager account switch.
+  async function ghMeMenu() {
+    if (!GR.accounts) {
+      try { const a = await window.stage.github.accounts(); GR.accounts = (a && a.accounts) || []; if (!GR.login) GR.login = (a && a.current) || null; } catch { GR.accounts = []; }
+    }
+    const me = $('#ghMe');
+    const l = me.dataset.login;
+    const r = me.getBoundingClientRect();
+    const cur = String(GR.login || '').toLowerCase();
+    ghMenu({ clientX: r.left, clientY: r.bottom + 2 }, [
+      { section: me.title },
+      l ? { label: `View github.com/${l}`, run: () => window.open(`https://github.com/${encodeURIComponent(l)}`) } : null,
+      GR.accounts.length ? '-' : null,
+      GR.accounts.length ? { section: 'Switch account' } : null,
+      ...GR.accounts.map((a) => ({
+        label: `${a.toLowerCase() === cur ? '✓ ' : ''}${a}`,
+        run: () => { GR.login = a; GR.data = null; store.set('gh.account', a); ghRemoteLoad(true); },
+      })),
+    ], 'gh-more gh-me-menu');
+  }
   // The account bar and one section per owner, filtered by q. redraw: the menu's draw, after a reload.
   function ghRemoteRows(q, redraw) {
     const reload = (force) => { ghRemoteLoad(force).then(redraw); redraw(); };
     const out = [];
     const acct = el('div', { class: 'gh-acct' },
       el('span', { class: 'grow' }, GR.login ? el('span', {}, 'GitHub: ', el('b', { text: GR.login })) : el('span', { text: 'GitHub' })),
-      GR.accounts && GR.accounts.length > 1 ? el('button', {
-        class: 'btn sm', title: 'Show another account\'s repositories',
-        onclick: (e) => {
-          e.stopPropagation();
-          const r = e.currentTarget.getBoundingClientRect();
-          const pick = ghMenu({ clientX: r.left, clientY: r.bottom + 2 }, [{ section: 'Git Credential Manager accounts' }, ...GR.accounts.map((a) => ({
-            label: `${a.toLowerCase() === String(GR.login).toLowerCase() ? '✓ ' : ''}${a}`,
-            run: () => { GR.login = a; GR.data = null; store.set('gh.account', a); ghRepoMenu(); },
-          }))]);
-          pick.style.zIndex = '1000';
-        },
-      }, 'Switch account') : null,
       el('button', { class: 'btn sm', title: 'Load the list again from GitHub', disabled: GR.loading, onclick: (e) => { e.stopPropagation(); reload(true); } }, 'Refresh'));
     out.push(acct);
     if (GR.loading && !GR.data) { out.push(el('div', { class: 'gh-remote-msg', text: 'Loading GitHub repositories…' })); return out; }
@@ -5281,7 +5326,7 @@
           onclick: () => { closeCtx(); ghSetRepo(local); },
         },
         el('span', { class: `ic ${r.private ? 'lock' : 'repo'}`, 'aria-label': r.private ? 'Private' : 'Public' }),
-        el('span', { class: 'grow' }, el('span', { text: r.name }), el('span', { class: 'sub', text: local }))));
+        el('span', { class: 'grow', text: r.name }), ghAb(local)));
       }
     }
     return out;
@@ -5619,7 +5664,7 @@
     if (G.wired) return;
     G.wired = true;
     const stop = (fn) => (e) => { e.stopPropagation(); fn(e); };
-    $('#ghRepoBtn').addEventListener('click', stop(() => ghRepoMenu()));
+    $('#ghRepoBtn').addEventListener('click', stop(() => { if (document.querySelector('.gh-drop[data-for="ghRepoBtn"]')) closeCtx(); else ghRepoMenu(); }));
     $('#ghBranchBtn').addEventListener('click', stop(() => ghBranchMenu()));
     $('#ghSyncBtn').addEventListener('click', ghSyncClick);
     $('#ghMore').addEventListener('click', stop(() => { const r = $('#ghMore').getBoundingClientRect(); ghMoreMenu({ clientX: r.right - 230, clientY: r.bottom + 4 }); }));
@@ -5658,7 +5703,7 @@
     $('#ghSplit').addEventListener('click', () => setSplit(true));
     $('#ghUnified').addEventListener('click', () => setSplit(false));
     $('#ghWs').addEventListener('change', (e) => { G.ws = e.target.checked; store.set('gh.ws', G.ws); if (G.de) G.de.updateOptions({ ignoreTrimWhitespace: G.ws }); });
-    $('#ghMe').addEventListener('click', () => { const l = $('#ghMe').dataset.login; if (l) window.open(`https://github.com/${encodeURIComponent(l)}`); });
+    $('#ghMe').addEventListener('click', stop(() => { if (document.querySelector('.gh-me-menu')) closeCtx(); else ghMeMenu(); }));
     $('#ghEmptyAdd').addEventListener('click', ghAddRepo);
     $('#ghEmptyClone').addEventListener('click', () => ghClone());
     $('#ghEmptyInit').addEventListener('click', ghCreateRepo);

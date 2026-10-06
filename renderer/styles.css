@@ -1257,6 +1257,11 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-drop-list { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px; }
 .gh-drop-foot { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--border); flex-shrink: 0; }
 .gh-drop-foot .btn { flex: 1; justify-content: center; }
+/* Repository list docked over the Changes / History sidebar, as in GitHub Desktop */
+.menu.ctx.gh-drop.gh-docked { max-width: none; max-height: none; min-width: 0; border-radius: 0; border-top: 0; box-shadow: 6px 0 18px rgba(0, 0, 0, .35); }
+.gh-docked .gh-repo { gap: 8px; }
+.gh-docked .gh-repo .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-repo .gh-counts { flex-shrink: 0; font-size: 11px; }
 .gh-br .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gh-br .sub { flex-shrink: 0; }
 .gh-br-ic { width: 14px; color: var(--ok); flex-shrink: 0; }

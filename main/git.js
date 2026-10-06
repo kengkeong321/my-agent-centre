@@ -264,6 +264,21 @@ class Git {
     });
   }
 
+  // Commits to pull / push for many repositories, from the last fetch (no network), for the repository menu.
+  // → { ok, map: { [path]: { behind, ahead } } }; a path with no upstream or no repository is left out.
+  async aheadBehind(paths) {
+    const map = {};
+    await Promise.all((Array.isArray(paths) ? paths : []).filter(Boolean).map(async (p) => {
+      try {
+        if (!fs.statSync(p).isDirectory()) return;
+        const r = await this.run(p, ['rev-list', '--left-right', '--count', '@{upstream}...HEAD']);
+        const m = r.code === 0 && /^(\d+)\s+(\d+)/.exec(r.stdout.trim());
+        if (m) map[p] = { behind: Number(m[1]), ahead: Number(m[2]) };
+      } catch { /* missing folder */ }
+    }));
+    return { ok: true, map };
+  }
+
   // A blob at rev:path as text, or null when it is not there.
   async blob(repo, spec) {
     const r = await this.run(repo, ['cat-file', 'blob', spec]);

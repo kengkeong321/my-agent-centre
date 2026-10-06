@@ -391,6 +391,7 @@ function registerIpc() {
   const progressTo = (wc, repo, op) => (line) => { if (!wc.isDestroyed()) wc.send('git:progress', { repo, op, line }); };
   ipcMain.handle('git:top', safe((p) => git.top(p)));
   ipcMain.handle('git:info', safe((repo) => git.info(repo)));
+  ipcMain.handle('git:aheadBehind', safe((paths) => git.aheadBehind(paths)));
   ipcMain.handle('git:diff', safe((repo, req) => git.diff(repo, req || {})));
   ipcMain.handle('git:log', safe((repo, opts) => git.log(repo, opts || {})));
   ipcMain.handle('git:commitFiles', safe((repo, sha) => git.commitFiles(repo, sha)));
@@ -519,7 +520,9 @@ function createWindow(project = null, opts = {}) {
     },
   });
   if (primary) win = w;
-  if (primary && b.maximized) w.maximize();
+  // The primary restores its saved state; a further folder window always opens maximized
+  // (its cascaded bounds become the restore-down size).
+  if (!primary || b.maximized) w.maximize();
   // The portable exe runs from a temp folder that changes every build; point a taskbar pin at the
   // portable exe itself so it keeps working after a rebuild.
   const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
