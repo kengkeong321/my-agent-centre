@@ -95,12 +95,19 @@
 
   // Agents mode: this page runs in the separate Agents window (?view=agents&session=key) and shows
   // only the Agents panel. It never writes the shell state the main window relies on.
-  const A = (() => { const q = new URLSearchParams(location.search); return { mode: q.get('view') === 'agents', key: q.get('session') || null }; })();
-  // Set now, not in boot(): the Agents window has no title bar, and it must not show for a frame.
+  // GitHub mode (gh): the separate GitHub window (?view=github&project=folder), showing only the GitHub
+  // view. solo: either single-view window — no activity bar, tabs, dock or saved shell state.
+  const A = (() => {
+    const q = new URLSearchParams(location.search);
+    const mode = q.get('view') === 'agents', gh = q.get('view') === 'github';
+    return { mode, gh, solo: mode || gh, key: q.get('session') || null };
+  })();
+  // Set now, not in boot(): these windows have no title bar, and it must not show for a frame.
   if (A.mode) document.body.classList.add('agents-window');
+  if (A.gh) document.body.classList.add('github-window');
   // Folder window: a further main window opened on one folder (?project=path) from the title-bar picker.
   // It starts on that folder and never saves its filter, so the primary window restores its own.
-  const W = (() => { const q = new URLSearchParams(location.search); return { project: q.get('project') || null }; })();
+  const W = (() => { const q = new URLSearchParams(location.search); return { project: q.get('project') || null, newSession: q.get('new') === '1' }; })();
 
   const S = {
     info: null,
@@ -381,9 +388,9 @@
     activity: { label: () => 'Activity', icon: 'pulse', where: 'dock' },
     flutter: { label: () => 'Flutter', icon: 'phone', where: 'dock' },
     // Shells in the bottom panel (see Terminal); the Agents window has none.
-    terminal: { label: () => 'Terminal', icon: 'terminal', where: 'dock', visible: () => !A.mode },
-    // The GitHub tab (see GitHub): one fixed tab in the strip, opened from its activity-bar icon.
-    github: { label: () => 'GitHub', icon: 'github', where: 'tab', visible: () => !A.mode && !!S.ui && S.ui.tabs.includes(GH) },
+    terminal: { label: () => 'Terminal', icon: 'terminal', where: 'dock', visible: () => !A.solo },
+    // The GitHub view (see GitHub): shown only in the GitHub window, which its activity-bar icon opens.
+    github: { label: () => 'GitHub', icon: 'github', where: 'tab', visible: () => A.gh },
   };
 
   // side: the view in the side panel. dock/docks: the bottom panel's shown tab and its open tabs in strip
@@ -394,9 +401,11 @@
   // Remembered under 'shell'; a saved choice that no longer exists falls back to the default.
   function loadShell() {
     if (A.mode) return { side: 'explorer', sideOpen: false, dock: 'activity', docks: [], dockOpen: false, tab: 'agents', tabs: [], file: null, preview: null };
+    if (A.gh) return { side: 'explorer', sideOpen: false, dock: 'activity', docks: [], dockOpen: false, tab: 'github', tabs: [GH], file: null, preview: null };
     const s = store.get('shell', null) || {};
-    const ok = (id, w) => !!PANELS[id] && PANELS[id].where === w;
-    const tabs = Array.isArray(s.tabs) ? s.tabs.filter((k) => typeof k === 'string') : [];
+    // GitHub is no longer a tab in this window: a saved GitHub tab from older versions is dropped.
+    const ok = (id, w) => !!PANELS[id] && PANELS[id].where === w && id !== GH;
+    const tabs = Array.isArray(s.tabs) ? s.tabs.filter((k) => typeof k === 'string' && k !== GH) : [];
     const fileIn = (p) => (typeof p === 'string' && tabs.includes(FILE + p) ? p : null);
     const docks = (Array.isArray(s.docks) ? s.docks : []).filter((id, i, a) => ok(id, 'dock') && a.indexOf(id) === i);
     return {
@@ -406,7 +415,7 @@
       tabs, file: fileIn(s.file), preview: fileIn(s.preview),
     };
   }
-  const saveShell = () => { if (!A.mode) store.set('shell', S.ui); };
+  const saveShell = () => { if (!A.solo) store.set('shell', S.ui); };
   const isVisible = (id) => !PANELS[id].visible || PANELS[id].visible();
   const panelEl = (id) => document.querySelector(`.dpanel[data-panel="${id}"]`);
   const idsWhere = (w) => Object.keys(PANELS).filter((id) => PANELS[id].where === w && isVisible(id));
@@ -450,13 +459,23 @@
     if (S.selected === key) {
       const near = S.ui.tabs.slice(0, i).reverse().concat(S.ui.tabs.slice(i));
       const next = near.find((k) => S.sessions.has(k));
-      // The GitHub tab beside it takes over when it is the nearest tab and the closed one was on screen.
-      if (editorTab() === 'chat' && near.find((k) => k === GH || S.sessions.has(k)) === GH) { select(null); showGithubTab(); return; }
       select(next || null);
       return;
     }
     renderShell();
     dirty();
+  }
+  // The × on the Claude Code tab drops the pending New session (its draft is kept for that folder).
+  // On screen, the nearest session tab takes over; a file tab in front stays in front.
+  function closeNewTab() {
+    C.newFor = null;
+    if (S.selected) { renderShell(); renderPanel(); dirty(); return; }
+    const next = S.ui.tabs.slice().reverse().find((k) => S.sessions.has(k));
+    if (!next) { renderShell(); renderPanel(); dirty(); return; }
+    const front = editorTab();
+    const file = S.ui.file;
+    select(next);
+    if (front === 'editor' && file) showFileTab(file);
   }
 
   function setSideOpen(open) {
@@ -490,7 +509,7 @@
   function toggleView(id) {
     const p = PANELS[id];
     if (!p) return;
-    if (id === GH) { openGithubTab(); return; } // a second press keeps the tab and brings it to the front
+    if (id === GH) { openGithubWindow(); return; } // its own window; a second press brings it to the front
     if (p.where === 'dock') { if (S.ui.dockOpen && dockView() === id) setDockOpen(false); else activate(id); return; }
     if (S.ui.sideOpen && sideView() === id) setSideOpen(false); else activate(id);
   }
@@ -524,6 +543,7 @@
     renderExplorer();
     renderEditor();
     ghSync();
+    flutterSync();
   }
 
   // The bottom panel's tab strip: one tab per open view, as in VS Code's panel. A tab's × closes that
@@ -549,11 +569,11 @@
   function renderActbar(side, dock) {
     for (const b of $('#actbar').querySelectorAll('.act[data-view]')) {
       const id = b.dataset.view;
-      // The GitHub icon is always there: its tab only exists once the icon has been pressed.
-      const vis = id === GH ? !A.mode : isVisible(id);
+      // The GitHub icon is always there: it opens the GitHub window, so it is never "on" here.
+      const vis = id === GH ? !A.solo : isVisible(id);
       if (b.hidden !== !vis) b.hidden = !vis;
       const w = PANELS[id].where;
-      const on = w === 'tab' ? editorTab() === id : w === 'dock' ? S.ui.dockOpen && id === dock : S.ui.sideOpen && id === side;
+      const on = id === GH ? false : w === 'tab' ? editorTab() === id : w === 'dock' ? S.ui.dockOpen && id === dock : S.ui.sideOpen && id === side;
       toggle(b, 'on', on);
       b.setAttribute('aria-pressed', String(on));
     }
@@ -581,11 +601,7 @@
     const seen = store.get('seenDone', {});
     const items = [];
     for (const key of S.ui.tabs) {
-      if (key === GH) {
-        if (A.mode) continue;
-        items.push({ id: GH, label: 'GitHub', icon: 'github', st: '', gh: true, title: G.cur ? `GitHub · ${G.cur}` : 'GitHub', closable: true, on: act === 'github' });
-        continue;
-      }
+      if (key === GH) continue; // the GitHub window's only view; it has no tab strip
       if (isFileTab(key)) {
         const p = key.slice(FILE.length);
         const d = E.docs.get(exKey(p));
@@ -602,20 +618,21 @@
       items.push({ id: key, label, icon: 'claude', st, dot, ask: st === 'ask', title: s.project ? `${label} · ${s.project}` : label, closable: true, session: true, on: act === 'chat' && S.selected === key });
     }
     // After the open tabs, so a new session opens to the right; select() later appends its key in the same slot.
-    if (!S.selected) items.push({ id: 'chat', label: 'Claude Code', icon: 'claude', st: '', ask: false, title: C.newFor ? `New session in ${C.newFor}` : 'Claude Code', on: act === 'chat' });
+    // A pending New session keeps its tab while another one is selected; × drops it (closeNewTab).
+    if (!S.selected || C.newFor) items.push({ id: 'chat', label: 'Claude Code', icon: 'claude', st: '', ask: false, title: C.newFor ? `New session in ${C.newFor}` : 'Claude Code', closable: !!C.newFor || items.length > 0, on: act === 'chat' && !S.selected });
     const sig = JSON.stringify(items);
-    if (bar.dataset.sig === sig) return;
+    if (bar.dataset.sig === sig) return; // same tab count; width changes reach fitTabs through its ResizeObserver
     bar.dataset.sig = sig;
     // File tabs: italic while a preview, a dot in place of × while unsaved, the git colour on the name.
     // The × itself is drawn by CSS (.stab .x::before). Middle-click closes any tab, as in VS Code.
-    const closeTab = (x) => (x.gh ? closeGithubTab() : x.file ? closeFileTab(x.path) : closeSessionTab(x.id));
+    const closeTab = (x) => (x.id === 'chat' ? closeNewTab() : x.file ? closeFileTab(x.path) : closeSessionTab(x.id));
     bar.replaceChildren(...items.map((x) => el('button', {
-      class: `stab${x.on ? ' on' : ''}${x.ask ? ' asks' : ''}${x.file ? ' file' : ''}${x.preview ? ' preview' : ''}${x.git ? ` g-${x.git}` : ''}${x.gh ? ' gh' : ''}`,
-      role: 'tab', 'aria-selected': String(x.on), 'data-id': x.id, title: x.title, 'data-session': x.session || x.file || x.gh ? '1' : null,
-      onclick: () => { if (x.gh) showGithubTab(); else if (x.file) showFileTab(x.path, true); else { if (x.id === 'chat') select(null); else select(x.id); showChatTab(); } },
+      class: `stab${x.on ? ' on' : ''}${x.ask ? ' asks' : ''}${x.file ? ' file' : ''}${x.preview ? ' preview' : ''}${x.git ? ` g-${x.git}` : ''}`,
+      role: 'tab', 'aria-selected': String(x.on), 'data-id': x.id, title: x.title, 'data-session': x.session || x.file ? '1' : null,
+      onclick: () => { if (x.file) showFileTab(x.path, true); else { if (x.id === 'chat') select(null); else select(x.id); showChatTab(); } },
       ondblclick: x.file ? () => pinTab(x.path) : null,
       onauxclick: x.closable ? (e) => { if (e.button === 1) { e.preventDefault(); closeTab(x); } } : null,
-      onpointerdown: x.session || x.file || x.gh ? (e) => onTabPointerDown(e, x.id) : null,
+      onpointerdown: x.session || x.file ? (e) => onTabPointerDown(e, x.id) : null,
     }, // finished and not yet viewed → green dot, needs you → sky-blue dot, working → the coral sunburst
     x.file ? el('span', { class: 'ex-ic', 'data-kind': x.kind, 'data-glyph': GLYPH[x.kind] || '', 'aria-hidden': 'true' })
       : x.dot ? el('span', { class: `tdot ${x.dot}`, 'aria-hidden': 'true' })
@@ -626,6 +643,21 @@
       class: `x${x.dirty ? ' dirty' : ''}`, role: 'button', tabindex: '0', title: x.dirty ? 'Unsaved changes · close' : 'Close this tab', 'aria-label': `Close tab ${x.label}`,
       onclick: (e) => { e.stopPropagation(); closeTab(x); },
     }) : null)));
+    fitTabs();
+  }
+
+  // Tabs shrink to share the strip (no horizontal scroll). The density comes from the strip width per
+  // tab, never from the tabs' own widths, so toggling it cannot feed back into another resize.
+  let tabsRo = null;
+  function fitTabs() {
+    const bar = $('#tabs');
+    if (!tabsRo) { tabsRo = new ResizeObserver(() => fitTabs()); tabsRo.observe(bar); }
+    const n = bar.children.length;
+    const per = n ? bar.clientWidth / n : Infinity;
+    const narrow = per < 130;
+    const tiny = per < 70;
+    if (bar.classList.contains('narrow') !== narrow) bar.classList.toggle('narrow', narrow);
+    if (bar.classList.contains('tiny') !== tiny) bar.classList.toggle('tiny', tiny);
   }
 
   // ── Drag a session tab to another position: a copy follows the pointer, a marker shows the slot, and
@@ -1024,7 +1056,7 @@
   // A one-time offer on first run; afterwards the Settings switch is the way in.
   function renderBridgeBanner() {
     const b = B.status;
-    $('#bridgeBanner').hidden = !(b && b.running && !b.enabled && !store.get('bridge.asked', false) && !A.mode);
+    $('#bridgeBanner').hidden = !(b && b.running && !b.enabled && !store.get('bridge.asked', false) && !A.solo);
   }
   // ─────────────────────────────────────────────────────────
 
@@ -1379,7 +1411,6 @@
     if (s && S.project && normPath(s.project) !== normPath(S.project)) s = null;
     const prev = S.selected;
     S.selected = s ? s.key : null;
-    if (s) C.newFor = null;
     if (A.mode) document.title = s ? `Agents · ${s.title || 'Untitled session'}` : 'Agents';
     if (S.selected !== prev) closePagePopup();
     if (s && S.ui && !S.ui.tabs.includes(s.key)) { S.ui.tabs.push(s.key); saveShell(); }
@@ -1391,7 +1422,7 @@
       S.activity.sql = [];
       S.activity.model = null;
       S.activity.stick = true;
-      if (S.ui && S.ui.tab !== 'chat' && !A.mode) { S.ui.tab = 'chat'; saveShell(); }
+      if (S.ui && S.ui.tab !== 'chat' && !A.solo) { S.ui.tab = 'chat'; saveShell(); }
       S.pan = { x: 0, y: 0 };
       applyView();
       S.activity.view = el('div', { class: 'empty', text: 'Loading activity…' });
@@ -1693,14 +1724,18 @@
     { id: 'plan', label: 'Plan', short: 'Plan', icon: 'plan', desc: 'Claude explores the code and presents a plan before editing' },
     { id: 'bypassPermissions', label: 'Auto', short: '⚡ Auto', icon: 'bolt', desc: 'Claude will approve actions that pass a safety check and pause for anything risky' },
   ];
+  // Every new session starts in Auto; a mode picked in one chat stays in that chat.
+  const NEW_CHAT_MODE = 'bypassPermissions';
   const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
   // chats: chatId -> { chatId, sessionId, busy, mode } for chats this app runs; asks: reqId -> permission
   // request waiting on the user; lists: folder -> { models, commands }; newFor: folder of a session
-  // being started; selectWhenSeen: session to select once the watcher reports it.
+  // being started; selectWhenSeen: session to select once the watcher reports it; pendingMode:
+  // { key, mode } picked on a target that has no live chat yet, so the next render keeps it.
   const C = {
     runtime: null, runtimeAt: 0, lists: new Map(), chats: new Map(), asks: new Map(), drafts: new Map(), files: new Map(),
-    newFor: null, newChat: null, newView: null, selectWhenSeen: null, slash: null, ui: null,
+    newFor: null, newChat: null, newView: null, selectWhenSeen: null, slash: null, ui: null, pendingMode: null,
   };
+  const pendingModeFor = (t) => (C.pendingMode && t && C.pendingMode.key === t.key ? C.pendingMode.mode : null);
 
   function chatTarget() {
     const s = S.selected && S.sessions.get(S.selected);
@@ -1757,10 +1792,18 @@
   function startNewIn(cwd) {
     C.newFor = cwd;
     C.newChat = null;
+    C.pendingMode = null; // a fresh session opens in NEW_CHAT_MODE
     if (S.project && normPath(S.project) !== normPath(cwd)) setProject(cwd);
     select(null);
     showChatTab(); // a file tab may be in front
     if (C.ui) C.ui.ta.focus();
+  }
+
+  // A different folder opens in its own window, on its New session screen; the same folder stays here.
+  async function openNewIn(p) {
+    if (normPath(p) === normPath(C.newFor)) { startNewIn(p); return; }
+    const r = await window.stage.window.openFolder(p, { newSession: true });
+    if (!r || !r.ok) showBanner((r && r.error) || 'That folder does not exist.');
   }
 
   // Folders that watched sessions ran in, most recently active first, without the one already shown.
@@ -1778,9 +1821,8 @@
       .map((f) => ({ ...f, name: f.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || f.path }));
   }
 
-  async function chooseRecent(p) {
-    const r = await window.stage.folders.validate(p);
-    if (r && r.ok) startNewIn(r.path); else showBanner((r && r.error) || 'That folder does not exist.');
+  function chooseRecent(p) {
+    openNewIn(p); // window:openFolder validates the folder
   }
 
   const RECENT_SHOWN = 5;
@@ -1828,7 +1870,7 @@
           class: 'btn sm',
           onclick: async () => {
             const r = await window.stage.folders.pick(C.newFor);
-            if (r && r.ok) startNewIn(r.path); else if (r) showBanner(r.error);
+            if (r && r.ok) openNewIn(r.path); else if (r) showBanner(r.error);
           },
         }, 'Change folder…'),
         el('button', { class: 'btn sm', onclick: () => { C.newFor = null; renderPanel(); } }, 'Cancel')),
@@ -1937,18 +1979,25 @@
     });
     u.model.addEventListener('change', () => { store.set('chatModel', u.model.value); fillEffort(); applyOptions(); });
     u.effort.addEventListener('change', () => { store.set('chatEffort', u.effort.value); applyOptions(); paintPills(); });
+    // A pick on a target with no live chat yet is held in C.pendingMode, so the next render keeps it.
+    const holdMode = () => {
+      const t = chatTarget();
+      if (!liveChat(t)) C.pendingMode = t ? { key: t.key, mode: u.mode.value } : null;
+    };
     u.mode.addEventListener('change', () => {
       if (u.mode.value === 'bypassPermissions' && !store.get('bypassOk', false)) {
         // eslint-disable-next-line no-alert
         if (!window.confirm('Auto mode: Claude will edit files and run commands without asking you first.\n\nUse it?')) {
-          u.mode.value = (liveChat(chatTarget()) || {}).mode || store.get('chatMode', 'default');
+          const t = chatTarget();
+          u.mode.value = (liveChat(t) || {}).mode || pendingModeFor(t) || 'default';
           if (u.mode.value === 'bypassPermissions') u.mode.value = 'default';
+          holdMode();
           paintMode();
           return;
         }
         store.set('bypassOk', true);
       }
-      store.set('chatMode', u.mode.value);
+      holdMode();
       paintMode();
       applyOptions();
     });
@@ -2601,7 +2650,7 @@
     const want = (c && c.model) || store.get('chatModel', '');
     u.model.value = [...u.model.options].some((o) => o.value === want) ? want : '';
     u.model.title = u.model.value ? 'Model' : `Model — default is ${def || 'the CLI default'}`;
-    const mode = (c && c.mode) || store.get('chatMode', 'default');
+    const mode = (c && c.mode) || pendingModeFor(chatTarget()) || NEW_CHAT_MODE;
     u.mode.value = MODES.some((m) => m.id === mode) ? mode : 'default';
     fillEffort();
   }
@@ -3187,6 +3236,8 @@
   const F = {
     on: false, detect: new Map(), logs: new Map(), running: new Map(), logsOn: new Set(), exit: new Map(), runOn: new Map(),
     mirrors: new Set(), devices: null, loadingDevices: false, view: store.get('flutterView', 'run'), ui: null,
+    // Live device detection (flutterSync): on while the panel is on screen for a Flutter folder.
+    live: false, poll: null, devTimer: null, devicesStale: false,
   };
   const FLUTTER_LOG_MAX = 200000;
   const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
@@ -3210,6 +3261,7 @@
     $('#flutterBar').hidden = !on;
     $('#flutterLog').hidden = !on;
     $('#flutterEmpty').hidden = on;
+    flutterSync();
     if (!on) return;
     const u = flutterUi();
     if (u.k !== k) {
@@ -3318,24 +3370,63 @@
     u.pill.className = `pill ${cls}`;
   }
 
-  function loadDevices() {
+  // ↻ clears the list and shows "Loading devices…". The live refresh ({ quiet: true }) keeps the list on
+  // screen until the new one arrives, keeps the old one if flutter devices fails, and waits while a
+  // run or clean has the device menu locked.
+  function loadDevices({ quiet = false } = {}) {
     const u = F.ui;
-    if (F.loadingDevices) return;
+    if (!u) return;
+    if (F.loadingDevices || (quiet && F.running.get(u.k))) { F.devicesStale = true; return; }
     F.loadingDevices = true;
-    F.devices = null;
-    u.device.replaceChildren(el('option', { value: '', text: 'Loading devices…' }));
+    F.devicesStale = false;
+    const keep = u.device.value;
+    if (!quiet) {
+      F.devices = null;
+      u.device.replaceChildren(el('option', { value: '', text: 'Loading devices…' }));
+    }
     updateFlutter();
     window.stage.flutter.devices(u.cwd).then((r) => {
       F.loadingDevices = false;
+      if (quiet && !r.ok && F.devices) { updateFlutter(); devicesAgain(); return; }
       F.devices = r.devices || [];
       if (!r.ok) appendLog(u.cwd, `${r.error}\n`, 'run');
       const want = store.get('flutterDevice', '');
       u.device.replaceChildren(...(F.devices.length
         ? F.devices.map((d) => el('option', { value: d.id, text: `${d.name}${d.platform ? ` · ${d.platform}` : ''}` }))
         : [el('option', { value: '', text: 'No devices found' })]));
-      if (F.devices.some((d) => d.id === want)) u.device.value = want;
+      // The device on screen stays picked while it is still connected; else the saved one; else the first.
+      const pick = [keep, want].find((id) => id && F.devices.some((d) => d.id === id));
+      if (pick) u.device.value = pick;
       updateFlutter();
+      devicesAgain();
     });
+  }
+
+  // A change that arrived while a read was in flight gets one more read.
+  function devicesAgain() { if (F.devicesStale && F.live) devicesSoon(0); }
+
+  // adb reports a device a moment before flutter can list it, and unplug / replug comes in bursts.
+  function devicesSoon(ms = 800) {
+    clearTimeout(F.devTimer);
+    F.devTimer = setTimeout(() => { if (F.live) loadDevices({ quiet: true }); }, ms);
+  }
+
+  // Called from renderShell and renderFlutter: while the Flutter panel is on screen, main runs
+  // `adb track-devices` and says when devices change (flutter:devicesChanged). Without the SDK's adb,
+  // the list is re-read every 15 s while the window has focus.
+  function flutterSync() {
+    const on = !!F.on && shown('flutter');
+    if (on === F.live) return;
+    F.live = on;
+    clearInterval(F.poll);
+    F.poll = null;
+    clearTimeout(F.devTimer);
+    window.stage.flutter.track(on).then((r) => {
+      if (!on || !F.live || !r || r.ok || F.poll) return;
+      F.poll = setInterval(() => { if (F.live && document.hasFocus()) loadDevices({ quiet: true }); }, 15000);
+    });
+    // Catch up on anything plugged in while the panel was hidden. The first load is renderFlutter's.
+    if (on && F.devices) devicesSoon();
   }
 
   function appendLog(cwd, text, channel = 'run') {
@@ -3367,6 +3458,7 @@
       if (code && F.ui && F.ui.k === k) { setView('run'); activate('flutter'); }
     }
     updateFlutter();
+    if (!running) devicesAgain(); // a device change seen during the run
   }
 
   function onMirrorState({ deviceId, running, error }) {
@@ -3930,7 +4022,7 @@
 
   // ── Tabs
   function openFile(p, opts = {}) {
-    if (!S.ui || A.mode || !p) return;
+    if (!S.ui || A.solo || !p) return;
     const id = FILE + p;
     const pin = !!opts.pin;
     const exists = S.ui.tabs.includes(id);
@@ -3993,11 +4085,10 @@
     if (S.ui.preview === p) S.ui.preview = null;
     disposeDoc(p);
     if (S.ui.file === p) {
-      const next = S.ui.tabs.slice(0, j).reverse().concat(S.ui.tabs.slice(j)).find((k) => isFileTab(k) || k === GH || S.sessions.has(k));
+      const next = S.ui.tabs.slice(0, j).reverse().concat(S.ui.tabs.slice(j)).find((k) => isFileTab(k) || S.sessions.has(k));
       S.ui.file = null;
       if (wasActive) {
         if (next && isFileTab(next)) { S.ui.file = next.slice(FILE.length); S.ui.tab = 'editor'; loadDoc(S.ui.file); }
-        else if (next === GH) { const f = fileTabs()[0]; S.ui.file = f ? f.slice(FILE.length) : null; S.ui.tab = 'github'; }
         else { S.ui.tab = 'chat'; if (next && S.selected !== next) select(next); }
       } else { const f = fileTabs()[0]; S.ui.file = f ? f.slice(FILE.length) : null; }
     }
@@ -4010,24 +4101,23 @@
   function closeActiveTab() {
     closeCtx();
     closeMenus();
-    if (editorTab() === 'github') { closeGithubTab(); return; }
     if (editorTab() === 'editor' && S.ui.file) { closeFileTab(S.ui.file); return; }
     if (S.selected && S.ui.tabs.includes(S.selected)) closeSessionTab(S.selected);
   }
   // The tab strip as drawn: S.ui.tabs, then the untitled Claude Code tab when nothing is selected.
   function tabOrder() {
     const o = [];
-    for (const k of S.ui.tabs) if (isFileTab(k) || (k === GH && !A.mode) || S.sessions.has(k)) o.push(k);
+    for (const k of S.ui.tabs) if (isFileTab(k) || S.sessions.has(k)) o.push(k);
     if (!S.selected) o.push('chat');
     return o;
   }
   function activateTab(id) {
-    if (id === 'chat') { select(null); showChatTab(); } else if (id === GH) showGithubTab(); else if (isFileTab(id)) showFileTab(id.slice(FILE.length), true); else { select(id); showChatTab(); }
+    if (id === 'chat') { select(null); showChatTab(); } else if (isFileTab(id)) showFileTab(id.slice(FILE.length), true); else { select(id); showChatTab(); }
   }
   // Shortcuts the main process forwards (before the default menu sees them): Ctrl+W closes the active
   // tab, Ctrl+T starts a new session, Ctrl+1…9 pick a tab by position (9 = the last one).
   function keyCommand(cmd) {
-    if (A.mode || !S.ui) return;
+    if (A.solo || !S.ui) return;
     if (cmd === 'close-tab') { closeActiveTab(); return; }
     if (cmd === 'new-session') { newSession(); return; }
     const m = /^tab:([1-9])$/.exec(String(cmd));
@@ -4415,45 +4505,16 @@
     $('#ghDesc').value = v.d || '';
   }
 
-  // ── The tab
-  function openGithubTab() {
-    if (!S.ui || A.mode) return;
-    if (!S.ui.tabs.includes(GH)) { // to the right of the active tab, as files open
-      const t = editorTab();
-      const after = t === 'editor' && S.ui.file ? S.ui.tabs.indexOf(FILE + S.ui.file) : t === 'chat' && S.selected ? S.ui.tabs.indexOf(S.selected) : -1;
-      S.ui.tabs.splice(after >= 0 ? after + 1 : S.ui.tabs.length, 0, GH);
-    }
-    showGithubTab();
+  // ── The window
+  // The activity bar's GitHub icon: the GitHub view in its own window (main/main.js openGithubWindow),
+  // starting on this window's Explorer folder. A second press brings the open window to the front.
+  function openGithubWindow() {
+    if (A.solo) return;
+    window.stage.github.open({ project: explorerRoot() || '' });
   }
-  function showGithubTab() {
-    if (!S.ui || A.mode) return;
-    if (!S.ui.tabs.includes(GH)) S.ui.tabs.push(GH);
-    S.ui.tab = 'github';
-    saveShell();
-    $('#tabs').dataset.sig = '';
-    renderShell();
-    dirty();
-  }
-  // The × on the GitHub tab: the neighbour (left first) takes over, as when a file tab closes.
-  function closeGithubTab() {
-    const i = S.ui.tabs.indexOf(GH);
-    if (i < 0) return;
-    const wasActive = editorTab() === 'github';
-    S.ui.tabs.splice(i, 1);
-    if (wasActive) {
-      const next = S.ui.tabs.slice(0, i).reverse().concat(S.ui.tabs.slice(i)).find((k) => isFileTab(k) || S.sessions.has(k));
-      if (next && isFileTab(next)) { showFileTab(next.slice(FILE.length), true); return; }
-      S.ui.tab = 'chat';
-      if (next && S.selected !== next) select(next);
-    }
-    saveShell();
-    $('#tabs').dataset.sig = '';
-    renderShell();
-    dirty();
-  }
-  // Called from renderShell: starts reading when the tab comes on screen, stops polling when it goes.
+  // Called from renderShell: in the GitHub window, starts reading and polling once the view is up.
   function ghSync() {
-    const on = !A.mode && !!S.ui && editorTab() === 'github';
+    const on = A.gh && !!S.ui && editorTab() === 'github';
     if (on === G.live) return;
     G.live = on;
     clearInterval(G.poll);
@@ -4479,6 +4540,7 @@
   }
   function ghReset(repo) {
     G.cur = repo || null;
+    if (A.gh) document.title = G.cur ? `GitHub · ${baseName(G.cur)}` : 'GitHub';
     G.info = null;
     G.infoError = null;
     G.unchecked.clear();
@@ -4624,7 +4686,7 @@
     else if (i.ahead) acts.push({ label: `Push ${i.ahead} commit${i.ahead === 1 ? '' : 's'} to ${i.remote}`, primary: true, run: () => ghNet('push') });
     else if (i.behind) acts.push({ label: `Pull ${i.behind} commit${i.behind === 1 ? '' : 's'} from ${i.remote}`, primary: true, run: () => ghNet('pull') });
     acts.push({ label: 'Show in Explorer', run: () => window.stage.folders.open(G.cur) });
-    acts.push({ label: 'Open in terminal', run: () => termOpen(null, G.cur) });
+    if (!A.gh) acts.push({ label: 'Open in terminal', run: () => termOpen(null, G.cur) }); // the GitHub window has no terminal
     ghDiffMsg('No local changes', acts, 'There are no uncommitted changes in this repository.');
   }
   function ghDiffMsg(text, actions, sub) {
@@ -5016,7 +5078,7 @@
       { label: 'Copy file path', run: () => window.stage.copy(abs) },
       { label: 'Copy relative file path', run: () => window.stage.copy(f.path) },
       { label: 'Show in Explorer', disabled: f.status === 'D', run: () => window.stage.explorer.reveal(abs) },
-      { label: 'Open in editor', disabled: f.status === 'D', run: () => openFile(abs, { pin: true, focus: true }) },
+      A.gh ? null : { label: 'Open in editor', disabled: f.status === 'D', run: () => openFile(abs, { pin: true, focus: true }) },
     ]);
   }
   // Right-click on a file of a commit or the stash.
@@ -5026,7 +5088,7 @@
       { label: 'Copy file path', run: () => window.stage.copy(abs) },
       { label: 'Copy relative file path', run: () => window.stage.copy(f.path) },
       { label: 'Show in Explorer', run: () => window.stage.explorer.reveal(abs) },
-      { label: 'Open in editor', run: () => openFile(abs, { pin: true, focus: true }) },
+      A.gh ? null : { label: 'Open in editor', run: () => openFile(abs, { pin: true, focus: true }) },
     ]);
   }
   // Right-click on a commit in History.
@@ -5064,7 +5126,7 @@
       i && i.webUrl && i.branch && i.upstream ? { label: 'Create pull request on GitHub', run: () => window.open(`${i.webUrl}/pull/new/${i.branch.split('/').map(encodeURIComponent).join('/')}`) } : null,
       i && i.webUrl ? '-' : null,
       { label: 'Show in Explorer', run: () => window.stage.folders.open(G.cur) },
-      { label: 'Open in terminal', run: () => termOpen(null, G.cur) },
+      A.gh ? null : { label: 'Open in terminal', run: () => termOpen(null, G.cur) },
       { label: 'Copy repository path', run: () => window.stage.copy(G.cur) },
       '-',
       { label: i && i.remote ? `Fetch ${i.remote}` : 'Fetch', disabled: !i || !i.remote || !!G.busy, run: () => ghNet('fetch') },
@@ -5088,6 +5150,7 @@
     const auto = await ghAutoRepo();
     if (!list.isConnected) return;
     const draw = () => {
+      if (!list.isConnected) return;
       const q = filter.value.trim().toLowerCase();
       const seen = new Set();
       const rows = [];
@@ -5102,11 +5165,82 @@
       if (auto && match(auto)) { rows.push(el('div', { class: 'menu-section', text: 'Explorer folder' }), row(auto, 'explorer', false)); seen.add(normPath(auto)); }
       const rest = G.repos.filter((p) => !seen.has(normPath(p)) && match(p));
       if (rest.length) rows.push(el('div', { class: 'menu-section', text: 'Recent' }), ...rest.map((p) => row(p, null, true)));
-      if (!rows.length) rows.push(el('div', { class: 'gh-none', text: q ? 'No repositories match.' : 'No repositories yet. Add one, clone one, or create one.' }));
-      list.replaceChildren(...rows);
+      const remote = ghRemoteRows(q, draw);
+      if (!rows.length && !remote.some((r) => r.classList.contains('gh-repo'))) rows.push(el('div', { class: 'gh-none', text: q ? 'No repositories match.' : 'No repositories yet. Add one, clone one, or create one.' }));
+      list.replaceChildren(...rows, ...remote);
     };
     filter.addEventListener('input', draw);
     draw();
+    ghRemoteLoad(false, [auto, ...G.repos]).then(draw);
+  }
+
+  // ── All of the GitHub account's repositories (main/github-repos.js), below Recent in the repository menu.
+  // The token stays in the main process; here are only names, URLs and which ones are cloned on this PC.
+  const GR = { accounts: null, login: store.get('gh.account', null), data: null, local: {}, loading: false, error: null };
+  // Loads Git Credential Manager's accounts (once), then the chosen account's repositories and the local
+  // clones that match them. paths: local repositories the menu already knows.
+  function ghRemoteLoad(force, paths) {
+    if (!GR.loading) GR.promise = ghRemoteFetch(force, paths); // a menu opened meanwhile waits for the same load
+    return GR.promise;
+  }
+  async function ghRemoteFetch(force, paths) {
+    GR.loading = true;
+    GR.error = null;
+    try {
+      if (!GR.accounts || force) {
+        const a = await window.stage.github.accounts();
+        GR.accounts = (a && a.accounts) || [];
+        if (!GR.login || !GR.accounts.some((x) => x.toLowerCase() === String(GR.login).toLowerCase())) GR.login = (a && a.current) || null;
+      }
+      if (!GR.login) { GR.data = null; GR.error = 'No GitHub account is signed in to Git Credential Manager on this PC. Push or fetch once with git to sign in.'; return; }
+      const [r, m] = await Promise.all([
+        window.stage.github.repos({ login: GR.login, force: !!force }),
+        window.stage.github.localMap({ paths: [...new Set([G.cur, ...(paths || []), ...G.repos].filter(Boolean))], cloneDir: store.get('gh.cloneDir', null) }),
+      ]);
+      if (m && m.ok) GR.local = m.map || {};
+      if (r && r.ok) GR.data = r; else { GR.data = null; GR.error = (r && r.error) || 'Could not load GitHub repositories.'; }
+    } catch (e) { GR.error = e.message; } finally { GR.loading = false; }
+  }
+  // The account bar and one section per owner, filtered by q. redraw: the menu's draw, after a reload.
+  function ghRemoteRows(q, redraw) {
+    const reload = (force) => { ghRemoteLoad(force).then(redraw); redraw(); };
+    const out = [];
+    const acct = el('div', { class: 'gh-acct' },
+      el('span', { class: 'grow' }, GR.login ? el('span', {}, 'GitHub: ', el('b', { text: GR.login })) : el('span', { text: 'GitHub' })),
+      GR.accounts && GR.accounts.length > 1 ? el('button', {
+        class: 'btn sm', title: 'Show another account\'s repositories',
+        onclick: (e) => {
+          e.stopPropagation();
+          const r = e.currentTarget.getBoundingClientRect();
+          const pick = ghMenu({ clientX: r.left, clientY: r.bottom + 2 }, [{ section: 'Git Credential Manager accounts' }, ...GR.accounts.map((a) => ({
+            label: `${a.toLowerCase() === String(GR.login).toLowerCase() ? '✓ ' : ''}${a}`,
+            run: () => { GR.login = a; GR.data = null; store.set('gh.account', a); ghRepoMenu(); },
+          }))]);
+          pick.style.zIndex = '1000';
+        },
+      }, 'Switch account') : null,
+      el('button', { class: 'btn sm', title: 'Load the list again from GitHub', disabled: GR.loading, onclick: (e) => { e.stopPropagation(); reload(true); } }, 'Refresh'));
+    out.push(acct);
+    if (GR.loading && !GR.data) { out.push(el('div', { class: 'gh-remote-msg', text: 'Loading GitHub repositories…' })); return out; }
+    if (GR.error) out.push(el('div', { class: 'gh-remote-msg', text: GR.error }));
+    if (!GR.data) return out;
+    for (const g of GR.data.groups) {
+      const repos = g.repos.filter((r) => !q || r.fullName.toLowerCase().includes(q));
+      if (!repos.length) continue;
+      out.push(el('div', { class: 'menu-section', text: g.owner }));
+      for (const r of repos) {
+        const local = GR.local[r.fullName.toLowerCase()] || null;
+        out.push(el('button', {
+          class: `menu-item gh-repo${local && normPath(local) === normPath(G.cur) ? ' active' : ''}`, role: 'menuitem',
+          title: local ? `${r.fullName}\n${local}` : `${r.fullName}\nNot cloned on this PC: click to clone`,
+          onclick: () => { closeCtx(); if (local) ghSetRepo(local); else ghClone({ url: r.cloneUrl, name: r.name }); },
+        },
+        el('span', { class: `ic ${r.private ? 'lock' : 'repo'}`, 'aria-label': r.private ? 'Private' : 'Public' }),
+        el('span', { class: 'grow' }, el('span', { text: r.name }), local ? el('span', { class: 'sub', text: local }) : null),
+        local ? null : el('span', { class: 'tag', text: 'Clone' })));
+      }
+    }
+    return out;
   }
   // follow: the Explorer folder's repository was chosen, so the tab follows the Explorer again.
   function ghSetRepo(p, follow) {
@@ -5146,8 +5280,8 @@
     ghSetRepo(r.repo);
     ghSay(r.existed ? `${baseName(r.repo)} is already a repository.` : `Created a repository in ${r.repo}.`);
   }
-  // Clone by URL into a chosen folder.
-  function ghCloneSheet() {
+  // Clone by URL into a chosen folder. prefill { url, name }: a GitHub repository picked in the repository menu.
+  function ghCloneSheet(prefill) {
     return new Promise((resolve) => {
       let done = false;
       let parent = store.get('gh.cloneDir', null) || (G.cur ? ghDirOf(G.cur) : '');
@@ -5180,12 +5314,13 @@
       const finish = (v) => { if (done) return; done = true; ov.remove(); resolve(v); };
       ov._cancel = () => finish(null);
       for (const i of [url, name]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
+      if (prefill && prefill.url) { url.value = prefill.url; if (prefill.name) { name.value = prefill.name; named = true; } else guess(); }
       document.body.append(ov);
-      url.focus();
+      if (prefill && prefill.url) go.focus(); else url.focus();
     });
   }
-  async function ghClone() {
-    const v = await ghCloneSheet();
+  async function ghClone(prefill) {
+    const v = await ghCloneSheet(prefill);
     if (!v) return;
     const r = await ghOp('clone', () => window.stage.git.clone(v), { any: true });
     if (r && r.ok) { ghSetRepo(r.repo); ghSay(`Cloned into ${r.repo}.`); }
@@ -5481,7 +5616,7 @@
     $('#ghWs').addEventListener('change', (e) => { G.ws = e.target.checked; store.set('gh.ws', G.ws); if (G.de) G.de.updateOptions({ ignoreTrimWhitespace: G.ws }); });
     $('#ghMe').addEventListener('click', () => { const l = $('#ghMe').dataset.login; if (l) window.open(`https://github.com/${encodeURIComponent(l)}`); });
     $('#ghEmptyAdd').addEventListener('click', ghAddRepo);
-    $('#ghEmptyClone').addEventListener('click', ghClone);
+    $('#ghEmptyClone').addEventListener('click', () => ghClone());
     $('#ghEmptyInit').addEventListener('click', ghCreateRepo);
     window.stage.git.onProgress((p) => {
       if (!G.busy || !p || !p.line) return;
@@ -6167,6 +6302,7 @@
     window.stage.chat.onPermissionDone(onPermissionDone);
     window.stage.flutter.onOutput((o) => appendLog(o.cwd, o.text, o.channel));
     window.stage.flutter.onState(onFlutterState);
+    window.stage.flutter.onDevicesChanged(() => { if (F.live) devicesSoon(); });
     window.stage.mirror.onState(onMirrorState);
     window.stage.update.onStatus(onUpdateStatus);
     window.stage.update.onProgress(onUpdateProgress);
@@ -6202,7 +6338,7 @@
       dirty();
     });
     setText($('#projectLabel'), S.project ? baseName(S.project) : 'All projects');
-    if (!A.mode) window.stage.window.setProject(S.project); // main.js finds the window already on a folder
+    if (!A.solo) window.stage.window.setProject(S.project); // main.js finds the window already on a folder
     renderSources();
     // Approvals bridge: current state, and the first-run offer's buttons.
     $('#btnBridgeOn').onclick = () => setBridge(true);
@@ -6218,6 +6354,8 @@
       select(A.key);
       window.stage.agents.onShow((key) => select(key || null));
     }
+    // Opened from the New session screen's folder choice (?new=1): start on this folder's New session.
+    if (W.newSession && W.project && !A.solo) startNewIn(W.project);
     renderPanel();
     initUsage();
     dirty();
@@ -6257,7 +6395,7 @@
   }
   function initUsage() {
     const box = $('#usageMeter');
-    if (!box || A.mode) return;
+    if (!box || A.solo) return;
     box.addEventListener('mouseenter', () => { box.title = usageTip(); });
     box.addEventListener('click', () => openPopup('usage'));
     box.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPopup('usage'); } });
@@ -6272,7 +6410,7 @@
     select, setProject, activate, setSideOpen, setDockOpen, closeDockTab, openPopup: (kind) => openPopup(kind),
     ui: () => ({ ...S.ui }), curSession, onChatEvent, onPermission, onBridgeStatus,
     firstSession() { const x = visibleSessions(Date.now())[0]; return x && x.s.key; },
-    openFile, closeFileTab, saveDoc, key: keyCommand, startNewIn,
+    openFile, closeFileTab, saveDoc, key: keyCommand, startNewIn, closeNewTab,
     explorer: {
       root: () => X.root, expand: (p) => exToggle(p, true), reveal: exReveal, menu: (p) => exMenuAt(p), beginRename: (p) => exBeginRenameAt(p), beginCreate: (p, dir) => exBeginCreate(p, !!dir),
       rows: () => exRows().filter((r) => !r.edit).map((r) => ({ name: r.name, depth: r.depth, dir: r.dir, git: r.git })),
@@ -6282,8 +6420,9 @@
     type: (text) => { if (E.editor) E.editor.trigger('cas', 'type', { text }); },
     text: () => (E.editor && E.editor.getModel() ? E.editor.getValue() : null),
     github: {
-      open: openGithubTab, close: closeGithubTab, refresh: ghRefresh, setRepo: ghSetRepo, view: ghSetView,
+      open: openGithubWindow, refresh: ghRefresh, setRepo: ghSetRepo, view: ghSetView,
       select: (p) => ghSelect({ kind: 'file', path: p }), commit: ghCommit, branchMenu: ghBranchMenu, repoMenu: ghRepoMenu,
+      remote: () => ({ login: GR.login, accounts: GR.accounts, loading: GR.loading, error: GR.error, owners: GR.data ? GR.data.groups.map((g) => `${g.owner}:${g.repos.length}`) : null, cloned: Object.keys(GR.local).length }),
       state: () => ({ repo: G.cur, pinned: G.repo, branch: G.info && G.info.branch, files: G.info ? G.info.files.map((f) => `${f.status} ${f.path}`) : null, view: G.view, sel: G.sel, busy: G.busy, msg: G.msg, error: G.infoError, commits: G.log ? G.log.commits.length : null, commit: G.commit && G.commit.sha, diff: G.models ? G.models.path : null, diffShown: !$('#ghDiffHost').hidden }),
     },
     terminal: {

@@ -2,18 +2,32 @@
 // hot reload / restart, and flutter logs. Each folder has two channels — 'run' (clean or run, one at a
 // time) and 'logs' (the device log stream) — so logs can stream while the app runs. Output streams to the page.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { EventEmitter } = require('events');
 
 const WIN = process.platform === 'win32';
 const SAFE_ARG = /^[\w.:@-]+$/;
+const DEVICES_TIMEOUT = 30000;
+const TRACK_RETRY = 5000;
 const channelOf = (kind) => (kind === 'logs' ? 'logs' : 'run');
+
+// The Android SDK's adb — the one flutter itself uses, so no second adb server gets started.
+function sdkAdb() {
+  const home = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
+    || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Android', 'Sdk');
+  const adb = path.join(home, 'platform-tools', WIN ? 'adb.exe' : 'adb');
+  return fs.existsSync(adb) ? adb : null;
+}
 
 class Flutter extends EventEmitter {
   constructor() {
     super();
     this.procs = new Map(); // `${normalized cwd}|${channel}` -> { child, kind, stopped }
+    this.watchers = new Set(); // ids of pages showing the Flutter panel
+    this.tracker = null; // adb track-devices child while anyone watches
+    this.trackRetry = null;
   }
 
   key(cwd, channel = 'run') { return `${path.resolve(cwd).toLowerCase()}|${channel}`; }
@@ -116,24 +130,78 @@ class Flutter extends EventEmitter {
     return new Promise((resolve) => {
       const child = this.start(cwd && fs.existsSync(cwd) ? cwd : process.cwd(), ['devices', '--machine']);
       let text = '';
+      let done = false;
+      const end = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
+      // The list refreshes on its own now, so a stuck flutter devices must not hold it forever.
+      const timer = setTimeout(() => {
+        this.kill(child);
+        end({ ok: false, error: 'flutter devices took too long to answer.', devices: [] });
+      }, DEVICES_TIMEOUT);
       child.stdout.on('data', (d) => { text += d; });
-      child.on('error', (e) => resolve({ ok: false, error: e.message, devices: [] }));
+      child.on('error', (e) => end({ ok: false, error: e.message, devices: [] }));
       child.on('close', () => {
         const json = text.slice(text.indexOf('['), text.lastIndexOf(']') + 1);
         try {
           const list = JSON.parse(json).map((d) => ({ id: d.id, name: d.name, platform: d.targetPlatform || '', emulator: !!d.emulator }));
-          resolve({ ok: true, devices: list });
+          end({ ok: true, devices: list });
         } catch {
-          resolve({ ok: false, error: 'Could not read the device list from flutter devices.', devices: [] });
+          end({ ok: false, error: 'Could not read the device list from flutter devices.', devices: [] });
         }
       });
     });
   }
 
+  // Live device detection. While at least one page shows the Flutter panel, `adb track-devices` runs
+  // and prints a block every time an Android device or emulator connects, disconnects or changes
+  // state; each block becomes a 'devices-changed' event and the page re-reads flutter devices.
+  track(id, on) {
+    if (on) this.watchers.add(id);
+    else this.watchers.delete(id);
+    if (!this.watchers.size) { this.untrack(); return { ok: true }; }
+    if (!sdkAdb()) return { ok: false, reason: 'no-adb' };
+    this.startTracker();
+    return { ok: true };
+  }
+
+  startTracker() {
+    if (this.tracker || this.trackRetry || !this.watchers.size) return;
+    const adb = sdkAdb();
+    if (!adb) return;
+    let child;
+    try {
+      child = spawn(adb, ['track-devices'], { windowsHide: true });
+    } catch { this.retryTracker(); return; }
+    this.tracker = child;
+    child.stdout.on('data', () => this.emit('devices-changed'));
+    child.stderr.on('data', () => {});
+    child.on('error', () => {});
+    child.on('close', () => {
+      if (this.tracker !== child) return;
+      this.tracker = null;
+      this.retryTracker();
+    });
+  }
+
+  // adb exits when its server is killed (adb kill-server, SDK update); come back while still wanted.
+  retryTracker() {
+    if (!this.watchers.size || this.trackRetry) return;
+    this.trackRetry = setTimeout(() => { this.trackRetry = null; this.startTracker(); }, TRACK_RETRY);
+  }
+
+  untrack() {
+    clearTimeout(this.trackRetry);
+    this.trackRetry = null;
+    const child = this.tracker;
+    this.tracker = null;
+    this.kill(child);
+  }
+
   stopAll() {
     for (const p of this.procs.values()) { p.stopped = true; this.kill(p.child); }
     this.procs.clear();
+    this.watchers.clear();
+    this.untrack();
   }
 }
 
-module.exports = { Flutter, SAFE_ARG };
+module.exports = { Flutter, SAFE_ARG, sdkAdb };

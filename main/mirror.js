@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, execFileSync, execFile } = require('child_process');
 const { EventEmitter } = require('events');
-const { SAFE_ARG } = require('./flutter');
+const { SAFE_ARG, sdkAdb } = require('./flutter');
 
 const WIN = process.platform === 'win32';
 const INSTALL_HINT = 'scrcpy was not found. Install it with: winget install Genymobile.scrcpy';
@@ -34,13 +34,6 @@ function fromWinget() {
     }
   }
   return best && best.path;
-}
-
-function sdkAdb() {
-  const home = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
-    || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Android', 'Sdk');
-  const adb = path.join(home, 'platform-tools', WIN ? 'adb.exe' : 'adb');
-  return fs.existsSync(adb) ? adb : null;
 }
 
 class Mirror extends EventEmitter {

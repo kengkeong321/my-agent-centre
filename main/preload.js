@@ -32,6 +32,13 @@ contextBridge.exposeInMainWorld('stage', {
     open: call('agents:open'),
     onShow: on('agents:show'),
   },
+  // The GitHub window, and the repository menu's account / repository lists (main/github-repos.js).
+  github: {
+    open: call('github:open'),
+    accounts: call('github:accounts'),
+    repos: call('github:repos'),
+    localMap: call('github:localMap'),
+  },
   folders: {
     pick: call('folders:pick'),
     validate: call('folders:validate'),
@@ -66,6 +73,7 @@ contextBridge.exposeInMainWorld('stage', {
   flutter: {
     detect: call('flutter:detect'),
     devices: call('flutter:devices'),
+    track: call('flutter:track'),
     cleanGet: call('flutter:cleanGet'),
     run: call('flutter:run'),
     input: call('flutter:input'),
@@ -73,6 +81,7 @@ contextBridge.exposeInMainWorld('stage', {
     logs: call('flutter:logs'),
     onOutput: on('flutter:output'),
     onState: on('flutter:state'),
+    onDevicesChanged: on('flutter:devicesChanged'),
   },
   // Pasted / dropped files. File.path is gone in current Electron; webUtils gives a file's disk path
   // ('' for data with no file behind it, such as a screenshot on the clipboard).

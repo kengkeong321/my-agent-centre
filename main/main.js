@@ -18,8 +18,9 @@ const { Notifier } = require('./notify');
 const { Explorer } = require('./explorer');
 const { Bridge } = require('./bridge');
 const { Terminals } = require('./terminal');
-const { Git } = require('./git');
+const { Git, webUrl } = require('./git');
 const { Avatars } = require('./avatars');
+const { GithubRepos } = require('./github-repos');
 const { Usage } = require('./usage');
 
 // The app used to be called Claude Agent Stage. Its data folder moves once to the new name:
@@ -53,10 +54,11 @@ const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
 
 let win = null; // the primary main window: tray, toasts and a second launch bring this one up
 let agentsWin = null; // the Agents view in its own window, at most one
+let githubWin = null; // the GitHub view in its own window, at most one
 // Main windows' project filters (webContents id -> folder), reported by each page. Choosing a folder
 // another window already shows focuses that window instead of opening a duplicate.
 const winProject = new Map();
-const mainWindows = () => pages().filter((w) => w !== agentsWin);
+const mainWindows = () => pages().filter((w) => w !== agentsWin && w !== githubWin);
 const pages = () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
 let tray = null;
 let quitting = false;
@@ -135,6 +137,8 @@ const explorer = new Explorer(() => config, (p) => folders.validate(p));
 const git = new Git();
 // Commit authors' GitHub profile pictures for that tab, as data: URLs (main/avatars.js).
 const avatars = new Avatars({ dir: path.join(USER_DIR, 'avatars'), fetch: (url, opts) => net.fetch(url, opts) });
+// Every repository the GitHub account can reach, for the GitHub window's repository menu (main/github-repos.js).
+const githubRepos = new GithubRepos({ fetch: (url, opts) => net.fetch(url, opts) });
 const toPage = (ch) => (payload) => { for (const w of pages()) w.webContents.send(ch, payload); };
 chats.on('chat', toPage('chat:event'));
 chats.on('permission', toPage('chat:permission'));
@@ -154,7 +158,18 @@ chats.on('permission', (p) => {
 });
 flutter.on('output', toPage('flutter:output'));
 flutter.on('state', toPage('flutter:state'));
+flutter.on('devices-changed', toPage('flutter:devicesChanged'));
 mirror.on('state', toPage('mirror:state'));
+// Live device detection runs while any window shows the Flutter panel; a closed window stops watching.
+const flutterWatching = new Set(); // webContents ids with a 'destroyed' hook
+function flutterTrack(wc, on) {
+  const id = wc.id;
+  if (!flutterWatching.has(id)) {
+    flutterWatching.add(id);
+    wc.once('destroyed', () => { flutterWatching.delete(id); flutter.track(id, false); });
+  }
+  return flutter.track(id, !!on);
+}
 updates.on('status', toPage('update:status'));
 updates.on('progress', toPage('update:progress'));
 updates.on('installed', toPage('update:installed'));
@@ -241,6 +256,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('agents:open', (_e, req) => { openAgentsWindow((req || {}).key); return { ok: true }; });
+  ipcMain.handle('github:open', (_e, req) => { openGithubWindow((req || {}).project); return { ok: true }; });
 
   ipcMain.handle('chat:runtime', () => chats.runtime());
   ipcMain.handle('chat:lists', async (_e, cwd) => {
@@ -277,7 +293,9 @@ function registerIpc() {
   });
   // The title-bar picker chose a folder. Another window already on it comes to the front; a window on
   // "All projects" takes the folder itself (inPlace); otherwise the folder opens in a new window.
+  // newSession (the New session screen's folder choice) lands that window on its New session screen.
   ipcMain.handle('window:openFolder', (e, p, opts) => {
+    const o = opts || {};
     const v = folders.validate(p);
     if (!v.ok) return v;
     const norm = (x) => String(x || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
@@ -286,10 +304,11 @@ function registerIpc() {
       if (other.isMinimized()) other.restore();
       other.show();
       other.focus();
+      if (o.newSession) other.webContents.send('stage:key', 'new-session');
       return { ok: true, focused: true, path: v.path };
     }
-    if ((opts || {}).inPlace) return { ok: true, inPlace: true, path: v.path };
-    createWindow(v.path);
+    if (o.inPlace) return { ok: true, inPlace: true, path: v.path };
+    createWindow(v.path, { newSession: !!o.newSession });
     return { ok: true, opened: true, path: v.path };
   });
   // ─────────────────────────────────────────────────────────
@@ -298,6 +317,7 @@ function registerIpc() {
 
   ipcMain.handle('flutter:detect', (_e, cwd) => flutter.detect(cwd));
   ipcMain.handle('flutter:devices', (_e, cwd) => flutter.devices(cwd));
+  ipcMain.handle('flutter:track', (e, on) => flutterTrack(e.sender, on));
   ipcMain.handle('flutter:cleanGet', (_e, cwd) => flutter.cleanGet(cwd));
   ipcMain.handle('flutter:run', (_e, { cwd, deviceId }) => flutter.launch(cwd, deviceId));
   ipcMain.handle('flutter:input', (_e, { cwd, key }) => flutter.input(cwd, key));
@@ -388,6 +408,48 @@ function registerIpc() {
   ipcMain.handle('git:clone', async (e, { url, parent, name } = {}) => {
     try { return await git.clone(url, parent, name, { onProgress: progressTo(e.sender, null, 'clone') }); } catch (err) { return { ok: false, error: err.message }; }
   });
+  // The repository menu's GitHub sections: Git Credential Manager's accounts, one account's repositories
+  // grouped by owner, and which of them are already cloned here.
+  ipcMain.handle('github:accounts', safe(() => githubRepos.accounts()));
+  ipcMain.handle('github:repos', safe((req) => githubRepos.list((req || {}).login, { force: !!(req || {}).force })));
+  // paths: known local repositories. Their sibling folders and cloneDir's sub-folders are checked too,
+  // since clones usually sit side by side (Downloads\repoA, Downloads\repoB).
+  // Answers { ok, map: { 'owner/repo' (lower case): local path } } from each folder's origin URL.
+  ipcMain.handle('github:localMap', safe(async ({ paths, cloneDir } = {}) => {
+    const set = new Map();
+    const add = (p) => { if (p && typeof p === 'string') set.set(path.resolve(p).toLowerCase(), path.resolve(p)); };
+    const known = (Array.isArray(paths) ? paths : []).filter((p) => p && typeof p === 'string').slice(0, 200);
+    known.forEach(add);
+    const dirs = new Map();
+    for (const d of [cloneDir, ...known.map((p) => path.dirname(path.resolve(p)))]) if (d && typeof d === 'string') dirs.set(path.resolve(d).toLowerCase(), path.resolve(d));
+    for (const dir of [...dirs.values()].slice(0, 30)) {
+      try {
+        for (const d of fs.readdirSync(dir, { withFileTypes: true }).slice(0, 300)) {
+          if (d.isDirectory() && fs.existsSync(path.join(dir, d.name, '.git'))) add(path.join(dir, d.name));
+        }
+      } catch { /* folder gone */ }
+    }
+    // origin's URL straight from .git/config (no git process per folder); git itself for worktrees.
+    const originOf = async (p) => {
+      try {
+        const cfg = fs.readFileSync(path.join(p, '.git', 'config'), 'utf8');
+        const sec = /\[remote\s+"origin"\]([^[]*)/i.exec(cfg);
+        const u = sec && /^\s*url\s*=\s*(.+?)\s*$/im.exec(sec[1]);
+        return u ? u[1] : null;
+      } catch {
+        const r = await git.run(p, ['config', '--get', 'remote.origin.url']);
+        return r.code === 0 ? r.stdout.trim() : null;
+      }
+    };
+    const map = {};
+    await Promise.all([...set.values()].map(async (p) => {
+      if (!fs.existsSync(p)) return;
+      const web = webUrl(await originOf(p));
+      const m = web && /^https:\/\/github\.com\/([^/]+\/[^/]+)$/i.exec(web);
+      if (m && !map[m[1].toLowerCase()]) map[m[1].toLowerCase()] = p;
+    }));
+    return { ok: true, map };
+  }));
   // ─────────────────────────────────────────────────────────
 
   // Integrated terminal (main/terminal.js): shells belong to the window that asked for them.
@@ -416,7 +478,7 @@ function loadBounds() {
 // The first main window is the primary (`win`): it restores window.json and the saved project filter.
 // A folder chosen in the title-bar picker opens a further main window on that folder (?project=path),
 // cascaded from the window in front; only the primary saves its bounds or hides to the tray.
-function createWindow(project = null) {
+function createWindow(project = null, opts = {}) {
   const primary = !win || win.isDestroyed();
   let b = loadBounds();
   if (!primary) {
@@ -458,9 +520,10 @@ function createWindow(project = null) {
     });
   }
   w.once('ready-to-show', () => w.show());
-  if (primary && process.env.CAS_SCREENSHOT) devScreenshot(w);
+  if (primary && process.env.CAS_SCREENSHOT && process.env.CAS_WINDOW !== 'github') devScreenshot(w);
   const page = path.join(__dirname, '..', 'renderer', 'index.html');
-  if (project) w.loadFile(page, { query: { project } }); else w.loadFile(page);
+  // ?new=1 opens the folder window on its New session screen.
+  if (project) w.loadFile(page, { query: opts.newSession ? { project, new: '1' } : { project } }); else w.loadFile(page);
 
   w.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -555,6 +618,55 @@ function openAgentsWindow(key) {
   w.on('closed', () => { if (agentsWin === w) agentsWin = null; });
 }
 
+// The GitHub view in its own window: the same page in "GitHub mode" (?view=github&project=folder), opened
+// from the activity bar's GitHub icon. One window; opening again brings it to the front as it is.
+const githubBoundsPath = path.join(USER_DIR, 'github-window.json');
+function openGithubWindow(project) {
+  if (githubWin && !githubWin.isDestroyed()) {
+    if (githubWin.isMinimized()) githubWin.restore();
+    githubWin.show();
+    githubWin.focus();
+    return;
+  }
+  let b = { width: 1100, height: 760 };
+  try { b = { ...b, ...JSON.parse(fs.readFileSync(githubBoundsPath, 'utf8')) }; } catch { /* first open */ }
+  const w = new BrowserWindow({
+    ...b,
+    minWidth: 640,
+    minHeight: 420,
+    title: 'GitHub',
+    icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+    backgroundColor: '#1f1f1f',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  githubWin = w;
+  if (b.maximized) w.maximize();
+  w.once('ready-to-show', () => w.show());
+  if (process.env.CAS_SCREENSHOT && process.env.CAS_WINDOW === 'github') devScreenshot(w);
+  w.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query: { view: 'github', project: project ? String(project) : '' } });
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown' || !input.control || input.alt) return;
+    const dir = { '=': 'in', '+': 'in', '-': 'out', '_': 'out', '0': 'reset' }[input.key];
+    if (!dir) return;
+    e.preventDefault();
+    w.webContents.send('stage:zoom', dir);
+  });
+  w.on('close', () => { try { fs.writeFileSync(githubBoundsPath, JSON.stringify({ ...w.getNormalBounds(), maximized: w.isMaximized() })); } catch { /* non-fatal */ } });
+  w.on('closed', () => { if (githubWin === w) githubWin = null; });
+}
+
 // Dev aid: CAS_SCREENSHOT=out.png [CAS_SCRIPT=js] [CAS_DELAY=ms] captures the window and quits.
 function devScreenshot(w) {
   // The page's console too, so a headless run shows CSP refusals and worker errors.
@@ -597,6 +709,8 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     registerIpc();
     createWindow();
+    // Dev aid: CAS_WINDOW=github [CAS_PROJECT=folder] also opens the GitHub window; CAS_SCREENSHOT captures it.
+    if (process.env.CAS_WINDOW === 'github') openGithubWindow(process.env.CAS_PROJECT || null);
     createTray();
     watcher.start();
     bridge.start();
