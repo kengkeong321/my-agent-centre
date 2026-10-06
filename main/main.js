@@ -1,6 +1,6 @@
 // Claude Dev Tool — Electron main process: window, IPC, and the event hub that forwards
 // what the transcript watcher sees to the page.
-const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, clipboard, net } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, clipboard, net, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { loadConfig } = require('./config');
@@ -485,8 +485,18 @@ function registerIpc() {
 // ───── Window ────────────────────────────────────────────────────
 const boundsPath = path.join(USER_DIR, 'window.json');
 
+// Bounds saved on a monitor that is no longer attached land off-screen: drop x/y so Electron centers it.
+function onScreen(b) {
+  if (b.x == null || b.y == null) return b;
+  const hit = screen.getAllDisplays().some(({ workArea: a }) =>
+    b.x < a.x + a.width && b.x + (b.width || 0) > a.x && b.y < a.y + a.height && b.y + (b.height || 0) > a.y);
+  if (hit) return b;
+  const { x, y, ...rest } = b; // eslint-disable-line no-unused-vars
+  return rest;
+}
+
 function loadBounds() {
-  try { return JSON.parse(fs.readFileSync(boundsPath, 'utf8')); } catch { return { width: 1440, height: 900 }; }
+  try { return onScreen(JSON.parse(fs.readFileSync(boundsPath, 'utf8'))); } catch { return { width: 1440, height: 900 }; }
 }
 
 // The first main window is the primary (`win`): it restores window.json and the saved project filter.
@@ -593,12 +603,13 @@ function openAgentsWindow(key) {
   if (agentsWin && !agentsWin.isDestroyed()) {
     agentsWin.webContents.send('agents:show', key || null);
     if (agentsWin.isMinimized()) agentsWin.restore();
+    if (onScreen(agentsWin.getBounds()).x == null) agentsWin.center();
     agentsWin.show();
     agentsWin.focus();
     return;
   }
   let b = { width: 1000, height: 720 };
-  try { b = { ...b, ...JSON.parse(fs.readFileSync(agentsBoundsPath, 'utf8')) }; } catch { /* first open */ }
+  try { b = onScreen({ ...b, ...JSON.parse(fs.readFileSync(agentsBoundsPath, 'utf8')) }); } catch { /* first open */ }
   const w = new BrowserWindow({
     ...b,
     minWidth: 480,
@@ -640,12 +651,13 @@ const githubBoundsPath = path.join(USER_DIR, 'github-window.json');
 function openGithubWindow(project) {
   if (githubWin && !githubWin.isDestroyed()) {
     if (githubWin.isMinimized()) githubWin.restore();
+    if (onScreen(githubWin.getBounds()).x == null) githubWin.center();
     githubWin.show();
     githubWin.focus();
     return;
   }
   let b = { width: 1100, height: 760 };
-  try { b = { ...b, ...JSON.parse(fs.readFileSync(githubBoundsPath, 'utf8')) }; } catch { /* first open */ }
+  try { b = onScreen({ ...b, ...JSON.parse(fs.readFileSync(githubBoundsPath, 'utf8')) }); } catch { /* first open */ }
   const w = new BrowserWindow({
     ...b,
     minWidth: 640,

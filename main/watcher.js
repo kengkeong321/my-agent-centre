@@ -239,6 +239,10 @@ class Watcher extends EventEmitter {
   }
 
   emitSession(s) {
+    // A new transcript opens with its ai-title line, before any line carries cwd or entrypoint. Emitting
+    // then would report a folderless 'cli' session that turns into a second 'sdk' copy a moment later;
+    // the title rides on the first agent event instead.
+    if (!s.entrypoint && !s.cwd) return;
     if (!this.allowed(s)) return;
     this.emit('event', {
       kind: 'session', source: this.sourceOf(s), sessionId: s.sessionId, projectKey: s.projectKey,
