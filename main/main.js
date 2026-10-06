@@ -307,16 +307,18 @@ function registerIpc() {
   // "All projects" takes the folder itself (inPlace); otherwise the folder opens in a new window.
   // newSession (the New session screen's folder choice) lands that window on its New session screen;
   // session (a sessions-menu row from another folder) lands it on that session.
+  const normFolder = (x) => String(x || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  // The main window already showing a folder (null: one on "All projects"), other than `except`.
+  const windowOn = (folder, except) => mainWindows().find((w) => w.webContents.id !== except
+    && (folder == null ? !winProject.get(w.webContents.id) : normFolder(winProject.get(w.webContents.id)) === normFolder(folder)));
+  const bringUp = (w) => { if (w.isMinimized()) w.restore(); w.show(); w.focus(); };
   ipcMain.handle('window:openFolder', (e, p, opts) => {
     const o = opts || {};
     const v = folders.validate(p);
     if (!v.ok) return v;
-    const norm = (x) => String(x || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
-    const other = mainWindows().find((w) => w.webContents.id !== e.sender.id && norm(winProject.get(w.webContents.id)) === norm(v.path));
+    const other = windowOn(v.path, e.sender.id);
     if (other) {
-      if (other.isMinimized()) other.restore();
-      other.show();
-      other.focus();
+      bringUp(other);
       if (o.newSession) other.webContents.send('stage:key', 'new-session');
       if (o.session) other.webContents.send('stage:focus-session', { key: String(o.session) });
       return { ok: true, focused: true, path: v.path };
@@ -324,6 +326,22 @@ function registerIpc() {
     if (o.inPlace) return { ok: true, inPlace: true, path: v.path };
     createWindow(v.path, { newSession: !!o.newSession, session: o.session ? String(o.session) : null });
     return { ok: true, opened: true, path: v.path };
+  });
+  // A needs-you agent clicked in the 3D office: show its session in a main window. The window already on
+  // the session's folder comes to the front (else one on "All projects"); only when neither exists does a
+  // new window open on that folder. The renderer's stage:focus-session handler selects the session.
+  ipcMain.handle('window:showSession', (e, o) => {
+    const key = String((o && o.key) || '');
+    if (!key) return { ok: false, error: 'No session to show.' };
+    const v = o.project ? folders.validate(o.project) : { ok: false };
+    const w = (v.ok && windowOn(v.path)) || windowOn(null) || (!v.ok && (win && !win.isDestroyed() ? win : mainWindows()[0]));
+    if (w) {
+      bringUp(w);
+      w.webContents.send('stage:focus-session', { key });
+      return { ok: true, focused: true };
+    }
+    createWindow(v.ok ? v.path : null, { session: key });
+    return { ok: true, opened: true };
   });
   // ─────────────────────────────────────────────────────────
   // The Settings menu's notification switches; config.json "notify" holds the defaults.
@@ -677,6 +695,8 @@ function openGithubWindow(project) {
     if (onScreen(githubWin.getBounds()).x == null) githubWin.center();
     githubWin.show();
     githubWin.focus();
+    // The window is already up on some repository: switch it to the folder this press came from.
+    githubWin.webContents.send('github:show', project ? String(project) : '');
     return;
   }
   let b = { width: 1100, height: 760 };

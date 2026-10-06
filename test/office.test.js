@@ -29,7 +29,7 @@ test('every defined agent keeps a desk, and a running one takes its own', async 
   assert.deepEqual(idle.map((a) => a.id), ['main', 'desk:api', 'desk:db', 'desk:web']);
   assert.ok(idle.slice(1).every((a) => a.parentId === 'main' && a.dim && a.state === 'Idle'));
   const busy = seat([{ id: 'x1', type: 'Explore' }, { id: 'main', type: 'main' }, { id: 'd1', type: 'db' }, { id: 'd2', type: 'db' }], defs);
-  assert.deepEqual(busy.map((a) => a.id), ['main', 'desk:api', 'd1', 'd2', 'desk:web', 'x1']); // db's seat stays second
+  assert.deepEqual(busy.map((a) => a.id), ['main', 'desk:api', 'd1', 'd2', 'desk:web', 'desk:Explore']); // db's seat stays second, Explore runs share one
   assert.deepEqual(seat([], defs).map((a) => a.parentId), [null, null, null]);
   assert.deepEqual(seat([{ id: 'main' }], []), [{ id: 'main' }]);
 });
@@ -52,4 +52,32 @@ test('empty, single and looping teams do not throw', async () => {
   const loop = deskSlots([{ id: 'a', parentId: 'b' }, { id: 'b', parentId: 'a' }, { id: 'c', parentId: 'c' }]);
   assert.equal(loop.size, 3);
   assert.equal(new Set([...loop.values()].map(key)).size, 3);
+});
+
+test('Explore runs share one desk, showing the run that needs you', async () => {
+  const { seat } = await load();
+  const defs = ['api', 'Explore'].map((type) => ({ type, badge: type, body: '#111', color: '#888' }));
+  const run = (id, more) => ({ id, parentId: 'main', type: 'Explore', name: id, active: true, asking: false, ...more });
+  const out = seat([{ id: 'main', type: 'main' }, run('e1'), run('e2', { asking: true, state: 'Needs you' }), run('e3'), { id: 'k', parentId: 'e3', type: 'api' }], defs);
+  assert.deepEqual(out.map((a) => a.id), ['main', 'k', 'desk:Explore']);
+  const ex = out.find((a) => a.id === 'desk:Explore');
+  assert.equal(ex.name, 'Explore ×3');
+  assert.equal(ex.state, 'Needs you');
+  assert.equal(ex.parentId, 'main');
+  assert.equal(out.find((a) => a.id === 'k').parentId, 'desk:Explore'); // a child of a merged run sits behind the shared desk
+  assert.equal(seat([{ id: 'main' }, run('e1')], defs).find((a) => a.id === 'desk:Explore').name, 'e1'); // one run keeps its own name
+  assert.equal(seat([{ id: 'main' }], defs).find((a) => a.id === 'desk:Explore').idle, true);
+});
+
+test('the lead sits in its own room right of the floor', async () => {
+  const { floor } = await load();
+  const team = [{ id: 'main', parentId: null }, { id: 'a', parentId: 'main' }, { id: 'b', parentId: 'main' }, { id: 'c', parentId: 'a' }];
+  const { slots, L } = floor(team);
+  const lead = slots.get('main');
+  assert.ok(L.ceo && lead.x > L.ceo.x0 && lead.x < L.ceo.x1);
+  for (const [id, s] of slots) if (id !== 'main') assert.ok(s.x < L.ceo.x0 - 2, `${id} is not on the open floor`);
+  const front = Math.max(...[...slots].filter(([id]) => id !== 'main').map(([, p]) => p.z));
+  assert.equal(slots.get('a').z, front); // the lead's subagents are the floor's front row
+  assert.ok(L.room.x1 >= L.ceo.x1);
+  assert.equal(floor([]).L.ceo, null);
 });

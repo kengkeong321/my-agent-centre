@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld('stage', {
     accounts: call('github:accounts'),
     repos: call('github:repos'),
     localMap: call('github:localMap'),
+    onShow: on('github:show'),
   },
   folders: {
     pick: call('folders:pick'),
@@ -50,6 +51,7 @@ contextBridge.exposeInMainWorld('stage', {
   // A folder chosen in the title-bar picker opens in its own window (main.js "Folder windows").
   window: {
     openFolder: call('window:openFolder'),
+    showSession: call('window:showSession'),
     setProject: call('window:setProject'),
   },
   transcript: call('transcript'),

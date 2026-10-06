@@ -8,7 +8,7 @@
     "pollMs": 1000,
     "scanMs": 5000,
     "sources": ["vscode", "cli", "sdk"],
-    "ignoreProjectRegex": "AppData-Local-Temp"
+    "ignoreProjectRegex": "AppData-Local-Temp|claude-mem-observer-sessions"
   },
 
   "ui": {

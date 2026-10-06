@@ -857,7 +857,7 @@
       el('div', { class: 'zoom', role: 'group', 'aria-label': 'Zoom' },
         el('button', { class: 'btn sm', title: 'Zoom out (Ctrl + −, or scroll down)', 'aria-label': 'Zoom out', onclick: () => onZoomKey('out') }, '−'),
         el('button', { class: 'btn sm', title: 'Zoom in (Ctrl + +, or scroll up)', 'aria-label': 'Zoom in', onclick: () => onZoomKey('in') }, '+'),
-        el('button', { class: 'btn sm', title: 'Show the whole office (Ctrl + 0)', onclick: () => onZoomKey('reset') }, 'Fit')));
+        el('button', { class: 'btn sm', title: 'Show the whole office (Ctrl + 0). Move with W A S D, turn with Q / E, Shift goes faster', onclick: () => onZoomKey('reset') }, 'Fit')));
     window.stage.onZoom(onZoomKey);
   }
   // ─────────────────────────────────────────────────────────
@@ -1153,16 +1153,23 @@
     stage.scrollTop = keepTop;
   }
 
-  // An agent waiting on the user can be clicked: a prompt this app holds opens the chat panel, a VS Code
-  // session without one opens there, and a terminal session can only be answered in its terminal.
+  // An agent waiting on the user can be clicked: it shows its session in a Claude Dev Tool window.
   function agentAction(s, d) {
     if (d.state !== 'needs-you') return { hint: '', open: null };
-    const here = pendingFor(s.sessionId) > 0;
-    const canOpen = !here && s.source === 'vscode' && !!s.project;
-    return {
-      hint: here ? 'Click to answer here' : canOpen ? 'Click to answer in VS Code ↗' : 'Answer it in the terminal running this session',
-      open: here ? () => { select(s.key); showChatTab(); } : canOpen ? () => openInVsCode(s) : null,
-    };
+    return { hint: 'Click to open this session', open: () => showSessionWindow(s) };
+  }
+
+  // This main window shows the session itself when it can (same folder, or "All projects"); otherwise
+  // main.js brings up the window already on it, or opens one (window:showSession).
+  async function showSessionWindow(s) {
+    if (!A.solo && (!S.project || !s.project || normPath(s.project) === normPath(S.project))) {
+      select(s.key);
+      showChatTab();
+      dirty();
+      return;
+    }
+    const r = await window.stage.window.showSession({ key: s.key, project: s.project || '' });
+    if (!r || !r.ok) showBanner(r && r.error ? r.error : 'Could not show that session.');
   }
 
   async function openInVsCode(s) {
@@ -1194,7 +1201,9 @@
     // Every agent defined for this session's folder keeps a desk, idle until it runs.
     loadDefs(s.project || '');
     const idle = stateDef('waiting').color;
-    const defs = O.defs.map((type) => ({ type, badge: badgeOf({ agentType: type }), body: bodyColor(type), color: idle }));
+    // Explore is built in (no definition file) but keeps a desk too; its runs share it (office.js seat()).
+    const types = O.defs.includes('Explore') ? O.defs : [...O.defs, 'Explore'];
+    const defs = types.map((type) => ({ type, badge: badgeOf({ agentType: type }), body: bodyColor(type), color: idle }));
     O.host.dataset.empty = list.length || defs.length ? '' : '1';
     O.view.update(list, defs);
     if (O.key !== s.key) { O.key = s.key; O.view.fit(); }
@@ -5175,11 +5184,25 @@
   }
   // follow: the Explorer folder's repository was chosen, so the tab follows the Explorer again.
   function ghSetRepo(p, follow) {
-    G.repo = follow ? null : p || null;
-    store.set('gh.repo', G.repo);
-    if (G.repo) { G.repos = [G.repo, ...G.repos.filter((x) => normPath(x) !== normPath(G.repo))].slice(0, 30); store.set('gh.repos', G.repos); }
+    ghPin(follow ? null : p);
     ghSay(null);
     ghRefresh();
+  }
+  // Pins a repository (null: follow the Explorer folder) and moves it to the front of Recent.
+  function ghPin(p) {
+    G.repo = p || null;
+    store.set('gh.repo', G.repo);
+    if (G.repo) { G.repos = [G.repo, ...G.repos.filter((x) => normPath(x) !== normPath(G.repo))].slice(0, 30); store.set('gh.repos', G.repos); }
+  }
+  // The GitHub icon was pressed in a folder window: show that folder's repository. A folder that is
+  // not in a git repository leaves the current one on screen.
+  async function ghOpenFor(p) {
+    if (!p) return;
+    const t = await window.stage.git.top(p);
+    if (!t || !t.ok) return;
+    if (G.repo && normPath(G.repo) === normPath(t.repo)) return;
+    if (G.live) ghSetRepo(t.repo);
+    else ghPin(t.repo); // ghSync's first refresh reads it
   }
   function ghForget(p) {
     G.repos = G.repos.filter((x) => normPath(x) !== normPath(p));
@@ -6317,6 +6340,11 @@
       document.body.classList.add('agents-window');
       select(A.key);
       window.stage.agents.onShow((key) => select(key || null));
+    }
+    // GitHub window: start on the folder it was opened from, and switch when another folder's icon is pressed.
+    if (A.gh) {
+      ghOpenFor(W.project);
+      window.stage.github.onShow((p) => ghOpenFor(p));
     }
     // Opened from the New session screen's folder choice (?new=1): start on this folder's New session.
     if (W.newSession && W.project && !A.solo) startNewIn(W.project);
