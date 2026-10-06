@@ -61,38 +61,58 @@ export function floor(list) {
   return { slots, L };
 }
 
-// Agent types whose runs share one desk and one person, however many run at once.
-export const MERGED = new Set(['Explore']);
+// Every agent type but the lead keeps one desk and one person, however many of its runs are going:
+// the runs share it, and its badge counts them ("API ×2").
+export const merges = (type) => !!type && type !== 'main';
 const urgency = (a) => (a.asking ? 3 : a.active ? 2 : a.dim ? 0 : 1);
 function mergeRuns(type, runs, parentId) {
   let top = runs[0];
   for (const r of runs) if (urgency(r) >= urgency(top)) top = r; // ties: the newest run
-  return { ...top, id: `desk:${type}`, parentId, runs: runs.length, name: runs.length > 1 ? `${type} ×${runs.length}` : top.name };
+  const role = top.badge || type;
+  const msg = runs.map((r) => r.msg).filter(Boolean).sort((a, b) => (a.ts || 0) - (b.ts || 0)).pop() || null;
+  return {
+    ...top, id: `desk:${type}`, parentId, role, msg, n: runs.length,
+    badge: runs.length > 1 ? `${role} ×${runs.length}` : role,
+    runs: runs.map((r) => ({ id: r.id, name: r.name || '', state: r.state || '', detail: r.detail || '', elapsed: r.elapsed || '', prompt: r.prompt || '', asking: !!r.asking })),
+  };
 }
 
 // Every defined agent keeps a desk: a running agent of that type sits at it, otherwise the desk's
 // owner has free time (idle). list = the session's agents (each with `type`), defs = [{ type,
 // badge, body, color }]. Order is the lead, then one seat per definition, then agents of any other
-// type, so a desk does not move when its agent starts or finishes. A MERGED type's runs sit as one
-// agent, `desk:<type>`, showing the run that most needs attention.
+// type, so a desk does not move when its agent starts or finishes. A type's runs sit as one agent,
+// `desk:<type>`, showing the run that most needs attention.
 export function seat(list, defs) {
   const main = list.filter((a) => a.id === 'main');
   const rest = list.filter((a) => a.id !== 'main');
   const lead = main.length ? 'main' : null;
   const types = new Set(defs.map((d) => d.type));
   const merged = new Map(); // a merged run's id → its shared desk's id
-  for (const a of rest) if (MERGED.has(a.type)) merged.set(a.id, `desk:${a.type}`);
+  for (const a of rest) if (merges(a.type)) merged.set(a.id, `desk:${a.type}`);
   const out = [...main];
-  const place = (type, live) => { if (MERGED.has(type)) out.push(mergeRuns(type, live, lead)); else out.push(...live); };
+  const place = (type, live) => { if (merges(type)) out.push(mergeRuns(type, live, lead)); else out.push(...live); };
   for (const d of defs) {
     const live = rest.filter((a) => a.type === d.type);
     if (live.length) place(d.type, live);
-    else out.push({ id: `desk:${d.type}`, parentId: lead, type: d.type, kind: 'idle', idle: true, badge: d.badge, name: '', state: 'Idle', detail: '', elapsed: '', color: d.color, body: d.body, active: false, dim: true, asking: false, hint: '', open: null });
+    else out.push({ id: `desk:${d.type}`, parentId: lead, type: d.type, kind: 'idle', idle: true, badge: d.badge, role: d.badge, name: '', state: 'Idle', detail: '', elapsed: '', prompt: '', msg: null, color: d.color, body: d.body, active: false, dim: true, asking: false, hint: '', open: null });
   }
   const others = rest.filter((a) => !types.has(a.type));
-  for (const a of others) if (!MERGED.has(a.type)) out.push(a);
-  for (const type of new Set(others.filter((a) => MERGED.has(a.type)).map((a) => a.type))) place(type, others.filter((a) => a.type === type));
+  for (const a of others) if (!merges(a.type)) out.push(a);
+  for (const type of new Set(others.filter((a) => merges(a.type)).map((a) => a.type))) place(type, others.filter((a) => a.type === type));
   return merged.size ? out.map((a) => (merged.has(a.parentId) ? { ...a, parentId: merged.get(a.parentId) } : a)) : out;
+}
+
+// Who a message is for: SendMessage's `to` (an agent's name, its type, or the lead) → that agent's id
+// on the floor, or null when nobody there matches. from = the sender's id; nobody talks to itself.
+const LEAD_NAMES = new Set(['main', 'lead', 'team-lead', 'team lead', 'main agent']);
+export function talkTarget(list, from, to) {
+  const k = String(to || '').trim().toLowerCase();
+  if (!k) return null;
+  const is = (v) => v != null && v !== '' && String(v).toLowerCase() === k;
+  const hit = LEAD_NAMES.has(k)
+    ? list.find((a) => a.id === 'main')
+    : list.find((a) => a.id !== 'main' && ([a.id, a.type, a.role || a.badge, a.name].some(is) || (a.runs || []).some((r) => is(r.id) || is(r.name))));
+  return hit && hit.id !== from ? hit.id : null;
 }
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -107,7 +127,10 @@ export function mount(host) {
   const canvas = renderer.domElement;
   const labels = document.createElement('div');
   labels.className = 'olabels';
-  host.replaceChildren(canvas, labels);
+  const pop = document.createElement('div'); // the card a click on an agent opens (see openPop())
+  pop.className = 'opop';
+  pop.hidden = true;
+  host.replaceChildren(canvas, labels, pop);
   host.tabIndex = -1; // a click on the office takes the keyboard from the chat box, so W A S D steer
 
   // Any CSS colour (the app's hsl(…) hashes included) as #rrggbb, which is all THREE.Color parses.
@@ -144,24 +167,26 @@ export function mount(host) {
     ring.position.y = 0.03;
     scene.add(desk.group);
 
-    const label = document.createElement('div');
-    label.className = 'olabel';
-    const part = (tag, cls, parent) => { const n = document.createElement(tag); n.className = cls; (parent || label).append(n); return n; };
-    const say = part('span', 'say');
-    const st = part('span', 'st');
-    const dt = part('span', 'dt');
-    const who = part('span', 'who');
-    const L = { say, st, dt, badge: part('b', 'badge', who), name: part('span', 'nm', who), elapsed: part('span', 'el', who), hint: part('span', 'hint') };
-    labels.append(label);
-    const s = { id, desk, rig: null, ring, ringMat, label, L, a: {}, open: null, type: null, look: null };
+    // Over the head: a chat bubble (what the person says, its tail pointing down at it), then the tag
+    // with only the agent's role and status. The rest is in the pop-up a click opens.
+    const tag = document.createElement('div');
+    tag.className = 'otag';
+    const part = (el, cls, parent) => { const n = document.createElement(el); n.className = cls; parent.append(n); return n; };
+    const bubble = part('div', 'obubble', tag);
+    bubble.hidden = true;
+    const label = part('div', 'olabel', tag);
+    const L = { bubble, to: part('span', 'to', bubble), tx: part('span', 'tx', bubble), badge: part('b', 'badge', label), st: part('span', 'st', label) };
+    labels.append(tag);
+    const s = { id, desk, rig: null, ring, ringMat, tag, label, L, said: '', a: {}, type: null, look: null };
     dress(s, look);
-    label.addEventListener('click', () => { if (s.open) s.open(); });
+    label.addEventListener('click', () => openPop(s));
     return s;
   }
 
   function dropStation(s) {
+    if (popS === s) closePop();
     scene.remove(s.desk.group, s.rig.group);
-    s.label.remove();
+    s.tag.remove();
     s.desk.glow.dispose();
     s.rig.shirt.dispose();
     s.ringMat.dispose();
@@ -175,18 +200,21 @@ export function mount(host) {
   let plan = layout(slots);
   let layoutSig = null;
 
-  // live: [{ id, parentId, type, kind, badge, name, state, detail, elapsed, color, body, active, dim, asking, hint, open }]
+  // live: [{ id, parentId, type, kind, badge, name, state, detail, elapsed, color, body, active, dim, asking, hint, open, prompt, msg }]
   // kind = the state's key (where the person goes), state = its label, color = the state's colour,
-  // body = the agent type's (the shirt); open = what a click does (or null).
+  // body = the agent type's (the shirt); open = the pop-up's "Open session" action (or null);
+  // prompt = what the agent was asked; msg = { to, text } while a message to a teammate is fresh.
   // defs = the defined agent types, each of which keeps a desk even while nothing runs (see seat()).
   // Looks and personalities follow the type's place in defs, so no two defined agents share one.
   function update(live, defs = []) {
     const order = new Map(defs.map((d, i) => [d.type, i]));
-    list = seat(live, defs).map((a) => {
+    const all = seat(live, defs).map((a) => {
       const persona = personaFor(a.type || a.id, order.get(a.type), a.id === 'main');
-      // A free desk's label says whose desk it is: the personality, since nothing runs there.
+      // A free desk's pop-up says whose desk it is: the personality, since nothing runs there.
       return { ...a, persona, detail: a.idle && !a.detail ? `${persona.name} · ${persona.blurb}` : a.detail };
     });
+    // A fresh message sends its sender over to the receiver (office-life.js, talkTo).
+    list = all.map((a) => (a.msg ? { ...a, talkTo: talkTarget(all, a.id, a.msg.to) } : a));
     const seen = new Set(list.map((a) => a.id));
     // An agent that starts or finishes swaps its id (desk:api ↔ the run's id) but stays the same person:
     // the station and the person move over to the new id instead of being rebuilt where they stand.
@@ -212,32 +240,101 @@ export function mount(host) {
       s.type = a.type || null;
       if (s.a.body !== a.body) {
         s.rig.shirt.color.set(hex(a.body));
-        s.label.style.setProperty('--body', a.body);
+        s.tag.style.setProperty('--body', a.body);
       }
       if (s.a.color !== a.color) {
         const c = hex(a.color);
         s.desk.glow.color.set(c);
         s.desk.glow.emissive.set(c);
         s.ringMat.color.set(c);
-        s.label.style.setProperty('--accent', a.color);
+        s.tag.style.setProperty('--accent', a.color);
       }
       s.desk.glow.emissiveIntensity = a.idle ? 0.08 : 0.9; // a free desk's screen is off
-      s.open = a.open || null;
       text(s.L.st, a.state);
-      text(s.L.dt, a.detail);
-      s.L.dt.title = a.detail || '';
       text(s.L.badge, a.badge);
-      text(s.L.name, a.name);
-      text(s.L.elapsed, a.elapsed);
-      text(s.L.hint, a.hint);
+      s.label.title = a.hint || 'Click for details';
       s.label.classList.toggle('ask', !!a.asking);
-      s.label.classList.toggle('actionable', !!a.open);
       s.label.classList.toggle('dim', !!a.dim);
       s.a = a;
     }
     const sig = list.map((a) => `${a.id}>${a.parentId}`).join('|');
     if (sig !== layoutSig) { layoutSig = sig; relayout(); }
+    if (popS) { if (stations.get(popS.id) === popS) fillPop(); else closePop(); }
   }
+
+  // ───── Pop-up: a click on a person or its tag shows what it was asked and what it is doing ─────
+  // One card at a time, anchored next to that person (the frame loop moves it). Esc, ×, or a click on
+  // the empty floor closes it. A merged desk lists each of its runs with its own prompt.
+  let popS = null;
+  const P = {};
+  const add = (el, cls, parent, txt) => { const n = document.createElement(el); n.className = cls; if (txt) n.textContent = txt; parent.append(n); return n; };
+  function buildPop() {
+    const head = add('div', 'ph', pop);
+    P.badge = add('b', 'badge', head);
+    P.st = add('span', 'st', head);
+    add('span', 'grow', head);
+    const x = add('button', 'px', head, '×');
+    x.title = 'Close (Esc)';
+    x.addEventListener('click', closePop);
+    P.name = add('div', 'pn', pop);
+    P.detail = add('div', 'pd', pop);
+    P.meta = add('div', 'pm', pop);
+    P.promptH = add('div', 'pl', pop, 'Prompt');
+    P.prompt = add('pre', 'pp', pop);
+    P.runs = add('div', 'pr', pop);
+    P.act = add('button', 'btn sm pa', pop, 'Open session');
+    P.act.addEventListener('click', () => { if (popS && popS.a.open) popS.a.open(); });
+  }
+  function fillPop() {
+    const a = popS.a;
+    pop.style.setProperty('--accent', a.color || '');
+    pop.style.setProperty('--body', a.body || '');
+    text(P.badge, a.badge);
+    text(P.st, a.state);
+    text(P.name, a.idle ? '' : a.name);
+    text(P.detail, a.detail);
+    const persona = a.persona && a.persona.name && !a.idle ? `${a.persona.name} · ${a.persona.blurb}` : '';
+    text(P.meta, [a.elapsed && `for ${a.elapsed}`, persona].filter(Boolean).join('  ·  '));
+    const runs = a.runs && a.runs.length > 1 ? a.runs : null;
+    P.promptH.hidden = !!runs;
+    P.prompt.hidden = !!runs;
+    text(P.prompt, a.prompt || (a.idle ? 'Not called in this session yet.' : 'No prompt recorded for this agent.'));
+    P.prompt.classList.toggle('none', !a.prompt);
+    const sig = runs ? runs.map((r) => `${r.id}|${r.name}|${r.state}|${r.detail}|${r.prompt.length}`).join('|') : '';
+    if (sig !== P.runsSig) {
+      P.runsSig = sig;
+      const openIds = new Set([...P.runs.querySelectorAll('details[open]')].map((d) => d.dataset.id));
+      P.runs.replaceChildren();
+      if (runs) {
+        add('div', 'pl', P.runs, `${runs.length} runs`);
+        for (const r of runs) {
+          const d = add('details', r.asking ? 'run ask' : 'run', P.runs);
+          d.dataset.id = r.id;
+          if (openIds.has(r.id) || (!openIds.size && r.asking)) d.open = true;
+          const sum = add('summary', '', d);
+          add('b', '', sum, r.name || r.id);
+          add('span', 'rs', sum, r.state);
+          if (r.detail) add('div', 'pd', d, r.detail);
+          add('pre', r.prompt ? 'pp' : 'pp none', d, r.prompt || 'No prompt recorded for this run.');
+        }
+      }
+    }
+    P.act.hidden = !a.open;
+  }
+  function openPop(s) {
+    if (popS === s) { closePop(); return; }
+    if (!P.badge) buildPop();
+    popS = s;
+    P.runsSig = null;
+    fillPop();
+    pop.hidden = false;
+    P.prompt.scrollTop = 0;
+  }
+  function closePop() {
+    popS = null;
+    pop.hidden = true;
+  }
+  // ─────────────────────────────────────────────────────────
 
   // The room follows the team: desks to their slots, walls and furniture around them.
   const view = { cx: 0, cz: 0, w: 8, d: 8 };
@@ -294,7 +391,7 @@ export function mount(host) {
 
   let drag = null;
   const onDown = (e) => {
-    if (e.target.closest('.olabel')) return;
+    if (e.target.closest('.olabel, .opop')) return;
     if (document.activeElement !== host) host.focus({ preventScroll: true });
     if (e.button === 1) e.preventDefault();
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, pan: e.button !== 0 || e.shiftKey, moved: false };
@@ -328,9 +425,11 @@ export function mount(host) {
     host.classList.remove('panning');
     if (d.moved || e.type !== 'pointerup' || e.button !== 0) return;
     const s = agentAt(e); // a press that did not move is a click on whoever is under it
-    if (s && s.open) s.open();
+    if (s) openPop(s);
+    else closePop();
   };
   const onWheel = (e) => {
+    if (e.target.closest('.opop')) return; // the pop-up's prompt scrolls
     e.preventDefault();
     cam.radius = clamp(cam.radius * Math.exp(e.deltaY * (e.deltaMode === 1 ? 16 : 1) * 0.0012), 3, 160);
     cam.touched = true;
@@ -346,6 +445,7 @@ export function mount(host) {
   const onKey = (e) => {
     fast = e.shiftKey;
     const k = String(e.key || '').toLowerCase();
+    if (k === 'escape' && e.type === 'keydown' && popS && host.isConnected && host.clientWidth && !typing(document.activeElement)) { closePop(); return; }
     if (!MOVE_KEYS.has(k)) return;
     if (e.type === 'keyup') { keys.delete(k); return; }
     if (e.ctrlKey || e.altKey || e.metaKey || typing(document.activeElement) || !host.isConnected || !host.clientWidth) return;
@@ -415,19 +515,39 @@ export function mount(host) {
       const pulse = s.a.asking ? 0.5 + 0.5 * Math.sin(t * 5) : 0;
       s.ringMat.opacity = s.a.asking ? 0.35 + 0.5 * pulse : 0;
       s.ring.scale.setScalar(1 + 0.25 * pulse);
-      text(s.L.say, p.say);
-      // The label sits over the person's head; one behind the camera is hidden, and one far away
-      // is drawn smaller, so a big team's labels do not bury the back rows.
+      // The chat bubble: what the person says now, with whom it is talking to when it is a conversation.
+      const say = p.say || '';
+      if (s.said !== say) {
+        s.said = say;
+        text(s.L.tx, say);
+        s.L.bubble.hidden = !say;
+        if (say) { s.L.bubble.classList.remove('pop'); void s.L.bubble.offsetWidth; s.L.bubble.classList.add('pop'); } // a new line pops in
+      }
+      const peer = say && p.to ? stations.get(p.to) : null;
+      text(s.L.to, peer ? `→ ${peer.a.role || peer.a.badge || ''}` : '');
+      // The tag sits over the person's head; one behind the camera is hidden, and one far away
+      // is drawn smaller, so a big team's tags do not bury the back rows.
       g.updateMatrixWorld(true);
       s.rig.head.getWorldPosition(v);
       v.y += 0.5;
       const far = clamp(11 / camera.position.distanceTo(v), 0.6, 1);
       v.project(camera);
       const on = v.z < 1 && Math.abs(v.x) < 1.3 && Math.abs(v.y) < 1.3;
-      s.label.hidden = !on;
+      s.tag.hidden = !on;
       if (on) {
-        s.label.style.transform = `translate(-50%, -100%) translate(${((v.x + 1) / 2 * w).toFixed(1)}px, ${((1 - v.y) / 2 * h).toFixed(1)}px) scale(${far.toFixed(3)})`;
-        s.label.style.zIndex = String(Math.round((1 - v.z) * 100000));
+        const sx = (v.x + 1) / 2 * w;
+        const sy = (1 - v.y) / 2 * h;
+        s.tag.style.transform = `translate(-50%, -100%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) scale(${far.toFixed(3)})`;
+        s.tag.style.zIndex = String(Math.round((1 - v.z) * 100000));
+        if (s === popS) {
+          // The pop-up stands beside the person (left of it when there is no room on the right), inside the office.
+          const pw = pop.offsetWidth;
+          const ph = pop.offsetHeight;
+          let x = sx + 26;
+          if (x + pw > w - 8) x = sx - 26 - pw;
+          const y = clamp(sy - 24, 8, Math.max(8, h - ph - 8));
+          pop.style.transform = `translate(${clamp(x, 8, Math.max(8, w - pw - 8)).toFixed(1)}px, ${y.toFixed(1)}px)`;
+        }
       }
     }
     renderer.render(scene, camera);
@@ -445,8 +565,9 @@ export function mount(host) {
       agents: [...stations.values()].map((s) => {
         const p = people.get(s.id) || {};
         const d = s.desk.group.position;
-        return { id: s.id, type: s.type, look: s.look, persona: s.a.persona && s.a.persona.name, name: s.a.name, x: d.x, z: d.z, state: s.a.state, at: p.at, pose: p.pose, say: p.say, px: p.x, pz: p.z };
+        return { id: s.id, type: s.type, look: s.look, persona: s.a.persona && s.a.persona.name, name: s.a.name, badge: s.a.badge, n: s.a.n || 1, x: d.x, z: d.z, state: s.a.state, at: p.at, pose: p.pose, say: p.say, to: p.to || '', talkTo: s.a.talkTo || null, prompt: (s.a.prompt || '').length, px: p.x, pz: p.z };
       }),
+      pop: popS ? popS.id : null,
       spots: plan.spots,
       camera: { theta: cam.theta, phi: cam.phi, radius: cam.radius, target: { x: cam.target.x, z: cam.target.z } },
     }),

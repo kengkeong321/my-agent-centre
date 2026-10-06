@@ -29,7 +29,9 @@ test('every defined agent keeps a desk, and a running one takes its own', async 
   assert.deepEqual(idle.map((a) => a.id), ['main', 'desk:api', 'desk:db', 'desk:web']);
   assert.ok(idle.slice(1).every((a) => a.parentId === 'main' && a.dim && a.state === 'Idle'));
   const busy = seat([{ id: 'x1', type: 'Explore' }, { id: 'main', type: 'main' }, { id: 'd1', type: 'db' }, { id: 'd2', type: 'db' }], defs);
-  assert.deepEqual(busy.map((a) => a.id), ['main', 'desk:api', 'd1', 'd2', 'desk:web', 'desk:Explore']); // db's seat stays second, Explore runs share one
+  assert.deepEqual(busy.map((a) => a.id), ['main', 'desk:api', 'desk:db', 'desk:web', 'desk:Explore']); // db's seat stays second, its two runs share it
+  const db = busy.find((a) => a.id === 'desk:db');
+  assert.deepEqual([db.badge, db.role, db.n, db.runs.map((r) => r.id)], ['db ×2', 'db', 2, ['d1', 'd2']]);
   assert.deepEqual(seat([], defs).map((a) => a.parentId), [null, null, null]);
   assert.deepEqual(seat([{ id: 'main' }], []), [{ id: 'main' }]);
 });
@@ -54,19 +56,36 @@ test('empty, single and looping teams do not throw', async () => {
   assert.equal(new Set([...loop.values()].map(key)).size, 3);
 });
 
-test('Explore runs share one desk, showing the run that needs you', async () => {
+test('the runs of a type share one desk, showing the run that needs you', async () => {
   const { seat } = await load();
   const defs = ['api', 'Explore'].map((type) => ({ type, badge: type, body: '#111', color: '#888' }));
-  const run = (id, more) => ({ id, parentId: 'main', type: 'Explore', name: id, active: true, asking: false, ...more });
-  const out = seat([{ id: 'main', type: 'main' }, run('e1'), run('e2', { asking: true, state: 'Needs you' }), run('e3'), { id: 'k', parentId: 'e3', type: 'api' }], defs);
-  assert.deepEqual(out.map((a) => a.id), ['main', 'k', 'desk:Explore']);
+  const run = (id, more) => ({ id, parentId: 'main', type: 'Explore', badge: 'Explore', name: id, active: true, asking: false, ...more });
+  const out = seat([{ id: 'main', type: 'main' }, run('e1', { prompt: 'find x' }), run('e2', { asking: true, state: 'Needs you' }), run('e3'), { id: 'k', parentId: 'e3', type: 'api', badge: 'api' }], defs);
+  assert.deepEqual(out.map((a) => a.id), ['main', 'desk:api', 'desk:Explore']);
   const ex = out.find((a) => a.id === 'desk:Explore');
-  assert.equal(ex.name, 'Explore ×3');
+  assert.equal(ex.badge, 'Explore ×3');
+  assert.equal(ex.name, 'e2');
   assert.equal(ex.state, 'Needs you');
   assert.equal(ex.parentId, 'main');
-  assert.equal(out.find((a) => a.id === 'k').parentId, 'desk:Explore'); // a child of a merged run sits behind the shared desk
-  assert.equal(seat([{ id: 'main' }, run('e1')], defs).find((a) => a.id === 'desk:Explore').name, 'e1'); // one run keeps its own name
+  assert.deepEqual(ex.runs.map((r) => [r.id, r.prompt, r.asking]), [['e1', 'find x', false], ['e2', '', true], ['e3', '', false]]);
+  assert.equal(out.find((a) => a.id === 'desk:api').parentId, 'main'); // a desk never moves when its agent starts
+  const one = seat([{ id: 'main' }, run('e1')], defs).find((a) => a.id === 'desk:Explore');
+  assert.deepEqual([one.badge, one.name, one.n], ['Explore', 'e1', 1]); // one run: no count
   assert.equal(seat([{ id: 'main' }], defs).find((a) => a.id === 'desk:Explore').idle, true);
+});
+
+test('a message finds its receiver by name, type or role, and the lead by its names', async () => {
+  const { seat, talkTarget } = await load();
+  const defs = [{ type: 'bantu-api', badge: 'API', body: '#111', color: '#888' }, { type: 'bantu-db', badge: 'DB', body: '#111', color: '#888' }];
+  const list = seat([{ id: 'main', type: 'main', badge: 'Lead' }, { id: 'r1', parentId: 'main', type: 'bantu-api', badge: 'API', name: 'add endpoint' }], defs);
+  assert.equal(talkTarget(list, 'main', 'bantu-api'), 'desk:bantu-api');
+  assert.equal(talkTarget(list, 'main', 'API'), 'desk:bantu-api');
+  assert.equal(talkTarget(list, 'main', 'r1'), 'desk:bantu-api');
+  assert.equal(talkTarget(list, 'desk:bantu-api', 'bantu-db'), 'desk:bantu-db');
+  assert.equal(talkTarget(list, 'desk:bantu-api', 'team-lead'), 'main');
+  assert.equal(talkTarget(list, 'desk:bantu-api', 'bantu-api'), null); // not to itself
+  assert.equal(talkTarget(list, 'main', 'nobody'), null);
+  assert.equal(talkTarget(list, 'main', ''), null);
 });
 
 test('the lead sits in its own room right of the floor', async () => {

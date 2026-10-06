@@ -58,10 +58,17 @@ function interpret(sess, agentId, rec, classify) {
           sess.spawns.set(c.id, {
             agentType: input.subagent_type || 'general-purpose',
             label: input.description || input.name || '',
+            prompt: typeof input.prompt === 'string' ? cut(input.prompt, 4000) : '',
           });
         }
         const r = classify(c.name, input);
-        out.push({ agentId, state: r.state, detail: r.detail, tool: c.name, toolUseId: c.id });
+        const ch = { agentId, state: r.state, detail: r.detail, tool: c.name, toolUseId: c.id };
+        // A message to a teammate: the office shows it as a chat bubble from the sender to the receiver.
+        if (c.name === 'SendMessage' && input.to) {
+          const body = typeof input.message === 'string' ? input.message : input.summary || '';
+          ch.msg = { to: String(input.to), text: clip(body || '…', 220) };
+        }
+        out.push(ch);
       }
     }
     return out;
@@ -79,7 +86,8 @@ function interpret(sess, agentId, rec, classify) {
     const t = promptOf(rec);
     if (!t) return out;
     if (INTERRUPTED.test(t)) out.push({ agentId, state: 'done', detail: 'Interrupted' });
-    else out.push({ agentId, state: 'thinking', detail: clip(t, 140), prompt: true });
+    // text: the whole prompt (a subagent's first one is the task it was given), for the office's pop-up.
+    else out.push({ agentId, state: 'thinking', detail: clip(t, 140), prompt: true, text: cut(t, 4000) });
   }
   return out;
 }

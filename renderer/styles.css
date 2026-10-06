@@ -314,28 +314,68 @@ body.agents-window .titlebar, body.github-window .titlebar { display: none; }
 .office > .empty { position: absolute; inset: 0; display: grid; place-items: center; }
 .office[data-empty="1"]::after { content: "No agents yet."; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; pointer-events: none; }
 .olabels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.olabel {
-  position: absolute; left: 0; top: 0; max-width: 230px; padding: 5px 9px 6px; pointer-events: none;
-  display: flex; flex-direction: column; align-items: center; gap: 1px; text-align: center; white-space: nowrap;
-  font-size: 12px; line-height: 1.25; will-change: transform; transform-origin: 50% 100%;
-  background: color-mix(in srgb, var(--surface) 88%, transparent); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
+/* Over each person: its chat bubble, then a small tag with its role and status. office.js moves .otag. */
+.otag {
+  position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform; transform-origin: 50% 100%;
+  display: flex; flex-direction: column; align-items: center;
 }
-/* What the person is saying ("z z z", "…", the task it hands over): a bubble on top of the label. */
-.olabel .say { margin: -2px 0 3px; padding: 1px 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; border-radius: 99px; background: var(--text); color: var(--bg); font-size: 11.5px; font-weight: 600; }
-.olabel .say:empty { display: none; }
+.otag[hidden] { display: none; }
+.olabel {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px 3px 4px; white-space: nowrap; pointer-events: auto; cursor: pointer;
+  font-size: 11.5px; line-height: 1.25; background: color-mix(in srgb, var(--surface) 90%, transparent);
+  border: 1px solid var(--border); border-radius: 99px; box-shadow: var(--shadow);
+}
+.olabel:hover { border-color: var(--accent); }
+.olabel .badge { font-size: 11px; font-weight: 650; padding: 1px 7px; border-radius: 99px; color: #fff; background: var(--body); }
 .olabel .st { font-weight: 650; color: var(--accent); display: inline-flex; gap: 5px; align-items: center; }
 .olabel .st::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.olabel .dt { color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
-.olabel .dt:empty, .olabel .hint:empty, .olabel .nm:empty { display: none; }
-.olabel .who { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; margin-top: 2px; }
-.olabel .badge { font-size: 11px; font-weight: 650; padding: 0 7px; border-radius: 99px; color: #fff; background: var(--body); }
-.olabel .nm { color: var(--muted); overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
-.olabel .el { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.olabel .hint { margin-top: 2px; font-size: 11px; font-weight: 600; color: var(--warn); }
-.olabel.dim { opacity: .7; }
-.olabel.ask { border-color: var(--warn); }
-.olabel.actionable { pointer-events: auto; cursor: pointer; box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 22%, transparent); }
-.olabel.actionable:hover { box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 38%, transparent); }
+.olabel.dim { opacity: .75; }
+.olabel.ask { border-color: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 25%, transparent); }
+/* Game-chat bubble: white, bold, a tail pointing down at whoever is speaking. */
+.obubble {
+  position: relative; max-width: 210px; margin-bottom: 9px; padding: 5px 10px 6px; border-radius: 12px;
+  background: #fff; color: #1d1d1f; border: 2px solid #1d1d1f; box-shadow: 0 3px 0 rgba(0, 0, 0, .18);
+  font-size: 12px; font-weight: 650; line-height: 1.3; text-align: center; white-space: normal; overflow-wrap: anywhere;
+  display: flex; flex-direction: column; align-items: center;
+}
+.obubble[hidden] { display: none; }
+.obubble::before, .obubble::after { content: ""; position: absolute; left: 50%; transform: translateX(-50%); border-style: solid; border-color: transparent; }
+.obubble::before { bottom: -10px; border-width: 10px 8px 0; border-top-color: #1d1d1f; }
+.obubble::after { bottom: -6px; border-width: 7px 6px 0; border-top-color: #fff; }
+.obubble .to { font-size: 10.5px; font-weight: 700; color: var(--body); }
+.obubble .to:empty { display: none; }
+.obubble .tx { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.obubble.pop { animation: obubble-pop .22s ease-out; }
+@keyframes obubble-pop { from { transform: scale(.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+/* The card a click on an agent opens: its role, status, task and prompt. */
+.opop {
+  position: absolute; left: 0; top: 0; z-index: 2000000; width: 340px; max-height: calc(100% - 16px); overflow: auto;
+  display: flex; flex-direction: column; gap: 5px; padding: 10px 12px 12px; font-size: 12px; line-height: 1.4;
+  background: var(--surface); border: 1px solid var(--border); border-top: 3px solid var(--accent); border-radius: 10px; box-shadow: var(--shadow);
+}
+.opop[hidden] { display: none; }
+.opop .ph { display: flex; align-items: center; gap: 7px; }
+.opop .ph .badge { font-size: 11px; font-weight: 650; padding: 1px 8px; border-radius: 99px; color: #fff; background: var(--body); }
+.opop .ph .st { font-weight: 650; color: var(--accent); }
+.opop .ph .grow { flex: 1; }
+.opop .px { border: 0; background: none; color: var(--muted); font-size: 17px; line-height: 1; cursor: pointer; padding: 0 2px; }
+.opop .px:hover { color: var(--text); }
+.opop .pn { font-weight: 650; }
+.opop .pd { color: var(--muted); }
+.opop .pm { font-size: 11px; color: var(--faint); }
+.opop .pn:empty, .opop .pd:empty, .opop .pm:empty, .opop .pr:empty { display: none; }
+.opop .pl { margin-top: 4px; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+.opop .pp { margin: 0; max-height: 240px; overflow: auto; padding: 7px 9px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; font: 11.5px/1.45 var(--mono, ui-monospace, Consolas, monospace); user-select: text; }
+.opop .pp.none { font-family: inherit; color: var(--muted); font-style: italic; }
+.opop .pr { display: flex; flex-direction: column; gap: 4px; }
+.opop .run { border: 1px solid var(--border); border-radius: 7px; padding: 4px 8px; }
+.opop .run.ask { border-color: var(--warn); }
+.opop .run summary { cursor: pointer; display: flex; gap: 8px; align-items: baseline; }
+.opop .run summary b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opop .run .rs { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.opop .run .pd, .opop .run .pp { margin-top: 5px; }
+.opop .pa { align-self: flex-start; margin-top: 4px; }
+.opop .pa[hidden] { display: none; }
 .zoom { display: inline-flex; align-items: center; gap: 4px; }
 .zoom .btn { min-width: 28px; justify-content: center; }
 

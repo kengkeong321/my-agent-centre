@@ -14,6 +14,7 @@ export const REPORT = 3;       // how long a finished subagent stands at its par
 export const AISLE = 1.5;      // the free strip behind a desk row is this far behind the desks
 export const IDLE_BLOCK = 30;  // a person with free time picks something new to do about this often
 export const CEO_W = 5.2;      // the lead's own room, right of the open floor
+export const TURN = 3.5;       // in a group chat at the coffee or the sofa, each line lasts this long
 const SEAT = 0.05;             // the chair, behind the desk's own origin
 
 // State key (config.json "states") → where its person goes. Anything else stays at the desk.
@@ -24,7 +25,7 @@ export const PLACE_OF = {
 };
 const DESK_POSE = { thinking: 'sit-think', error: 'slump', done: 'sit-back' };
 const SPOT_POSE = {
-  shelf: 'read', files: 'tap', rack: 'tap', board: 'write', child: 'talk', parent: 'talk',
+  shelf: 'read', files: 'tap', rack: 'tap', board: 'write', child: 'talk', parent: 'talk', peer: 'talk',
   window: 'gaze', plant: 'water', stretch: 'stretch', 'ceo-glass': 'gaze', 'ceo-call': 'call', 'ceo-sofa': 'sofa',
 };
 const HOME = new Set(['desk', 'sleep', 'phone', 'lean']); // all of these are the person's own chair
@@ -156,8 +157,10 @@ function restingOf(a, p, slots) {
   return a.kind === 'done' && (p.reported || !slots.has(a.parentId));
 }
 
-// Where an agent's state sends its person: a place key, a free-time activity, or 'parent'.
+// Where an agent's state sends its person: a place key, a free-time activity, 'parent', or 'peer'
+// (over to the teammate its fresh message is for, talkTo, whatever it does meanwhile).
 function wantOf(a, p, list, slots, t) {
+  if (a.talkTo && a.talkTo !== a.id && slots.has(a.talkTo) && !a.idle) return 'peer';
   if (restingOf(a, p, slots)) {
     const what = idleActivity(a.id, personaOf(a), t);
     return a.id !== 'main' && what.startsWith('ceo-') ? 'sleep' : what;
@@ -175,13 +178,13 @@ function spotFor(p, a, list, slots, L, i, n) {
   if (HOME.has(p.goal)) return { x: home.x, z: home.z - SEAT, h: 0, ...door };
   if (p.goal === 'front') return { x: home.x, z: home.z - 0.8, h: 0, ...door };
   if (p.goal === 'stretch') return { x: home.x + 0.45, z: home.z - 0.75, h: 0, ...door };
-  if (p.goal === 'child' || p.goal === 'parent') {
+  if (p.goal === 'child' || p.goal === 'parent' || p.goal === 'peer') {
     const kids = list.filter((c) => c.parentId === a.id && !c.idle);
-    const other = p.goal === 'parent' ? a.parentId : (kids.filter((c) => c.active).pop() || kids.pop() || {}).id;
+    const other = p.goal === 'parent' ? a.parentId : p.goal === 'peer' ? a.talkTo : (kids.filter((c) => c.active).pop() || kids.pop() || {}).id;
     const o = slots.get(other);
     if (!o) return null;
     if (o.visit) return { ...o.visit, ...anchorOf(o), other };
-    const side = p.goal === 'parent' ? -0.75 : 0.75;
+    const side = p.goal === 'child' ? 0.75 : -0.75;
     return { x: o.x + side, z: o.z - 0.95, h: Math.atan2(-side, 0.9), ax: o.x + side, az: o.z - AISLE, on: 'h', other };
   }
   const s = L.spots[p.goal];
@@ -218,12 +221,19 @@ function poseOf(p, a, n, i, persona) {
 function sayOf(p, a, list, i, n, t, spot, persona) {
   if (p.goal === 'sleep') return 'z z z';
   if (p.goal === 'parent') return '✓ done';
+  if (p.goal === 'peer') return (a.msg && a.msg.text) || '…';
   if (p.goal === 'child') return (list.find((c) => c.id === spot.other) || {}).name || '…';
+  if ((p.goal === 'coffee' || p.goal === 'lounge') && n > 1) {
+    // A group chat: one of them talks at a time, each a line of its own personality, in turns.
+    const turn = Math.floor(t / TURN);
+    if (turn % n !== i) return '';
+    const q = persona.quips;
+    return q.length ? q[(Math.floor(turn / n) + seedOf(a.id)) % q.length] : '…';
+  }
   if (p.rest && persona.quips.length) { // free time: a quip for a few seconds every so often
     const k = (t + (seedOf(a.id) % 17)) / 13;
     return k % 1 < 0.27 ? persona.quips[Math.floor(k) % persona.quips.length] : '';
   }
-  if (p.goal === 'coffee' && n > 1) return Math.floor(t / 2) % n === i ? '…' : ''; // they take turns
   if (p.goal === 'front' && !a.asking) return '…';
   return '';
 }
@@ -231,7 +241,8 @@ function sayOf(p, a, list, i, n, t, spot, persona) {
 // One step of everybody. people: Map(id → person), kept between calls and changed in place.
 // list: the agents ({ id, parentId, kind, active, asking, idle, name, persona? }), slots/L: the floor
 // plan, dt: seconds since the last call, t: seconds on any steady clock.
-// A person: { x, z, h (facing, 0 = +z), pose, say, at ('walking' or the goal it stands at) }.
+// A person: { x, z, h (facing, 0 = +z), pose, say, to (whom it is saying it to, an id, or ''),
+// at ('walking' or the goal it stands at) }.
 export function tick(people, list, slots, L, dt, t) {
   const here = new Set();
   for (const a of list) {
@@ -258,6 +269,7 @@ export function tick(people, list, slots, L, dt, t) {
   const crowd = new Map(); // goal → the ids sharing that place, in seating order
   for (const p of people.values()) if (L.spots[p.goal]) crowd.set(p.goal, [...(crowd.get(p.goal) || []), p.id]);
 
+  const heard = new Map(); // an agent being visited with a message → who came to say it
   for (const a of list) {
     const p = people.get(a.id);
     if (!p) continue;
@@ -291,12 +303,20 @@ export function tick(people, list, slots, L, dt, t) {
       p.z += ((to.z - p.z) / d) * go;
       left -= go;
     }
-    if (dist(p, to) > 0.02) { p.pose = 'walk'; p.say = ''; p.at = 'walking'; continue; }
+    if (dist(p, to) > 0.02) { p.pose = 'walk'; p.say = ''; p.to = ''; p.at = 'walking'; continue; }
     if (p.path) { p.path = null; p.arrived = t; }
     p.from = { ...spot, key: p.goal };
     p.at = p.goal;
     p.h = spot.h;
     p.pose = poseOf(p, a, group.length, i, persona);
     p.say = sayOf(p, a, list, i, group.length, t, spot, persona);
+    p.to = p.say && spot.other && TALKS.has(p.goal) ? spot.other : '';
+    if (p.goal === 'peer') heard.set(spot.other, a.id);
+  }
+  // Whoever a visitor came to talk to answers it, unless it is asleep or busy saying something else.
+  for (const [id, from] of heard) {
+    const q = people.get(id);
+    if (q && q.at !== 'walking' && !q.say) { q.say = '…'; q.to = from; }
   }
 }
+const TALKS = new Set(['child', 'parent', 'peer']); // goals where the person speaks to one other agent

@@ -179,6 +179,8 @@
     if (ev.agentType) a.agentType = ev.agentType;
     if (ev.label) a.label = ev.label;
     if (ev.ts < a.ts) return;
+    if (ev.prompt) a.prompt = ev.prompt; // the lead's latest prompt; a subagent's task
+    if (ev.msg) a.msg = { ...ev.msg, ts: ev.ts }; // the office shows it while it is fresh (renderSession)
     const changed = a.state !== ev.state;
     a.state = ev.state;
     a.detail = ev.detail || '';
@@ -1178,6 +1180,8 @@
   }
 
   // One session as an office: every agent becomes plain data for office.js, once a second.
+  // A message to a teammate stays on the office floor this long: the sender walks over and says it.
+  const MSG_MS = 20000;
   function renderSession(stage, s, now) {
     if (!O.host) O.host = el('div', { class: 'office' });
     if (O.host.parentNode !== stage) { stage.dataset.sig = 'office'; stage.replaceChildren(O.host); }
@@ -1195,6 +1199,7 @@
         state: def.label || d.state, detail: d.detail, elapsed: fmtDur(now - (a.since || a.ts)),
         color: def.color, body: bodyColor(a.agentType), asking,
         active: isActiveState(d.state) && !asking, dim: ['done', 'error'].includes(d.state),
+        prompt: a.prompt || '', msg: a.msg && now - a.msg.ts < MSG_MS ? a.msg : null,
         ...agentAction(s, d),
       };
     });
@@ -4687,9 +4692,9 @@
     toggle(btn, 'busy', !!s.cancel);
     const counts = $('#ghSyncCounts');
     const parts = [];
-    if (s.behind) parts.push(`↓${s.behind}`);
-    if (s.ahead) parts.push(`↑${s.ahead}`);
-    setText(counts, parts.join(' '));
+    if (s.behind) parts.push(`↓ ${s.behind}`);
+    if (s.ahead) parts.push(`↑ ${s.ahead}`);
+    setText(counts, parts.join(' '));
     counts.hidden = !parts.length;
     $('#ghMore').disabled = !G.cur;
     ghRenderMe();
@@ -5050,7 +5055,7 @@
     const cur = G.info && normPath(p) === normPath(G.cur);
     const v = cur ? G.info : GAB[normPath(p)];
     if (!v || (!v.behind && !v.ahead)) return null;
-    const t = [v.behind ? `↓${v.behind}` : '', v.ahead ? `↑${v.ahead}` : ''].filter(Boolean).join(' ');
+    const t = [v.behind ? `↓ ${v.behind}` : '', v.ahead ? `↑ ${v.ahead}` : ''].filter(Boolean).join(' ');
     const tip = [v.behind ? `${v.behind} commit${v.behind === 1 ? '' : 's'} to pull` : '', v.ahead ? `${v.ahead} commit${v.ahead === 1 ? '' : 's'} to push` : ''].filter(Boolean).join(', ');
     return el('span', { class: 'gh-counts', title: tip, text: t });
   }

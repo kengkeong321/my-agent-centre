@@ -98,7 +98,12 @@ function onEvent(ev) {
       ...prev, kind: 'session', source: ev.source, sessionId: ev.sessionId, projectKey: ev.projectKey || prev.projectKey,
       project: ev.project || prev.project, title: ev.title || prev.title,
     });
-    if (ev.kind === 'agent') hub.agents.set(`${sk}|${ev.agentId}`, ev);
+    if (ev.kind === 'agent') {
+      // Only the latest event per agent is kept, so its prompt (sent once) rides along for a reloaded window.
+      const ak = `${sk}|${ev.agentId}`;
+      const old = hub.agents.get(ak);
+      hub.agents.set(ak, !ev.prompt && old && old.prompt ? { ...ev, prompt: old.prompt } : ev);
+    }
   }
   hub.pending.push(ev);
   if (!hub.timer) {

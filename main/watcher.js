@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { EventEmitter } = require('events');
-const { newSessionState, interpret, textOf, toolResultsOf, INTERRUPTED } = require('./interpret');
+const { newSessionState, interpret, textOf, toolResultsOf, promptOf, cut, INTERRUPTED } = require('./interpret');
 const { newTranscript, feed, view } = require('./transcript');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -117,6 +117,7 @@ class Watcher extends EventEmitter {
     const tail = (this.config.watcher || {}).tailBytes || 400000;
     const start = Math.max(0, st.size - tail);
     if (ctx.agentId === 'main' && start > 0) this.readTitles(f, start);
+    if (ctx.agentId !== 'main' && start > 0) f.headPrompt = this.readHeadPrompt(file);
     let text = '';
     try { text = readRange(file, start, st.size).toString('utf8'); } catch { return; }
     if (start > 0) {
@@ -125,6 +126,16 @@ class Watcher extends EventEmitter {
     }
     f.offset = st.size;
     this.processText(f, text, true);
+  }
+
+  // A subagent's task is its transcript's first line; a long transcript's tail window skips it.
+  readHeadPrompt(file) {
+    try {
+      const head = readRange(file, 0, Math.min(fs.statSync(file).size, 256e3)).toString('utf8');
+      const nl = head.indexOf('\n');
+      const t = nl > 0 ? promptOf(JSON.parse(head.slice(0, nl))) : null;
+      return t ? cut(t, 4000) : '';
+    } catch { return ''; }
   }
 
   // Titles can sit before the tail window, so pull them out of the head with a cheap regex.
@@ -221,6 +232,14 @@ class Watcher extends EventEmitter {
       };
     }
     for (const ch of interpret(s.state, agentId, o, this.classify)) {
+      // A subagent's task is its transcript's first prompt, which a long transcript's tail cuts off:
+      // its first change brings it along, read from the file's head or from the Agent call that started it.
+      if (!f.prompted && agentId !== 'main') {
+        const spawn = f.meta && f.meta.toolUseId ? s.state.spawns.get(f.meta.toolUseId) : null;
+        const task = f.headPrompt || (spawn && spawn.prompt) || '';
+        if (ch.prompt || task) f.prompted = true;
+        if (!ch.prompt && task) { this.emitAgent(s, { ...who, ...ch, prompt: true, text: task }, ts, replay); continue; }
+      }
       this.emitAgent(s, { ...who, ...ch }, ts, replay);
     }
   }
@@ -257,6 +276,7 @@ class Watcher extends EventEmitter {
       project: s.cwd, title: this.titleOf(s), ts, replay,
       agentId: ch.agentId, parentId: ch.parentId, agentType: ch.agentType, label: ch.label,
       state: ch.state, detail: ch.detail || '', tool: ch.tool || null,
+      prompt: ch.prompt ? ch.text : undefined, msg: ch.msg || undefined,
     });
   }
   // ─────────────────────────────────────────────────────────

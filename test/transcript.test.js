@@ -120,6 +120,15 @@ test('the live interpreter applies the same prompt rule', () => {
   assert.deepEqual(run(user('caveat', { isMeta: true })), []);
   assert.deepEqual(run(user('<command-name>/clear</command-name>')), []);
   assert.equal(run(user('fix it'))[0].prompt, true);
+  assert.equal(run(user('line one\nline two'))[0].text, 'line one\nline two'); // the whole prompt, for the office pop-up
   assert.equal(run(user('[Request interrupted by user]'))[0].detail, 'Interrupted');
   assert.equal(run(user([toolResult('x', 'bad', true)], { isMeta: true }))[0].state, 'error');
+});
+
+test('a message to a teammate carries whom it is for and what it says', () => {
+  const run = (input) => interpret(newSessionState(), 'a1', assistant([toolUse('m1', 'SendMessage', input)]), classify)[0];
+  assert.deepEqual(run({ to: 'bantu-db', message: 'need the   column list' }).msg, { to: 'bantu-db', text: 'need the column list' });
+  assert.deepEqual(run({ to: 'main', message: { type: 'x' }, summary: 'status' }).msg, { to: 'main', text: 'status' });
+  assert.equal(run({ message: 'no receiver' }).msg, undefined);
+  assert.equal(interpret(newSessionState(), 'a1', assistant([toolUse('b1', 'Bash', { command: 'ls' })]), classify)[0].msg, undefined);
 });

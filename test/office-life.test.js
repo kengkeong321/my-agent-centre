@@ -45,9 +45,9 @@ test('an agent that was never called sleeps at its desk and wakes when it runs',
   assert.ok(a.trail.filter((p) => p.id === 'desk:api').every((p) => p.at !== 'walking'));
   const busy = m.seat([agent('main', null, 'delegating', { type: 'main' }), agent('x1', 'main', 'fixing', { type: 'api' })], defs);
   const b = run(m, busy, 3, a.people, 3);
-  assert.equal(b.people.has('desk:api'), false);
-  assert.equal(b.people.get('x1').pose, 'sit-type');
-  assert.deepEqual(b.slots.get('x1'), a.slots.get('desk:api')); // the same desk
+  assert.equal(b.people.has('x1'), false); // the run sits at its type's desk, as the same person
+  assert.equal(b.people.get('desk:api').pose, 'sit-type');
+  assert.deepEqual(b.slots.get('desk:api'), a.slots.get('desk:api')); // the same desk
 });
 
 test('nobody walks through a desk', async () => {
@@ -182,4 +182,40 @@ test('the lead waiting on you spends the time in its own room', async () => {
   assert.ok([...at].some((w) => w.startsWith('ceo-')), `lead only did ${[...at]}`);
   assert.ok(!at.has('sleep'));
   assertClear(slots, L, trail);
+});
+
+test('a message sends its sender to the receiver, saying it, and the receiver answers', async () => {
+  const m = await load();
+  const msg = { to: 'b', text: 'schema is ready', ts: 0 };
+  const team = (t) => [agent('main', null, 'fixing'), agent('a', 'main', 'fixing', t < 25 ? { msg, talkTo: 'b' } : {}), agent('b', 'main', 'fixing')];
+  const { people, slots, L, trail } = run(m, team, 20);
+  const a = people.get('a');
+  assert.equal(a.at, 'peer');
+  assert.equal(a.pose, 'talk');
+  assert.equal(a.say, 'schema is ready');
+  assert.equal(a.to, 'b');
+  assert.ok(Math.hypot(a.x - slots.get('b').x, a.z - slots.get('b').z) < 1.5, 'it did not walk over to b');
+  assert.equal(people.get('b').say, '…');
+  assert.equal(people.get('b').to, 'a');
+  assertClear(slots, L, trail);
+  // When the message is old, the sender goes back to its own desk.
+  const back = run(m, team, 20, people, 20);
+  assert.equal(back.people.get('a').at, 'desk');
+  assert.equal(back.people.get('a').say, '');
+});
+
+test('a group at the coffee chats: one speaker at a time, each with its own lines', async () => {
+  const m = await load();
+  const [p1, p2] = [m.PERSONAS[0], m.PERSONAS[2]];
+  const list = [agent('main', null, 'fixing'), agent('a', 'main', 'waiting', { persona: p1 }), agent('b', 'main', 'waiting', { persona: p2 })];
+  const { people, slots, L } = run(m, list, 30);
+  const speakers = new Set();
+  for (let t = 30; t < 60; t += 0.5) {
+    m.tick(people, list, slots, L, 0.5, t);
+    const [x, y] = [people.get('a'), people.get('b')];
+    assert.ok(!(x.say && y.say), `both talk at ${t}`);
+    if (x.say) { assert.ok(p1.quips.includes(x.say)); speakers.add('a'); }
+    if (y.say) { assert.ok(p2.quips.includes(y.say)); speakers.add('b'); }
+  }
+  assert.equal(speakers.size, 2);
 });
