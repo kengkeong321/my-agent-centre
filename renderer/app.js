@@ -827,7 +827,16 @@
   // A session's agents sit at desks in a 3D office (renderer/office.js, the only code that loads
   // Three.js). It is imported the first time a session shows here, so the main windows never load it.
   // Drag turns the office, Shift+drag moves it; the wheel, Ctrl +/−/0 and the stage-head buttons zoom.
-  const O = { host: null, view: null, loading: false, key: null };
+  const O = { host: null, view: null, loading: false, key: null, defs: [], defsFor: null };
+
+  // The agent types defined in ~/.claude/agents and the folder's own .claude/agents, read once per folder.
+  function loadDefs(project) {
+    if (O.defsFor === project) return;
+    O.defsFor = project;
+    window.stage.agents.defined({ project })
+      .then((names) => { if (O.defsFor === project) { O.defs = names || []; dirty(); } })
+      .catch(() => {});
+  }
   const isAgentsView = () => !!curSession() && shown('agents');
 
   function loadOffice() {
@@ -1175,15 +1184,19 @@
       const def = stateDef(d.state);
       const asking = d.state === 'needs-you';
       return {
-        id: a.id, parentId: parentOf(a), badge: badgeOf(a), name: a.id === 'main' ? 'Main agent' : a.label || a.agentType || '',
+        id: a.id, parentId: parentOf(a), type: a.agentType, kind: d.state, badge: badgeOf(a), name: a.id === 'main' ? 'Main agent' : a.label || a.agentType || '',
         state: def.label || d.state, detail: d.detail, elapsed: fmtDur(now - (a.since || a.ts)),
         color: def.color, body: bodyColor(a.agentType), asking,
         active: isActiveState(d.state) && !asking, dim: ['done', 'error'].includes(d.state),
         ...agentAction(s, d),
       };
     });
-    O.host.dataset.empty = list.length ? '' : '1';
-    O.view.update(list);
+    // Every agent defined for this session's folder keeps a desk, idle until it runs.
+    loadDefs(s.project || '');
+    const idle = stateDef('waiting').color;
+    const defs = O.defs.map((type) => ({ type, badge: badgeOf({ agentType: type }), body: bodyColor(type), color: idle }));
+    O.host.dataset.empty = list.length || defs.length ? '' : '1';
+    O.view.update(list, defs);
     if (O.key !== s.key) { O.key = s.key; O.view.fit(); }
   }
 

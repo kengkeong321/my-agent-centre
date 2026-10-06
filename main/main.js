@@ -267,6 +267,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('agents:open', (_e, req) => { openAgentsWindow((req || {}).key); return { ok: true }; });
+  ipcMain.handle('agents:defined', (_e, req) => definedAgents((req || {}).project));
   ipcMain.handle('github:open', (_e, req) => { openGithubWindow((req || {}).project); return { ok: true }; });
 
   ipcMain.handle('chat:runtime', () => chats.runtime());
@@ -594,6 +595,25 @@ function createWindow(project = null, opts = {}) {
     winProject.delete(wcId);
     if (win === w) win = mainWindows()[0] || null; // another main window takes over as primary
   });
+}
+
+// The agent types the office gives a desk to: ~/.claude/agents/*.md plus the folder's own
+// .claude/agents/*.md. The name is the frontmatter's `name:`, else the file name.
+function definedAgents(project) {
+  const dirs = [path.join(app.getPath('home'), '.claude', 'agents')];
+  if (project) dirs.push(path.join(String(project), '.claude', 'agents'));
+  const names = new Set();
+  for (const dir of dirs) {
+    let files = [];
+    try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.md')); } catch { continue; }
+    for (const f of files) {
+      let head = '';
+      try { head = fs.readFileSync(path.join(dir, f), 'utf8').slice(0, 2000); } catch { /* unreadable: the file name will do */ }
+      const m = /^name:\s*["']?([^"'\r\n]+)/m.exec(head);
+      names.add((m ? m[1] : f.slice(0, -3)).trim());
+    }
+  }
+  return [...names].sort();
 }
 
 // The Agents view in its own window: the same page in "agents mode" (?view=agents&session=key). One

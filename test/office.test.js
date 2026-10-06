@@ -22,6 +22,29 @@ test('every agent gets its own desk, the lead in the front row', async () => {
   assert.equal(slots.get('lost').z, 0);                                             // an unknown parent: front row
 });
 
+test('every defined agent keeps a desk, and a running one takes its own', async () => {
+  const { seat } = await load();
+  const defs = ['api', 'db', 'web'].map((type) => ({ type, badge: type, body: '#111', color: '#888' }));
+  const idle = seat([{ id: 'main', type: 'main' }], defs);
+  assert.deepEqual(idle.map((a) => a.id), ['main', 'desk:api', 'desk:db', 'desk:web']);
+  assert.ok(idle.slice(1).every((a) => a.parentId === 'main' && a.dim && a.state === 'Idle'));
+  const busy = seat([{ id: 'x1', type: 'Explore' }, { id: 'main', type: 'main' }, { id: 'd1', type: 'db' }, { id: 'd2', type: 'db' }], defs);
+  assert.deepEqual(busy.map((a) => a.id), ['main', 'desk:api', 'd1', 'd2', 'desk:web', 'x1']); // db's seat stays second
+  assert.deepEqual(seat([], defs).map((a) => a.parentId), [null, null, null]);
+  assert.deepEqual(seat([{ id: 'main' }], []), [{ id: 'main' }]);
+});
+
+test('a wide team wraps into rows of four behind its lead', async () => {
+  const { deskSlots } = await load();
+  const team = [{ id: 'main', parentId: null }, ...Array.from({ length: 9 }, (_, i) => ({ id: `a${i}`, parentId: 'main' }))];
+  const slots = deskSlots(team);
+  assert.equal(new Set([...slots.values()].map(key)).size, 10);
+  const rows = new Map();
+  for (const [id, s] of slots) if (id !== 'main') rows.set(s.z, (rows.get(s.z) || 0) + 1);
+  assert.deepEqual([...rows.values()], [4, 4, 1]);
+  assert.equal(slots.get('main').x, (slots.get('a0').x + slots.get('a3').x) / 2);
+});
+
 test('empty, single and looping teams do not throw', async () => {
   const { deskSlots } = await load();
   assert.equal(deskSlots([]).size, 0);

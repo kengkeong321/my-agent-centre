@@ -3,20 +3,23 @@
 A Windows desktop app that shows every Claude Code agent as a robot at a desk in a 3D office, so you can
 watch what each one is doing, live, chat with a session from the app, and browse and edit the session's files.
 
-- **A desk per agent.** The main agent sits in the front row of a 3D office and every subagent it starts
-  sits behind it, joined to its parent by a line on the floor. The colour of each robot's lights and floor
-  pad, and the label over its head, show what it is doing right now: reading, searching, fixing, running,
-  testing, planning, delegating, needs you, waiting, done or error.
+- **A living office.** Every agent is a person with a desk in a 3D office: the main agent in the front
+  row, its subagents behind it. Where a person is shows what the agent is really doing: typing at the desk
+  (fixing, developing), at the bookshelf (reading), the filing cabinets (searching), the server rack
+  (running, testing), the whiteboard (planning), at a subagent's desk (delegating), at the coffee corner
+  talking with the others there (waiting), standing and waving (needs you). The label over each head and
+  the light on each monitor carry the state too. Every agent defined in `~/.claude/agents` or the session
+  folder's `.claude/agents` keeps a desk and sleeps on it until it is called.
 - **Live activity pane.** Select a session to follow it on the right: prompts, replies, and every tool
   call with its input (Edit diffs, files written, commands run) and its result. Subagents are nested
   under the Agent call that started them.
-- **Plans as pages.** When a session has a plan, a tab above the robots opens it as a formatted page.
+- **Plans as pages.** When a session has a plan, a tab opens it as a formatted page.
 - **Look around.** Dragging turns the office, Shift + drag moves it, scrolling or Ctrl + `+`/`-` zooms,
   and **Fit** shows the whole team.
 - **Answer from the app.** With the approvals bridge on, a plan waiting for approval, a question, or a
   permission prompt from a VS Code or terminal session shows up as a card in the chat panel and on the
   plan page, with the same buttons as a chat started here. VS Code keeps showing its own prompt too;
-  the first answer wins. Click a robot that says **Needs you** to get to the card.
+  the first answer wins. Click a person that says **Needs you** to get to the card.
 - **Explorer and editor.** The first icon in the activity bar opens the selected session's folder as a
   file tree with git badges (M, U, A…), like VS Code's Explorer. Click a file to open it in an editor tab
   (Monaco, the editor VS Code is built on), edit, and save with Ctrl+S. Right-click for New File, New
@@ -80,7 +83,7 @@ Marketplace (the Claude extension). Sessions from the last 12 hours appear autom
 | Session tabs | Every session you open gets a tab in the strip, like VS Code editors. Close one with its **×**; the session stays in the list. |
 | Zoom the office | Scroll, Ctrl + `+` / Ctrl + `-`, Ctrl + `0` to fit, or the buttons at the top right. |
 | Move around the office | Drag to turn it; Shift + drag (or right-drag) to move it. **Fit** shows the whole team. |
-| Answer a question or approve a plan | Click a robot that says **Needs you**: with the approvals bridge on, the chat panel opens on the card (Allow / Deny, the plan buttons, or the question's options); without it, VS Code opens that session. A prompt turns the session's dot in the left list the **Needs you** color. **Answer in VS Code instead ↗** on a card drops it here and jumps to VS Code. |
+| Answer a question or approve a plan | Click a person that says **Needs you**: with the approvals bridge on, the chat panel opens on the card (Allow / Deny, the plan buttons, or the question's options); without it, VS Code opens that session. A prompt turns the session's dot in the left list the **Needs you** color. **Answer in VS Code instead ↗** on a card drops it here and jumps to VS Code. |
 | Approvals bridge | Settings → **Answer VS Code / terminal prompts here** (offered once on first start). It writes one `PermissionRequest` hook of type `http` into `~/.claude/settings.json`, pointing at this app on `127.0.0.1:47811`; switching it off removes exactly that entry. Claude Code POSTs each prompt to the app and takes the first answer, from here or from VS Code. With the app closed the POST fails at once and VS Code prompts as before. Chats started in this app never go through it. `config.json` → `bridge` sets the port, which hosts to take prompts from, and how long a prompt is held. |
 | Open in VS Code | Click the **↗** button at the top right: it opens the active file, the selected VS Code session, the current folder, or else just VS Code. |
 | Side panel | The top icon on the left opens the Explorer; click it again (or press Ctrl+B) to collapse the panel. Drag its edge to resize; double-click the edge to reset. |
@@ -136,6 +139,6 @@ and attaches it to a Release for that tag. Collaborators can then download it.
 ```text
 main/       Electron main: watcher.js (transcript tailing + activity pane data), interpret.js, classify.js, folders.js,
             updates.js (Claude extension updates), vscode.js (VS Code detection and update)
-renderer/   index.html, styles.css, office.js (the 3D office, Three.js), markdown.js, app.js
+renderer/   index.html, styles.css, office.js + office-room.js + office-life.js (the 3D office, Three.js), markdown.js, app.js
 scripts/    make-icon.py (regenerates build/icon.png from build/icon-source.jpg; needs Python, Pillow, numpy)
 ```

@@ -319,6 +319,9 @@ body.agents-window .titlebar, body.github-window .titlebar { display: none; }
   font-size: 12px; line-height: 1.25; will-change: transform; transform-origin: 50% 100%;
   background: color-mix(in srgb, var(--surface) 88%, transparent); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
 }
+/* What the person is saying ("z z z", "…", the task it hands over): a bubble on top of the label. */
+.olabel .say { margin: -2px 0 3px; padding: 1px 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; border-radius: 99px; background: var(--text); color: var(--bg); font-size: 11.5px; font-weight: 600; }
+.olabel .say:empty { display: none; }
 .olabel .st { font-weight: 650; color: var(--accent); display: inline-flex; gap: 5px; align-items: center; }
 .olabel .st::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .olabel .dt { color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }

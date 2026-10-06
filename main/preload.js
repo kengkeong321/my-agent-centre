@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('stage', {
   openVsCode: call('vscode:open'),
   agents: {
     open: call('agents:open'),
+    defined: call('agents:defined'),
     onShow: on('agents:show'),
   },
   // The GitHub window, and the repository menu's account / repository lists (main/github-repos.js).

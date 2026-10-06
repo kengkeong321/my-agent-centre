@@ -1,10 +1,14 @@
-// The Agents view as a 3D office: one desk per agent, a box robot behind it, and an HTML label over
-// its head. This ES module is the only code that touches Three.js; app.js loads it with import() the
-// first time the Agents view shows a session, and hands it plain data (see update()).
+// The Agents view as a 3D office: a desk per agent, a blocky person who works, walks and sleeps
+// according to the agent's real state, and an HTML label over its head. app.js loads this ES module
+// with import() the first time the Agents view shows a session, and hands it plain data (see update()).
+// The furniture and the people are built in office-room.js; what the people do is office-life.js.
 import * as THREE from '../node_modules/three/build/three.module.js';
+import { layout, tick } from './office-life.js';
+import { makeRoom, makeDesk, makePerson, applyPose } from './office-room.js';
 
 const GAP_X = 3.2; // desk to desk, side by side
 const GAP_Z = 3.8; // row to row, front to back
+const WRAP = 4;    // desks per row when a parent's team wraps
 
 // Where each desk goes: [{ id, parentId }] → Map(id → { x, z }). Roots sit in the front row (z = 0),
 // each level of subagents one row further back, children centred behind their parent.
@@ -22,7 +26,16 @@ export function deskSlots(agents) {
   const place = (id, depth) => {
     const slot = { x: 0, z: 0 - depth * GAP_Z };
     out.set(id, slot);
-    const xs = (kids.get(id) || []).filter((k) => !out.has(k)).map((k) => place(k, depth + 1));
+    const ks = (kids.get(id) || []).filter((k) => !out.has(k));
+    if (ks.length > WRAP && ks.every((k) => !kids.has(k))) {
+      // A wide team wraps into rows of four behind its parent instead of one long row.
+      // ponytail: only when no child has children of its own; a mixed team stays in one row.
+      ks.forEach((k, i) => out.set(k, { x: (next + (i % WRAP)) * GAP_X, z: 0 - (depth + 1 + Math.floor(i / WRAP)) * GAP_Z }));
+      slot.x = (next + (WRAP - 1) / 2) * GAP_X;
+      next += WRAP;
+      return slot.x;
+    }
+    const xs = ks.map((k) => place(k, depth + 1));
     slot.x = xs.length ? (xs[0] + xs[xs.length - 1]) / 2 : next++ * GAP_X;
     return slot.x;
   };
@@ -34,9 +47,27 @@ export function deskSlots(agents) {
   return out;
 }
 
+// Every defined agent keeps a desk: a running agent of that type sits at it, otherwise the desk's
+// owner is asleep on it (idle). list = the session's agents (each with `type`), defs = [{ type,
+// badge, body, color }]. Order is the lead, then one seat per definition, then agents of any other
+// type, so a desk does not move when its agent starts or finishes.
+export function seat(list, defs) {
+  const main = list.filter((a) => a.id === 'main');
+  const rest = list.filter((a) => a.id !== 'main');
+  const types = new Set(defs.map((d) => d.type));
+  const out = [...main];
+  for (const d of defs) {
+    const live = rest.filter((a) => a.type === d.type);
+    if (live.length) out.push(...live);
+    else out.push({ id: `desk:${d.type}`, parentId: main.length ? 'main' : null, type: d.type, kind: 'idle', idle: true, badge: d.badge, name: '', state: 'Idle', detail: '', elapsed: '', color: d.color, body: d.body, active: false, dim: true, asking: false, hint: '', open: null });
+  }
+  out.push(...rest.filter((a) => !types.has(a.type)));
+  return out;
+}
+
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-const THETA = 0.55; // default camera angle around the office
-const PHI = 1.02;   // and down from straight above
+const THETA = 0.8;  // default camera angle around the office: from the front right, so monitors do not hide people
+const PHI = 0.86;   // and down from straight above
 
 // host: an empty, positioned element. Returns the view; update() is cheap to call every second.
 export function mount(host) {
@@ -51,141 +82,82 @@ export function mount(host) {
   // Any CSS colour (the app's hsl(…) hashes included) as #rrggbb, which is all THREE.Color parses.
   const ctx = document.createElement('canvas').getContext('2d');
   const hex = (css) => { ctx.fillStyle = '#888888'; ctx.fillStyle = String(css || ''); return ctx.fillStyle; };
-  const token = (name, dflt) => hex(getComputedStyle(host).getPropertyValue(name).trim() || dflt);
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 400);
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x30343c, 1.5));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.9);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8478, 1.15));
+  const sun = new THREE.DirectionalLight(0xfff4e0, 1.7);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.mapSize.set(2048, 2048);
   scene.add(sun, sun.target);
+  const room = makeRoom(scene);
 
-  const BOX = new THREE.BoxGeometry(1, 1, 1);
-  const mat = (color, more) => new THREE.MeshStandardMaterial({ color, roughness: 0.75, ...more });
-  const M = {
-    floor: mat(token('--surface-2', '#2a2d2e')),
-    wall: mat(token('--surface-3', '#313131')),
-    desk: mat('#8a6a4a'),
-    dark: mat('#14171d', { roughness: 0.4 }),
-    chair: mat('#3d4450'),
-  };
-  const box = (parent, m, w, h, d, x, y, z) => {
-    const b = new THREE.Mesh(BOX, m);
-    b.scale.set(w, h, d);
-    b.position.set(x, y, z);
-    b.castShadow = true;
-    b.receiveShadow = true;
-    parent.add(b);
-    return b;
-  };
-
-  const floor = box(scene, M.floor, 1, 0.1, 1, 0, -0.05, 0);
-  floor.castShadow = false;
-  const backWall = box(scene, M.wall, 1, 1.7, 0.16, 0, 0.85, 0);
-  const sideWall = box(scene, M.wall, 0.16, 1.7, 1, 0, 0.85, 0);
-  const links = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: token('--faint', '#6e6e6e') }));
-  scene.add(links);
-
-  // One desk: the robot faces +z, its laptop and desk are in front of it. Everything that shows the
-  // agent's state (floor pad, laptop, eyes, antenna tip, chest light) shares the `glow` material.
-  const PAD = new THREE.CircleGeometry(1.4, 40);
-  const TIP = new THREE.SphereGeometry(0.06, 12, 8);
+  // One agent: its desk (fixed), its person (walks), a ring for "needs you", and its label.
+  const RING = new THREE.RingGeometry(0.42, 0.56, 32);
   function makeStation(id) {
-    const g = new THREE.Group();
-    g.userData.id = id;
-    const body = mat('#888888', { transparent: true });
-    const glow = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffffff', emissiveIntensity: 0.9, roughness: 0.4 });
-    const padMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.22, depthWrite: false });
-    const pad = new THREE.Mesh(PAD, padMat);
-    pad.rotation.x = -Math.PI / 2;
-    pad.position.set(0, 0.012, 0.3);
-    g.add(pad);
-
-    box(g, M.desk, 1.7, 0.07, 0.8, 0, 0.75, 0.75);
-    box(g, M.desk, 0.06, 0.72, 0.74, -0.8, 0.36, 0.75);
-    box(g, M.desk, 0.06, 0.72, 0.74, 0.8, 0.36, 0.75);
-    box(g, M.dark, 0.5, 0.03, 0.34, 0, 0.8, 0.7);                 // laptop base
-    const lid = new THREE.Group();
-    lid.position.set(0, 0.81, 0.87);
-    lid.rotation.x = 0.28;
-    g.add(lid);
-    box(lid, M.dark, 0.5, 0.33, 0.025, 0, 0.165, 0);
-    box(lid, glow, 0.44, 0.27, 0.01, 0, 0.165, -0.016);           // screen, towards the robot
-    box(lid, glow, 0.1, 0.1, 0.01, 0, 0.17, 0.016);               // light on the back of the lid
-
-    box(g, M.chair, 0.5, 0.06, 0.5, 0, 0.5, -0.05);
-    box(g, M.chair, 0.08, 0.5, 0.08, 0, 0.25, -0.05);
-    box(g, M.chair, 0.5, 0.62, 0.06, 0, 0.84, -0.32);
-
-    const bot = new THREE.Group();
-    bot.position.z = -0.05;
-    g.add(bot);
-    box(bot, body, 0.46, 0.5, 0.3, 0, 0.8, 0);
-    box(bot, glow, 0.16, 0.1, 0.02, 0, 0.86, 0.155);
-    const head = new THREE.Group();
-    head.position.y = 1.1;
-    bot.add(head);
-    box(head, body, 0.52, 0.4, 0.4, 0, 0.2, 0);
-    box(head, M.dark, 0.4, 0.24, 0.02, 0, 0.2, 0.2);
-    box(head, glow, 0.08, 0.08, 0.02, -0.1, 0.22, 0.215);
-    box(head, glow, 0.08, 0.08, 0.02, 0.1, 0.22, 0.215);
-    box(head, body, 0.03, 0.16, 0.03, 0, 0.48, 0);
-    const tip = new THREE.Mesh(TIP, glow);
-    tip.position.y = 0.6;
-    head.add(tip);
-    const arms = [-1, 1].map((side) => {
-      const arm = new THREE.Group();
-      arm.position.set(side * 0.31, 1.0, 0.04);
-      box(arm, body, 0.12, 0.4, 0.12, 0, -0.2, 0);
-      bot.add(arm);
-      return arm;
-    });
+    const desk = makeDesk();
+    const rig = makePerson(id);
+    rig.group.userData.id = id;
+    const ringMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0, depthWrite: false });
+    const ring = new THREE.Mesh(RING, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.03;
+    rig.group.add(ring);
+    scene.add(desk.group, rig.group);
 
     const label = document.createElement('div');
     label.className = 'olabel';
     const part = (tag, cls, parent) => { const n = document.createElement(tag); n.className = cls; (parent || label).append(n); return n; };
+    const say = part('span', 'say');
     const st = part('span', 'st');
     const dt = part('span', 'dt');
     const who = part('span', 'who');
-    const L = { st, dt, badge: part('b', 'badge', who), name: part('span', 'nm', who), elapsed: part('span', 'el', who), act: part('span', 'hint') };
+    const L = { say, st, dt, badge: part('b', 'badge', who), name: part('span', 'nm', who), elapsed: part('span', 'el', who), hint: part('span', 'hint') };
     labels.append(label);
-    const s = { id, g, body, glow, padMat, pad, bot, head, arms, label, L, a: {}, phase: Math.random() * 6.28, open: null };
+    const s = { id, desk, rig, ring, ringMat, label, L, a: {}, open: null };
     label.addEventListener('click', () => { if (s.open) s.open(); });
-    scene.add(g);
     return s;
   }
 
   function dropStation(s) {
-    scene.remove(s.g);
+    scene.remove(s.desk.group, s.rig.group);
     s.label.remove();
-    s.body.dispose();
-    s.glow.dispose();
-    s.padMat.dispose();
+    s.desk.glow.dispose();
+    s.rig.shirt.dispose();
+    s.ringMat.dispose();
   }
 
   const stations = new Map();
+  const people = new Map(); // office-life.js keeps each person's position and goal here
   const text = (n, v) => { v = v == null ? '' : String(v); if (n.textContent !== v) n.textContent = v; };
+  let list = [];
+  let slots = new Map();
+  let plan = layout(slots);
   let layoutSig = null;
 
-  // list: [{ id, parentId, badge, name, state, detail, elapsed, color, body, active, dim, asking, hint, open }]
-  // color = the state's colour, body = the agent type's; open = what a click does (or null).
-  function update(list) {
+  // live: [{ id, parentId, type, kind, badge, name, state, detail, elapsed, color, body, active, dim, asking, hint, open }]
+  // kind = the state's key (where the person goes), state = its label, color = the state's colour,
+  // body = the agent type's (the shirt); open = what a click does (or null).
+  // defs = the defined agent types, each of which keeps a desk even while nothing runs (see seat()).
+  function update(live, defs = []) {
+    list = seat(live, defs);
     const seen = new Set(list.map((a) => a.id));
     for (const [id, s] of stations) if (!seen.has(id)) { dropStation(s); stations.delete(id); }
     for (const a of list) {
       const s = stations.get(a.id) || makeStation(a.id);
       stations.set(a.id, s);
-      if (s.a.body !== a.body) s.body.color.set(hex(a.body));
+      if (s.a.body !== a.body) {
+        s.rig.shirt.color.set(hex(a.body));
+        s.label.style.setProperty('--body', a.body);
+      }
       if (s.a.color !== a.color) {
         const c = hex(a.color);
-        s.glow.color.set(c);
-        s.glow.emissive.set(c);
-        s.padMat.color.set(c);
+        s.desk.glow.color.set(c);
+        s.desk.glow.emissive.set(c);
+        s.ringMat.color.set(c);
         s.label.style.setProperty('--accent', a.color);
       }
-      if (s.a.body !== a.body) s.label.style.setProperty('--body', a.body);
-      s.body.opacity = a.dim ? 0.5 : 1;
+      s.desk.glow.emissiveIntensity = a.idle ? 0.08 : 0.9; // a sleeper's screen is off
       s.open = a.open || null;
       text(s.L.st, a.state);
       text(s.L.dt, a.detail);
@@ -193,48 +165,29 @@ export function mount(host) {
       text(s.L.badge, a.badge);
       text(s.L.name, a.name);
       text(s.L.elapsed, a.elapsed);
-      text(s.L.act, a.hint);
+      text(s.L.hint, a.hint);
       s.label.classList.toggle('ask', !!a.asking);
       s.label.classList.toggle('actionable', !!a.open);
       s.label.classList.toggle('dim', !!a.dim);
       s.a = a;
     }
     const sig = list.map((a) => `${a.id}>${a.parentId}`).join('|');
-    if (sig !== layoutSig) { layoutSig = sig; relayout(list); }
+    if (sig !== layoutSig) { layoutSig = sig; relayout(); }
   }
 
-  // The room follows the team: desks to their slots, floor and walls around them, lines parent → child.
-  const room = { cx: 0, cz: 0, w: 6, d: 6 };
-  function relayout(list) {
-    const slots = deskSlots(list);
-    const pts = [];
-    let x0 = 0, x1 = 0, z0 = 0, z1 = 0;
-    for (const [id, p] of slots) {
-      stations.get(id).g.position.set(p.x, 0, p.z);
-      x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z);
-    }
-    for (const a of list) {
-      const p = slots.get(a.id);
-      const q = a.parentId != null && a.parentId !== a.id ? slots.get(a.parentId) : null;
-      if (p && q) pts.push(q.x, 0.02, q.z + 0.3, p.x, 0.02, p.z + 0.3);
-    }
-    links.geometry.dispose();
-    links.geometry = new THREE.BufferGeometry();
-    links.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    room.cx = (x0 + x1) / 2;
-    room.cz = (z0 + z1) / 2 + 0.3;
-    room.w = x1 - x0 + 4.4;
-    room.d = z1 - z0 + 4.4;
-    floor.scale.set(room.w, 0.1, room.d);
-    floor.position.set(room.cx, -0.05, room.cz);
-    backWall.scale.x = room.w;
-    backWall.position.set(room.cx, 0.85, room.cz - room.d / 2);
-    sideWall.scale.z = room.d;
-    sideWall.position.set(room.cx - room.w / 2, 0.85, room.cz);
-    const r = Math.max(room.w, room.d) / 2 + 2;
-    sun.target.position.set(room.cx, 0, room.cz);
-    sun.position.set(room.cx + 7, 14, room.cz + 9);
-    Object.assign(sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 60 });
+  // The room follows the team: desks to their slots, walls and furniture around them.
+  const view = { cx: 0, cz: 0, w: 8, d: 8 };
+  function relayout() {
+    slots = deskSlots(list);
+    plan = layout(slots);
+    for (const [id, p] of slots) stations.get(id).desk.group.position.set(p.x, 0, p.z);
+    room.resize(plan);
+    const r = plan.room;
+    Object.assign(view, { cx: (r.x0 + r.x1) / 2, cz: (r.z0 + r.z1) / 2, w: r.x1 - r.x0, d: r.z1 - r.z0 });
+    const reach = Math.max(view.w, view.d) / 2 + 2;
+    sun.target.position.set(view.cx, 0, view.cz);
+    sun.position.set(view.cx + 7, 14, view.cz + 9);
+    Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 60 });
     sun.shadow.camera.updateProjectionMatrix();
     if (!cam.touched) fit();
   }
@@ -244,14 +197,20 @@ export function mount(host) {
   function fit() {
     cam.theta = THETA;
     cam.phi = PHI;
-    cam.target.set(room.cx, 0.9, room.cz);
+    cam.target.set(view.cx, 0.9, view.cz);
     const aspect = host.clientWidth && host.clientHeight ? host.clientWidth / host.clientHeight : 1.4;
-    cam.radius = clamp(Math.max(room.d * 1.3, (room.w * 1.3) / aspect, 9), 4, 120);
+    // Far enough that the room's footprint, seen from this angle, fits both ways (plus the wall height).
+    const c = Math.abs(Math.cos(THETA));
+    const s = Math.abs(Math.sin(THETA));
+    const across = view.w * c + view.d * s;
+    const up = (view.w * s + view.d * c) * Math.cos(PHI) + 2.6 * Math.sin(PHI);
+    const k = 2 * Math.tan((camera.fov * Math.PI) / 360);
+    cam.radius = clamp(Math.max(across / (k * aspect), up / k) * 1.12, 6, 160);
     cam.touched = false;
   }
   function zoom(dir) {
     if (dir === 'reset') { fit(); return; }
-    cam.radius = clamp(cam.radius * (dir === 'in' ? 0.85 : 1 / 0.85), 3, 120);
+    cam.radius = clamp(cam.radius * (dir === 'in' ? 0.85 : 1 / 0.85), 3, 160);
     cam.touched = true;
   }
   function placeCamera() {
@@ -264,7 +223,7 @@ export function mount(host) {
   function agentAt(e) {
     const r = canvas.getBoundingClientRect();
     ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
-    for (const hit of ray.intersectObjects([...stations.values()].map((s) => s.bot), true)) {
+    for (const hit of ray.intersectObjects([...stations.values()].map((s) => s.rig.group), true)) {
       for (let o = hit.object; o; o = o.parent) if (o.userData.id != null) return stations.get(o.userData.id) || null;
     }
     return null;
@@ -304,12 +263,12 @@ export function mount(host) {
     drag = null;
     host.classList.remove('panning');
     if (d.moved || e.type !== 'pointerup' || e.button !== 0) return;
-    const s = agentAt(e); // a press that did not move is a click on whatever robot is under it
+    const s = agentAt(e); // a press that did not move is a click on whoever is under it
     if (s && s.open) s.open();
   };
   const onWheel = (e) => {
     e.preventDefault();
-    cam.radius = clamp(cam.radius * Math.exp(e.deltaY * (e.deltaMode === 1 ? 16 : 1) * 0.0012), 3, 120);
+    cam.radius = clamp(cam.radius * Math.exp(e.deltaY * (e.deltaMode === 1 ? 16 : 1) * 0.0012), 3, 160);
     cam.touched = true;
   };
   const onMenu = (e) => e.preventDefault();
@@ -324,6 +283,7 @@ export function mount(host) {
   let size = '';
   let frames = 0;
   let raf = 0;
+  let last = 0;
   const v = new THREE.Vector3();
   function frame(ms) {
     raf = requestAnimationFrame(frame);
@@ -337,22 +297,30 @@ export function mount(host) {
       camera.updateProjectionMatrix();
     }
     const t = ms / 1000;
+    const dt = clamp(t - last, 0, 0.1); // a window that was hidden does not make people jump
+    last = t;
     placeCamera();
     camera.updateMatrixWorld();
+    tick(people, list, slots, plan, dt, t);
+    room.animate(t);
     for (const s of stations.values()) {
-      const a = s.a;
-      const k = t + s.phase;
-      s.bot.position.y = a.dim ? 0 : Math.sin(k * (a.active ? 5 : 1.5)) * (a.active ? 0.025 : 0.012);
-      s.head.rotation.x = a.dim ? 0.3 : 0;
-      s.head.rotation.y = a.active ? Math.sin(k * 0.8) * 0.18 : 0;
-      s.arms.forEach((arm, i) => { arm.rotation.x = a.dim ? -0.15 : a.active ? -1.05 + Math.sin(k * 14 + i * Math.PI) * 0.12 : -0.9; });
-      const pulse = a.asking ? 0.5 + 0.5 * Math.sin(t * 5) : 0;
-      s.padMat.opacity = a.asking ? 0.3 + 0.4 * pulse : a.dim ? 0.12 : 0.22;
-      s.pad.scale.setScalar(1 + 0.12 * pulse);
-      s.glow.emissiveIntensity = a.dim ? 0.35 : 0.9;
-      // The label sits over the robot's head; one behind the camera is hidden.
-      // and one far away is drawn smaller, so a big team's labels do not bury the back rows.
-      v.set(s.g.position.x, 1.9, s.g.position.z - 0.05);
+      const p = people.get(s.id);
+      if (!p) continue;
+      const g = s.rig.group;
+      g.position.set(p.x, 0, p.z);
+      // Turn the short way round towards where the person faces.
+      const turn = Math.atan2(Math.sin(p.h - g.rotation.y), Math.cos(p.h - g.rotation.y));
+      g.rotation.y += turn * (1 - Math.exp(-dt * 12));
+      applyPose(s.rig, p.pose, t, dt);
+      const pulse = s.a.asking ? 0.5 + 0.5 * Math.sin(t * 5) : 0;
+      s.ringMat.opacity = s.a.asking ? 0.35 + 0.5 * pulse : 0;
+      s.ring.scale.setScalar(1 + 0.25 * pulse);
+      text(s.L.say, p.say);
+      // The label sits over the person's head; one behind the camera is hidden, and one far away
+      // is drawn smaller, so a big team's labels do not bury the back rows.
+      g.updateMatrixWorld(true);
+      s.rig.head.getWorldPosition(v);
+      v.y += 0.5;
       const far = clamp(11 / camera.position.distanceTo(v), 0.6, 1);
       v.project(camera);
       const on = v.z < 1 && Math.abs(v.x) < 1.3 && Math.abs(v.y) < 1.3;
@@ -374,7 +342,12 @@ export function mount(host) {
     // For the headless check (window.__cas.office()).
     state: () => ({
       desks: stations.size, labels: labels.childElementCount, frames, size,
-      agents: [...stations.values()].map((s) => ({ id: s.id, x: s.g.position.x, z: s.g.position.z, state: s.a.state })),
+      agents: [...stations.values()].map((s) => {
+        const p = people.get(s.id) || {};
+        const d = s.desk.group.position;
+        return { id: s.id, x: d.x, z: d.z, state: s.a.state, at: p.at, pose: p.pose, say: p.say, px: p.x, pz: p.z };
+      }),
+      spots: plan.spots,
       camera: { theta: cam.theta, phi: cam.phi, radius: cam.radius },
     }),
     dispose() {
@@ -382,6 +355,7 @@ export function mount(host) {
       for (const [type, fn] of [['pointerdown', onDown], ['pointermove', onMove], ['pointerup', onUp], ['pointercancel', onUp], ['wheel', onWheel], ['contextmenu', onMenu]]) host.removeEventListener(type, fn);
       for (const s of stations.values()) dropStation(s);
       stations.clear();
+      people.clear();
       renderer.dispose();
       host.replaceChildren();
     },
