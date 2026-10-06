@@ -546,7 +546,7 @@ function createWindow(project = null, opts = {}) {
     });
   }
   w.once('ready-to-show', () => w.show());
-  if (primary && process.env.CAS_SCREENSHOT && process.env.CAS_WINDOW !== 'github') devScreenshot(w);
+  if (primary && process.env.CAS_SCREENSHOT && !process.env.CAS_WINDOW) devScreenshot(w);
   const page = path.join(__dirname, '..', 'renderer', 'index.html');
   // ?new=1 opens the folder window on its New session screen; ?session=<key> opens it on that session.
   if (project) w.loadFile(page, { query: { project, ...(opts.newSession ? { new: '1' } : {}), ...(opts.session ? { session: opts.session } : {}) } }); else w.loadFile(page);
@@ -628,6 +628,7 @@ function openAgentsWindow(key) {
   });
   agentsWin = w;
   w.once('ready-to-show', () => w.show());
+  if (process.env.CAS_SCREENSHOT && process.env.CAS_WINDOW === 'agents') devScreenshot(w);
   w.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query: { view: 'agents', session: key || '' } });
   w.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -739,6 +740,8 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     // Dev aid: CAS_WINDOW=github [CAS_PROJECT=folder] also opens the GitHub window; CAS_SCREENSHOT captures it.
     if (process.env.CAS_WINDOW === 'github') openGithubWindow(process.env.CAS_PROJECT || null);
+    // CAS_WINDOW=agents [CAS_SESSION=key] opens the Agents window (the 3D office) the same way.
+    if (process.env.CAS_WINDOW === 'agents') openAgentsWindow(process.env.CAS_SESSION || null);
     createTray();
     watcher.start();
     bridge.start();

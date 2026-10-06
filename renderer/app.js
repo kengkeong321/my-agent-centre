@@ -122,8 +122,6 @@
     chatExpand: !!store.get('chatExpand', false), // chat tool and thinking rows start open (title-row toggle)
     ui: null, // shell: which side view is open and which editor tab is active (see Shell)
     popup: null, // 'plan' | 'sql' while that page is open as a pop-up
-    zoom: 1, // Agents view zoom, set from storage in wireUi
-    pan: { x: 0, y: 0 }, // Agents view offset in screen pixels; reset per session
     log: [],
     logFilter: '',
     logSelected: true, // the Activity panel starts on the selected session only (the checkbox is checked in index.html)
@@ -134,7 +132,7 @@
     const v = store.get(k, null);
     if (v != null) return v;
     const ui = (S.cfg && S.cfg.ui) || {};
-    return { layout: ui.layout || 'tree', size: ui.mascotSize || 'large', showFinished: ui.showFinished !== false }[k];
+    return { showFinished: ui.showFinished !== false }[k];
   };
   // Notification switches: config.json "notify" is the default, the Settings menu overrides per machine.
   const NOTIFY_KEYS = ['done', 'needsYou', 'sound'];
@@ -350,7 +348,7 @@
     showChatTab();
   }
 
-  // Stage: one session as a tree/grid of characters, or an overview tile per session. The plan and SQL
+  // Stage: one session as a 3D office, or an overview tile per session. The plan and SQL
   // pages have their own panels; each draws only while it is on screen.
   function renderStage(list, now) {
     const stage = $('#stage');
@@ -825,138 +823,33 @@
   function closeCtx() { for (const m of document.querySelectorAll('.menu.ctx')) m.remove(); }
   // ─────────────────────────────────────────────────────────
 
-  // ───── Agents view: zoom and pan ────────────────────────────────────────────────────
-  // The Agents view is a canvas: drag (or the plain wheel) moves the whole team anywhere, Ctrl+wheel,
-  // Ctrl +/−/0 and the stage-head buttons zoom it. Only the robots move; the stage itself never scrolls.
-  const ZOOM_MIN = 0.3;
-  const ZOOM_MAX = 2;
+  // ───── Agents view: the 3D office ────────────────────────────────────────────────────
+  // A session's agents sit at desks in a 3D office (renderer/office.js, the only code that loads
+  // Three.js). It is imported the first time a session shows here, so the main windows never load it.
+  // Drag turns the office, Shift+drag moves it; the wheel, Ctrl +/−/0 and the stage-head buttons zoom.
+  const O = { host: null, view: null, loading: false, key: null };
   const isAgentsView = () => !!curSession() && shown('agents');
 
-  function applyView() {
-    const stage = $('#stage');
-    setVar(stage, '--stage-zoom', String(S.zoom));
-    setVar(stage, '--pan-x', `${Math.round(S.pan.x)}px`);
-    setVar(stage, '--pan-y', `${Math.round(S.pan.y)}px`);
-    setText($('#zoomPct'), `${Math.round(S.zoom * 100)}%`);
-  }
-
-  // Screen box around every robot card, or null when there are none.
-  function cardsBox() {
-    const cards = [...$('#stage').querySelectorAll('.agent')];
-    if (!cards.length) return null;
-    return cards.reduce((b, c) => {
-      const r = c.getBoundingClientRect();
-      return { l: Math.min(b.l, r.left), t: Math.min(b.t, r.top), r: Math.max(b.r, r.right), b: Math.max(b.b, r.bottom) };
-    }, { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity });
-  }
-
-  // Zooms while keeping the point under (x, y) — screen coordinates — where it is. The layout recentres
-  // the team when its size changes, so the drift is measured on the cards and taken out of the pan.
-  function setZoom(next, x, y) {
-    const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(next * 1000) / 1000));
-    if (z === S.zoom) return;
-    const sr = $('#stage').getBoundingClientRect();
-    if (x == null) { x = sr.left + sr.width / 2; y = sr.top + sr.height / 2; }
-    const before = cardsBox();
-    S.zoom = z;
-    store.set('stageZoom', z);
-    applyView();
-    const after = before && cardsBox();
-    if (after) {
-      const u = (x - before.l) / Math.max(1, before.r - before.l);
-      const v = (y - before.t) / Math.max(1, before.b - before.t);
-      S.pan.x += x - (after.l + u * (after.r - after.l));
-      S.pan.y += y - (after.t + v * (after.b - after.t));
-      applyView();
-    }
-  }
-
-  function panBy(dx, dy) {
-    S.pan.x += dx;
-    S.pan.y += dy;
-    applyView();
-  }
-
-  // Largest zoom (up to 100%) at which every robot fits, with the team centred in the stage.
-  function fitZoom() {
-    const stage = $('#stage');
-    const box = cardsBox();
-    if (!box) return;
-    const pad = 48;
-    const w = (box.r - box.l) / S.zoom;
-    const h = (box.b - box.t) / S.zoom;
-    setZoom(Math.min(1, (stage.clientWidth - pad) / w, (stage.clientHeight - pad) / h));
-    centerTeam();
-  }
-
-  function centerTeam() {
-    const box = cardsBox();
-    if (!box) return;
-    const sr = $('#stage').getBoundingClientRect();
-    panBy(sr.left + sr.width / 2 - (box.l + box.r) / 2, sr.top + sr.height / 2 - (box.t + box.b) / 2);
+  function loadOffice() {
+    if (O.loading) return;
+    O.loading = true;
+    import('./office.js')
+      .then((m) => { O.view = m.mount(O.host); dirty(); })
+      .catch((e) => O.host.replaceChildren(el('div', { class: 'empty', text: `The 3D office could not start: ${e.message}` })));
   }
 
   function onZoomKey(dir) {
-    if (!isAgentsView()) { window.stage.zoomPage(dir); return; }
-    if (dir === 'reset') setZoom(1);
-    else setZoom(S.zoom + (dir === 'in' ? 0.1 : -0.1));
+    if (!isAgentsView() || !O.view) { window.stage.zoomPage(dir); return; }
+    O.view.zoom(dir);
   }
 
   function wireZoom() {
-    S.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number(store.get('stageZoom', 1)) || 1));
     $('#stageTools').replaceChildren(
       el('div', { class: 'zoom', role: 'group', 'aria-label': 'Zoom' },
-        el('button', { class: 'btn sm', title: 'Zoom out (Ctrl + −, or Ctrl + scroll down)', 'aria-label': 'Zoom out', onclick: () => onZoomKey('out') }, '−'),
-        el('button', { id: 'zoomPct', class: 'btn sm pct', title: 'Reset to 100% (Ctrl + 0)', onclick: () => onZoomKey('reset') }, '100%'),
-        el('button', { class: 'btn sm', title: 'Zoom in (Ctrl + +, or Ctrl + scroll up)', 'aria-label': 'Zoom in', onclick: () => onZoomKey('in') }, '+'),
-        el('button', { class: 'btn sm', title: 'Fit every agent in view and centre it', onclick: fitZoom }, 'Fit')));
-    applyView();
-    $('#stage').addEventListener('wheel', (e) => {
-      if (!isAgentsView()) return;
-      e.preventDefault();
-      const k = e.deltaMode === 1 ? 16 : 1;
-      if (e.ctrlKey) setZoom(S.zoom * Math.exp(-e.deltaY * k * 0.0015), e.clientX, e.clientY);
-      else if (e.shiftKey && !e.deltaX) panBy(-e.deltaY * k, 0);
-      else panBy(-e.deltaX * k, -e.deltaY * k);
-    }, { passive: false });
+        el('button', { class: 'btn sm', title: 'Zoom out (Ctrl + −, or scroll down)', 'aria-label': 'Zoom out', onclick: () => onZoomKey('out') }, '−'),
+        el('button', { class: 'btn sm', title: 'Zoom in (Ctrl + +, or scroll up)', 'aria-label': 'Zoom in', onclick: () => onZoomKey('in') }, '+'),
+        el('button', { class: 'btn sm', title: 'Show the whole office (Ctrl + 0)', onclick: () => onZoomKey('reset') }, 'Fit')));
     window.stage.onZoom(onZoomKey);
-    wirePan();
-  }
-
-  // Drag with the left (or middle) mouse button to move the team. A press that moves less than a few
-  // pixels is left alone, so clicking a "Needs you" robot still works.
-  function wirePan() {
-    const stage = $('#stage');
-    let drag = null;
-    stage.addEventListener('pointerdown', (e) => {
-      if (!isAgentsView() || (e.button !== 0 && e.button !== 1) || e.target.closest('button, a, input, select')) return;
-      if (e.button === 1) e.preventDefault();
-      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, px: S.pan.x, py: S.pan.y, moved: false };
-    });
-    stage.addEventListener('pointermove', (e) => {
-      if (!drag || e.pointerId !== drag.id) return;
-      const dx = e.clientX - drag.x;
-      const dy = e.clientY - drag.y;
-      if (!drag.moved) {
-        if (Math.abs(dx) + Math.abs(dy) < 4) return;
-        drag.moved = true;
-        try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
-        stage.classList.add('panning');
-      }
-      S.pan.x = drag.px + dx;
-      S.pan.y = drag.py + dy;
-      applyView();
-    });
-    let justPanned = false;
-    const end = (e) => {
-      if (!drag || e.pointerId !== drag.id) return;
-      if (drag.moved) { stage.classList.remove('panning'); justPanned = true; setTimeout(() => { justPanned = false; }, 0); }
-      drag = null;
-    };
-    stage.addEventListener('pointerup', end);
-    stage.addEventListener('pointercancel', end);
-    // A drag that ends on a card must not count as a click on it.
-    stage.addEventListener('click', (e) => { if (justPanned) { e.stopPropagation(); justPanned = false; } }, true);
   }
   // ─────────────────────────────────────────────────────────
 
@@ -1169,7 +1062,6 @@
     if (stage.dataset.sig === sig) return;
     const keepTop = String(stage.dataset.sig || '').startsWith(`plan|${plan.id}|`) ? stage.scrollTop : 0;
     stage.dataset.sig = sig;
-    stage._cards = null;
     const body = el('article', { class: 'md-body plan-body', html: Markdown.render(plan.text) });
     const first = body.firstElementChild;
     if (first && first.tagName === 'H3' && first.textContent.trim() === plan.title) first.remove();
@@ -1223,7 +1115,6 @@
     if (stage.dataset.sig === sig) return;
     const keepTop = String(stage.dataset.sig || '').startsWith(`sql|${S.activity.key}|`) ? stage.scrollTop : 0;
     stage.dataset.sig = sig;
-    stage._cards = null;
     const copy = async (btn, text) => {
       await window.stage.copy(text);
       const was = btn.textContent;
@@ -1253,27 +1144,16 @@
     stage.scrollTop = keepTop;
   }
 
-  function makeCard(size) {
-    return el('div', { class: `agent${size === 'compact' ? ' compact' : ''}` },
-      el('div', { class: 'bubble' }, el('span', { class: 'st' }), el('span', { class: 'dt' })),
-      Mascot.create(size),
-      el('div', { class: 'name' }, el('span', { class: 'badge' }), el('span', { class: 'label' })),
-      el('div', { class: 'foot' }, el('span', { class: 'elapsed' }), el('div', { class: 'dots' })),
-      el('div', { class: 'act', hidden: true }));
-  }
-
   // An agent waiting on the user can be clicked: a prompt this app holds opens the chat panel, a VS Code
   // session without one opens there, and a terminal session can only be answered in its terminal.
-  function cardAction(card, s, d) {
-    const asking = d.state === 'needs-you';
-    const act = card.querySelector('.act');
-    const here = asking && pendingFor(s.sessionId) > 0;
-    const canOpen = asking && !here && s.source === 'vscode' && !!s.project;
-    act.hidden = !asking;
-    setText(act, here ? 'Click to answer here' : canOpen ? 'Click to answer in VS Code ↗' : 'Answer it in the terminal running this session');
-    toggle(card, 'actionable', here || canOpen);
-    card.title = here ? 'Answer it in the chat panel' : canOpen ? 'Open this session in VS Code to respond' : '';
-    card._open = here ? () => { select(s.key); showChatTab(); } : canOpen ? () => openInVsCode(s) : null;
+  function agentAction(s, d) {
+    if (d.state !== 'needs-you') return { hint: '', open: null };
+    const here = pendingFor(s.sessionId) > 0;
+    const canOpen = !here && s.source === 'vscode' && !!s.project;
+    return {
+      hint: here ? 'Click to answer here' : canOpen ? 'Click to answer in VS Code ↗' : 'Answer it in the terminal running this session',
+      open: here ? () => { select(s.key); showChatTab(); } : canOpen ? () => openInVsCode(s) : null,
+    };
   }
 
   async function openInVsCode(s) {
@@ -1281,84 +1161,35 @@
     if (!r || !r.ok) showBanner(r && r.error ? r.error : 'Could not open VS Code.');
   }
 
-  function updateCard(card, s, a, now) {
-    const d = display(s, a, now);
-    const def = stateDef(d.state);
-    const body = bodyColor(a.agentType);
-    Mascot.update(card.querySelector('svg'), { state: d.state, bodyColor: body, stateDef: def });
-    setVar(card, '--accent', def.color);
-    setVar(card, '--body', body);
-    setText(card.querySelector('.st'), def.label || d.state);
-    const dt = card.querySelector('.dt');
-    setText(dt, d.detail);
-    dt.title = d.detail;
-    setText(card.querySelector('.badge'), badgeOf(a));
-    const label = a.id === 'main' ? 'Main agent' : a.label || a.agentType || '';
-    setText(card.querySelector('.label'), label);
-    card.querySelector('.label').title = label;
-    setText(card.querySelector('.elapsed'), fmtDur(now - (a.since || a.ts)));
-    toggle(card, 'is-done', d.state === 'done');
-    toggle(card, 'is-ask', d.state === 'needs-you');
-    cardAction(card, s, d);
-    const dots = card.querySelector('.dots');
-    const last = a.history[a.history.length - 1];
-    const sig = `${a.history.length}:${last ? last.ts : 0}`;
-    if (dots.dataset.sig !== sig) {
-      dots.dataset.sig = sig;
-      dots.replaceChildren(...a.history.map((h) => {
-        const hd = stateDef(h.state);
-        return el('i', { style: `background:${hd.color}`, title: `${hd.label || h.state} · ${fmtClock(h.ts)}${h.detail ? ' · ' + h.detail : ''}` });
-      }));
-    }
-  }
-
+  // One session as an office: every agent becomes plain data for office.js, once a second.
   function renderSession(stage, s, now) {
-    const layout = pref('layout');
-    const size = pref('size');
-    const showFinished = pref('showFinished');
+    if (!O.host) O.host = el('div', { class: 'office' });
+    if (O.host.parentNode !== stage) { stage.dataset.sig = 'office'; stage.replaceChildren(O.host); }
+    if (!O.view) { loadOffice(); return; }
     let agents = [...s.agents.values()];
-    if (!showFinished) agents = agents.filter((a) => a.id === 'main' || !['done', 'error'].includes(display(s, a, now).state));
+    if (!pref('showFinished')) agents = agents.filter((a) => a.id === 'main' || !['done', 'error'].includes(display(s, a, now).state));
     const ids = new Set(agents.map((a) => a.id));
     const parentOf = (a) => (a.parentId && ids.has(a.parentId) && a.parentId !== a.id ? a.parentId : (a.id === 'main' || !ids.has('main') ? null : 'main'));
-    const sig = [s.key, layout, size, ...agents.map((a) => `${a.id}>${parentOf(a)}`)].join('|');
-
-    if (stage.dataset.sig !== sig) {
-      stage.dataset.sig = sig;
-      stage._cards = new Map();
-      const mk = (a) => {
-        const c = makeCard(size);
-        c.addEventListener('click', () => { if (c._open) c._open(); });
-        stage._cards.set(a.id, c);
-        return c;
+    const list = agents.map((a) => {
+      const d = display(s, a, now);
+      const def = stateDef(d.state);
+      const asking = d.state === 'needs-you';
+      return {
+        id: a.id, parentId: parentOf(a), badge: badgeOf(a), name: a.id === 'main' ? 'Main agent' : a.label || a.agentType || '',
+        state: def.label || d.state, detail: d.detail, elapsed: fmtDur(now - (a.since || a.ts)),
+        color: def.color, body: bodyColor(a.agentType), asking,
+        active: isActiveState(d.state) && !asking, dim: ['done', 'error'].includes(d.state),
+        ...agentAction(s, d),
       };
-      if (!agents.length) {
-        stage.replaceChildren(el('div', { class: 'empty', text: 'No agents yet.' }));
-      } else if (layout === 'grid') {
-        stage.replaceChildren(el('div', { class: 'grid' }, agents.map(mk)));
-      } else {
-        const kids = new Map();
-        for (const a of agents) {
-          const p = parentOf(a);
-          if (!kids.has(p)) kids.set(p, []);
-          kids.get(p).push(a);
-        }
-        const node = (a) => {
-          const children = kids.get(a.id) || [];
-          return el('div', { class: 'node' }, mk(a), children.length ? el('div', { class: 'kids' }, children.map(node)) : null);
-        };
-        stage.replaceChildren(el('div', { class: 'tree' }, (kids.get(null) || []).map(node)));
-      }
-    }
-    for (const a of agents) {
-      const c = stage._cards && stage._cards.get(a.id);
-      if (c) updateCard(c, s, a, now);
-    }
+    });
+    O.host.dataset.empty = list.length ? '' : '1';
+    O.view.update(list);
+    if (O.key !== s.key) { O.key = s.key; O.view.fit(); }
   }
 
   function renderOverview(stage, list, now) {
     if (stage.dataset.sig !== 'overview') {
       stage.dataset.sig = 'overview';
-      stage._cards = null;
       stage.replaceChildren(el('div', { class: 'tiles' }));
     }
     const tiles = stage.firstChild;
@@ -1392,11 +1223,11 @@
       const crewBox = t.querySelector('.crew');
       sync(crewBox, crew.concat(agents.length > 7 ? [{ more: agents.length - 7 }] : []),
         (a) => (a.more ? 'more' : a.id),
-        (a) => (a.more ? el('span', { class: 'more' }) : el('div', { class: 'mini' }, Mascot.create('compact'), el('span'))),
+        (a) => (a.more ? el('span', { class: 'more' }) : el('div', { class: 'mini' }, el('i'), el('span'))),
         (n, a) => {
           if (a.more) { setText(n, `+${a.more}`); return; }
           const d = display(s, a, now);
-          Mascot.update(n.firstChild, { state: d.state, bodyColor: bodyColor(a.agentType), stateDef: stateDef(d.state) });
+          n.firstChild.style.background = stateDef(d.state).color;
           setText(n.lastChild, badgeOf(a));
           n.title = `${badgeOf(a)} · ${stateDef(d.state).label}${d.detail ? ' · ' + d.detail : ''}`;
         });
@@ -1453,8 +1284,6 @@
       S.activity.model = null;
       S.activity.stick = true;
       if (S.ui && S.ui.tab !== 'chat' && !A.solo) { S.ui.tab = 'chat'; saveShell(); }
-      S.pan = { x: 0, y: 0 };
-      applyView();
       S.activity.view = el('div', { class: 'empty', text: 'Loading activity…' });
       loadActivity(s);
     } else if (!s) {
@@ -6148,14 +5977,6 @@
   }
 
   function renderSettings() {
-    const seg = (id, key) => {
-      for (const b of $(id).children) {
-        toggle(b, 'on', pref(key) === b.dataset.v);
-        b.onclick = () => { store.set(key, b.dataset.v); $('#stage').dataset.sig = ''; renderSettings(); dirty(); };
-      }
-    };
-    seg('#segLayout', 'layout');
-    seg('#segSize', 'size');
     const chk = $('#chkFinished');
     chk.checked = !!pref('showFinished');
     chk.onchange = () => { store.set('showFinished', chk.checked); $('#stage').dataset.sig = ''; dirty(); };
@@ -6189,18 +6010,6 @@
     sel.replaceChildren(el('option', { value: '', text: 'All states' }),
       ...Object.entries(S.cfg.states).map(([k, d]) => el('option', { value: k, text: d.label || k })));
     sel.value = S.logFilter;
-  }
-
-  function openGallery() {
-    const sheet = el('div', { class: 'sheet', role: 'dialog', 'aria-label': 'State gallery' },
-      el('header', {}, el('b', { text: 'Every state, as defined in config.json' }), el('button', { class: 'btn sm', onclick: () => ov.remove() }, 'Close')),
-      el('div', { class: 'gallery' }, Object.entries(S.cfg.states).map(([k, d]) => {
-        const m = Mascot.create('large');
-        Mascot.update(m, { state: k, bodyColor: bodyColor('main'), stateDef: stateDef(k) });
-        return el('div', { class: 'g', style: `--accent:${d.color}` }, m, el('b', { text: d.label || k }), el('code', { text: `${k} · ${d.prop} · ${d.anim}` }));
-      })));
-    const ov = el('div', { class: 'overlay', onclick: (e) => { if (e.target === ov) ov.remove(); } }, sheet);
-    document.body.append(ov);
   }
 
   function applyInfo(info) {
@@ -6301,7 +6110,6 @@
       const ov = $('.overlay');
       if (ov) { if (ov._cancel) ov._cancel(); else ov.remove(); }
     });
-    $('#btnGallery').addEventListener('click', () => { closeMenus(); openGallery(); });
     $('#btnOpenConfig').addEventListener('click', () => { closeMenus(); window.stage.config.open(); });
     $('#btnReloadConfig').addEventListener('click', async () => { closeMenus(); applyInfo(await window.stage.config.reload()); });
     $('#btnPlan').addEventListener('click', () => openPagePopup('plan'));
@@ -6524,6 +6332,7 @@
 
   // Dev hook used by CAS_SCRIPT screenshots.
   window.__cas = {
+    office: () => (O.view ? O.view.state() : null),
     usage: renderUsage,
     select, setProject, activate, setSideOpen, setDockOpen, closeDockTab, openPopup: (kind) => openPopup(kind),
     ui: () => ({ ...S.ui }), curSession, onChatEvent, onPermission, onBridgeStatus,

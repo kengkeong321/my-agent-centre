@@ -109,8 +109,6 @@
 
   <!-- Settings: opens from the gear at the bottom of the activity bar. -->
   <div id="settingsMenu" class="menu fixed-bl" hidden>
-    <div class="menu-row"><span>Layout</span><div class="seg" id="segLayout"><button data-v="tree">Tree</button><button data-v="grid">Grid</button></div></div>
-    <div class="menu-row"><span>Characters</span><div class="seg" id="segSize"><button data-v="large">Large</button><button data-v="compact">Compact</button></div></div>
     <div class="menu-row"><span>Sources</span><div id="sourceChecks" class="checks" aria-label="Session sources"></div></div>
     <label class="menu-row"><span>Show finished agents</span><input id="chkFinished" type="checkbox"></label>
     <label class="menu-row"><span>Notify when a session finishes</span><input id="chkNotify-done" type="checkbox"></label>
@@ -120,7 +118,6 @@
     <label class="menu-row" title="Prompts from VS Code and terminal sessions show here as cards; the host keeps showing them too"><span>Answer VS Code / terminal prompts here</span><input id="chkBridge" type="checkbox"></label>
     <div id="bridgeInfo" class="menu-row small muted bridge-info"></div>
     <hr>
-    <button id="btnGallery" class="menu-item">State gallery (preview every character)</button>
     <button id="btnOpenConfig" class="menu-item">Open config.json</button>
     <button id="btnReloadConfig" class="menu-item">Reload config</button>
     <button id="btnCheckApp" class="menu-item"><span class="grow"><span>Check for app update</span><span id="appUpdateInfo" class="sub"></span></span></button>
@@ -309,7 +306,6 @@
   </div>
 </div>
 
-<script src="mascot.js"></script>
 <script src="markdown.js"></script>
 <script src="app.js"></script>
 </body>

@@ -1,17 +1,18 @@
 # Claude Dev Tool
 
-A Windows desktop app that shows every Claude Code agent as an animated robot, so you can watch what
-each one is doing, live, chat with a session from the app, and browse and edit the session's files.
+A Windows desktop app that shows every Claude Code agent as a robot at a desk in a 3D office, so you can
+watch what each one is doing, live, chat with a session from the app, and browse and edit the session's files.
 
-- **A robot per agent.** The main agent and every subagent it starts appear as a tree of robots. Each
-  robot's pose and colour show what it is doing right now: reading, searching, fixing, running, testing,
-  planning, delegating, needs you, waiting, done or error.
+- **A desk per agent.** The main agent sits in the front row of a 3D office and every subagent it starts
+  sits behind it, joined to its parent by a line on the floor. The colour of each robot's lights and floor
+  pad, and the label over its head, show what it is doing right now: reading, searching, fixing, running,
+  testing, planning, delegating, needs you, waiting, done or error.
 - **Live activity pane.** Select a session to follow it on the right: prompts, replies, and every tool
   call with its input (Edit diffs, files written, commands run) and its result. Subagents are nested
   under the Agent call that started them.
 - **Plans as pages.** When a session has a plan, a tab above the robots opens it as a formatted page.
-- **Zoom and move.** Ctrl + scroll or Ctrl + `+`/`-` zooms the robots, dragging moves them, and **Fit**
-  shows the whole team.
+- **Look around.** Dragging turns the office, Shift + drag moves it, scrolling or Ctrl + `+`/`-` zooms,
+  and **Fit** shows the whole team.
 - **Answer from the app.** With the approvals bridge on, a plan waiting for approval, a question, or a
   permission prompt from a VS Code or terminal session shows up as a card in the chat panel and on the
   plan page, with the same buttons as a chat started here. VS Code keeps showing its own prompt too;
@@ -72,13 +73,13 @@ Marketplace (the Claude extension). Sessions from the last 12 hours appear autom
 | To | Do this |
 |---|---|
 | Watch a session | Click the clock at the top right of the chat and pick it (type to search). It opens as a tab. |
-| See the robots | Click **Agents** at the top of the chat, or the "N agents" pill under the text box: the Agents view opens in its own window and follows the selected session. |
+| See the office | Click **Agents** at the top of the chat, or the "N agents" pill under the text box: the 3D office opens in its own window and follows the selected session. |
 | Filter by project | The folder button inside the sessions pop-up: pick a listed folder, paste a path and press Enter, or **Choose folder…**. |
 | Reorder tabs | Drag a tab to where you want it. |
 | Open the plan or SQL | Click **Plan** or **SQL** at the top of the chat; each opens as a pop-up (Esc or Close closes it). Only the newest plan is shown. |
 | Session tabs | Every session you open gets a tab in the strip, like VS Code editors. Close one with its **×**; the session stays in the list. |
-| Zoom | Ctrl + scroll, Ctrl + `+` / Ctrl + `-`, Ctrl + `0` to reset, or the buttons at the top right. |
-| Move around | Drag with the mouse, or scroll (Shift + scroll moves sideways). **Fit** centres the whole team. |
+| Zoom the office | Scroll, Ctrl + `+` / Ctrl + `-`, Ctrl + `0` to fit, or the buttons at the top right. |
+| Move around the office | Drag to turn it; Shift + drag (or right-drag) to move it. **Fit** shows the whole team. |
 | Answer a question or approve a plan | Click a robot that says **Needs you**: with the approvals bridge on, the chat panel opens on the card (Allow / Deny, the plan buttons, or the question's options); without it, VS Code opens that session. A prompt turns the session's dot in the left list the **Needs you** color. **Answer in VS Code instead ↗** on a card drops it here and jumps to VS Code. |
 | Approvals bridge | Settings → **Answer VS Code / terminal prompts here** (offered once on first start). It writes one `PermissionRequest` hook of type `http` into `~/.claude/settings.json`, pointing at this app on `127.0.0.1:47811`; switching it off removes exactly that entry. Claude Code POSTs each prompt to the app and takes the first answer, from here or from VS Code. With the app closed the POST fails at once and VS Code prompts as before. Chats started in this app never go through it. `config.json` → `bridge` sets the port, which hosts to take prompts from, and how long a prompt is held. |
 | Open in VS Code | Click the **↗** button at the top right: it opens the active file, the selected VS Code session, the current folder, or else just VS Code. |
@@ -96,16 +97,16 @@ not clickable; with it on, the prompt reaches the app and the agent shows **Need
 ## Customize
 
 On first run the default [config.json](config.json) is copied to `%APPDATA%\ClaudeDevTool\config.json`. A data folder from the app's old name (`%APPDATA%\ClaudeAgentStage`) moves there on first start.
-Edit that copy, then use **Settings → Reload config**. **Settings → State gallery** previews every state.
+Edit that copy, then use **Settings → Reload config**.
 
 | Key | What it controls |
 |---|---|
-| `states` | Label, color, prop, animation and eyes for each state. Add as many as you like; `prop` can be `emoji:📦`. |
+| `states` | Label and color for each state; add as many as you like. `prop`, `anim` and `eyes` belonged to the old 2D robots and are ignored. |
 | `stateRules` | Maps a tool call to a state: `tool`, `toolPrefix`, or `inputField` + `regex`. The first match wins. |
 | `agents` | Body color and badge for each agent type. |
 | `repos` | Folders pinned in the project picker. |
 | `watcher` | Look-back window, which sources to watch (`vscode`, `cli`, `sdk`), and a regex for ignored projects. |
-| `ui` | How long before a quiet agent shows "waiting" (`idleSeconds`; a thinking agent waits `staleMinutes`), history length, default robot layout and size. |
+| `ui` | How long before a quiet agent shows "waiting" (`idleSeconds`; a thinking agent waits `staleMinutes`), history length. |
 | `vscode` | `autoUpdate`: download and install new stable VS Code releases by themselves (Windows user setup only; the app never closes VS Code on its own). Settings can override it per machine. |
 
 For example, to give your own agents (`~/.claude/agents/my-api.md`, `my-qa.md`) their own colour and
@@ -135,6 +136,6 @@ and attaches it to a Release for that tag. Collaborators can then download it.
 ```text
 main/       Electron main: watcher.js (transcript tailing + activity pane data), interpret.js, classify.js, folders.js,
             updates.js (Claude extension updates), vscode.js (VS Code detection and update)
-renderer/   index.html, styles.css, mascot.js (SVG character), markdown.js, app.js
+renderer/   index.html, styles.css, office.js (the 3D office, Three.js), markdown.js, app.js
 scripts/    make-icon.py (regenerates build/icon.png from build/icon-source.jpg; needs Python, Pillow, numpy)
 ```

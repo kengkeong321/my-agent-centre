@@ -16,8 +16,6 @@
     "staleMinutes": 30,
     "historyDots": 16,
     "logLimit": 400,
-    "layout": "tree",
-    "mascotSize": "large",
     "showFinished": true
   },
 
