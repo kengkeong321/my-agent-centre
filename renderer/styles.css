@@ -671,6 +671,8 @@ body.agents-window .titlebar, body.github-window .titlebar { display: none; }
 .new-session .row { display: flex; gap: 6px; }
 .new-session .recent { width: min(460px, 100%); display: flex; flex-direction: column; gap: 2px; margin-top: 10px; text-align: left; }
 .new-session .recent:empty { display: none; }
+.new-session .sent-first { width: min(680px, 100%); display: flex; flex-direction: column; margin-top: 14px; }
+.new-session .sent-first:empty { display: none; }
 .new-session .recent .label { padding: 0 9px 4px; }
 .new-session .recent .more { align-self: center; margin-top: 4px; }
 .sheet.confirm.recent-sheet { width: min(560px, 92vw); max-width: none; }

@@ -253,12 +253,16 @@
     return live ? 'live' : 'idle';
   }
 
+  // A window opened on one folder shows only that folder's sessions, its tabs included (the tab list is shared by every window).
+  const inProject = (s) => !S.project || normPath(s.project) === normPath(S.project);
+  const tabSession = (k) => { const s = S.sessions.get(k); return !!s && inProject(s); };
+
   function visibleSessions(now) {
     const q = S.search.trim().toLowerCase();
     const out = [];
     for (const s of S.sessions.values()) {
       if (!S.sources.has(s.source)) continue;
-      if (S.project && normPath(s.project) !== normPath(S.project)) continue;
+      if (!inProject(s)) continue;
       if (q && !`${s.title || ''} ${s.project || ''}`.toLowerCase().includes(q)) continue;
       const status = sessionStatus(s, now);
       out.push({ s, status });
@@ -398,11 +402,20 @@
   // ("file:<path>" entries are files); file: the active file; preview: the file opened by a single click,
   // replaced by the next single-click open.
   const DEFAULT_UI = { side: 'explorer', sideOpen: false, dock: 'activity', docks: [], dockOpen: false, tab: 'chat', tabs: [], file: null, preview: null };
-  // Remembered under 'shell'; a saved choice that no longer exists falls back to the default.
+  // Remembered per folder, as VS Code keeps each workspace's editors: 'shell:<folder>' for a window on a
+  // folder, 'shell' for All projects. A folder with nothing saved yet starts from the All-projects layout,
+  // keeping only the file tabs inside that folder. A saved choice that no longer exists falls back to the default.
+  const shellKey = () => (S.project ? `shell:${normPath(S.project)}` : 'shell');
   function loadShell() {
     if (A.mode) return { side: 'explorer', sideOpen: false, dock: 'activity', docks: [], dockOpen: false, tab: 'agents', tabs: [], file: null, preview: null };
     if (A.gh) return { side: 'explorer', sideOpen: false, dock: 'activity', docks: [], dockOpen: false, tab: 'github', tabs: [GH], file: null, preview: null };
-    const s = store.get('shell', null) || {};
+    let s = store.get(shellKey(), null);
+    if (!s) {
+      const base = store.get('shell', null) || {};
+      const root = `${normPath(S.project)}\\`;
+      const inside = (k) => !isFileTab(k) || normPath(k.slice(FILE.length)).startsWith(root);
+      s = { ...base, tabs: Array.isArray(base.tabs) ? base.tabs.filter((k) => typeof k === 'string' && inside(k)) : [] };
+    }
     // GitHub is no longer a tab in this window: a saved GitHub tab from older versions is dropped.
     const ok = (id, w) => !!PANELS[id] && PANELS[id].where === w && id !== GH;
     const tabs = Array.isArray(s.tabs) ? s.tabs.filter((k) => typeof k === 'string' && k !== GH) : [];
@@ -415,7 +428,7 @@
       tabs, file: fileIn(s.file), preview: fileIn(s.preview),
     };
   }
-  const saveShell = () => { if (!A.solo) store.set('shell', S.ui); };
+  const saveShell = () => { if (!A.solo && S.ui) store.set(shellKey(), S.ui); };
   const isVisible = (id) => !PANELS[id].visible || PANELS[id].visible();
   const panelEl = (id) => document.querySelector(`.dpanel[data-panel="${id}"]`);
   const idsWhere = (w) => Object.keys(PANELS).filter((id) => PANELS[id].where === w && isVisible(id));
@@ -458,7 +471,7 @@
     saveShell();
     if (S.selected === key) {
       const near = S.ui.tabs.slice(0, i).reverse().concat(S.ui.tabs.slice(i));
-      const next = near.find((k) => S.sessions.has(k));
+      const next = near.find((k) => tabSession(k));
       select(next || null);
       return;
     }
@@ -470,7 +483,7 @@
   function closeNewTab() {
     C.newFor = null;
     if (S.selected) { renderShell(); renderPanel(); dirty(); return; }
-    const next = S.ui.tabs.slice().reverse().find((k) => S.sessions.has(k));
+    const next = S.ui.tabs.slice().reverse().find((k) => tabSession(k));
     if (!next) { renderShell(); renderPanel(); dirty(); return; }
     const front = editorTab();
     const file = S.ui.file;
@@ -611,7 +624,7 @@
         continue;
       }
       const s = S.sessions.get(key);
-      if (!s) continue; // kept in the list; drawn again if the session reappears
+      if (!s || !inProject(s)) continue; // kept in the list; drawn again if the session reappears (or in its folder's window)
       const st = sessionStatus(s, now);
       const label = s.title || 'Untitled session';
       const dot = st === 'ask' ? 'ask' : st === 'idle' && s.lastTs > (seen[key] || 0) ? 'done' : '';
@@ -1792,6 +1805,7 @@
   function startNewIn(cwd) {
     C.newFor = cwd;
     C.newChat = null;
+    if (C.newView) C.newView._sent.replaceChildren(); // the previous new session's first message
     C.pendingMode = null; // a fresh session opens in NEW_CHAT_MODE
     if (S.project && normPath(S.project) !== normPath(cwd)) setProject(cwd);
     select(null);
@@ -1875,9 +1889,11 @@
         }, 'Change folder…'),
         el('button', { class: 'btn sm', onclick: () => { C.newFor = null; renderPanel(); } }, 'Cancel')),
       el('div', { class: 'recent' }),
-      el('div', { class: 'small muted hint', text: 'Type the first message below. / lists commands and skills.' })));
+      el('div', { class: 'small muted hint', text: 'Type the first message below. / lists commands and skills.' })),
+    el('div', { class: 'sent-first' }));
     v._for = C.newFor;
     v._hint = v.querySelector('.hint');
+    v._sent = v.querySelector('.sent-first');
     v._recent = v.querySelector('.recent');
     renderRecentList(v._recent);
     C.newView = v;
@@ -2763,7 +2779,12 @@
       return;
     }
     if (!C.chats.has(r.chatId)) C.chats.set(r.chatId, { chatId: r.chatId, sessionId: t.sessionId, busy: true, ...chatOpts() });
-    if (!t.sessionId) C.newChat = r.chatId;
+    if (!t.sessionId) {
+      C.newChat = r.chatId;
+      // Shown at once: the transcript, and so the real message, takes a few seconds to appear.
+      const shown = files.length ? `${text}\n\nAttached files:\n${files.map((a) => `- ${a.path}`).join('\n')}` : text;
+      if (C.newView && C.newView._for === t.cwd) C.newView._sent.replaceChildren(userBubble(shown));
+    }
     if (r.runtime) { C.runtime = { ok: true, ...r.runtime }; renderRuntime(); }
     S.activity.stick = true;
     updateComposer();
@@ -2815,9 +2836,15 @@
       if (s.sessionId !== id) continue;
       C.selectWhenSeen = null;
       if (C.ui && C.ui.key && C.ui.key.startsWith('new|') && C.ui.ta.value) C.drafts.set(s.key, C.ui.ta.value);
+      const waiting = !S.selected; // still on the New session screen
       C.newFor = null;
       C.newChat = null;
-      select(s.key);
+      if (waiting) { select(s.key); return; }
+      // The user moved to another session meanwhile: the new one becomes a tab, without pulling them back.
+      if (S.ui && !S.ui.tabs.includes(s.key)) { S.ui.tabs.push(s.key); saveShell(); }
+      renderShell();
+      renderPanel();
+      dirty();
       return;
     }
   }
@@ -4085,7 +4112,7 @@
     if (S.ui.preview === p) S.ui.preview = null;
     disposeDoc(p);
     if (S.ui.file === p) {
-      const next = S.ui.tabs.slice(0, j).reverse().concat(S.ui.tabs.slice(j)).find((k) => isFileTab(k) || S.sessions.has(k));
+      const next = S.ui.tabs.slice(0, j).reverse().concat(S.ui.tabs.slice(j)).find((k) => isFileTab(k) || tabSession(k));
       S.ui.file = null;
       if (wasActive) {
         if (next && isFileTab(next)) { S.ui.file = next.slice(FILE.length); S.ui.tab = 'editor'; loadDoc(S.ui.file); }
@@ -4107,7 +4134,7 @@
   // The tab strip as drawn: S.ui.tabs, then the untitled Claude Code tab when nothing is selected.
   function tabOrder() {
     const o = [];
-    for (const k of S.ui.tabs) if (isFileTab(k) || S.sessions.has(k)) o.push(k);
+    for (const k of S.ui.tabs) if (isFileTab(k) || tabSession(k)) o.push(k);
     if (!S.selected) o.push('chat');
     return o;
   }
@@ -5225,19 +5252,19 @@
     if (GR.error) out.push(el('div', { class: 'gh-remote-msg', text: GR.error }));
     if (!GR.data) return out;
     for (const g of GR.data.groups) {
-      const repos = g.repos.filter((r) => !q || r.fullName.toLowerCase().includes(q));
+      // Only repositories already cloned on this PC; "Clone repository…" in the footer clones new ones.
+      const repos = g.repos.filter((r) => GR.local[r.fullName.toLowerCase()] && (!q || r.fullName.toLowerCase().includes(q)));
       if (!repos.length) continue;
       out.push(el('div', { class: 'menu-section', text: g.owner }));
       for (const r of repos) {
-        const local = GR.local[r.fullName.toLowerCase()] || null;
+        const local = GR.local[r.fullName.toLowerCase()];
         out.push(el('button', {
-          class: `menu-item gh-repo${local && normPath(local) === normPath(G.cur) ? ' active' : ''}`, role: 'menuitem',
-          title: local ? `${r.fullName}\n${local}` : `${r.fullName}\nNot cloned on this PC: click to clone`,
-          onclick: () => { closeCtx(); if (local) ghSetRepo(local); else ghClone({ url: r.cloneUrl, name: r.name }); },
+          class: `menu-item gh-repo${normPath(local) === normPath(G.cur) ? ' active' : ''}`, role: 'menuitem',
+          title: `${r.fullName}\n${local}`,
+          onclick: () => { closeCtx(); ghSetRepo(local); },
         },
         el('span', { class: `ic ${r.private ? 'lock' : 'repo'}`, 'aria-label': r.private ? 'Private' : 'Public' }),
-        el('span', { class: 'grow' }, el('span', { text: r.name }), local ? el('span', { class: 'sub', text: local }) : null),
-        local ? null : el('span', { class: 'tag', text: 'Clone' })));
+        el('span', { class: 'grow' }, el('span', { text: r.name }), el('span', { class: 'sub', text: local }))));
       }
     }
     return out;
@@ -5953,7 +5980,10 @@
   }
 
   function setProject(p) {
+    const swap = !A.solo && S.ui && normPath(p) !== normPath(S.project);
+    if (swap) saveShell(); // under the folder being left
     S.project = p || null;
+    if (swap) swapShell();
     if (!W.project) store.set('project', S.project);
     window.stage.window.setProject(S.project);
     setText($('#projectLabel'), S.project ? baseName(S.project) : 'All projects');
@@ -5961,6 +5991,23 @@
     closeProjectMenu();
     $('#stage').dataset.sig = '';
     select(S.selected);
+  }
+
+  // The folder changed in this window: its own tabs and layout replace the old folder's. A file with
+  // unsaved changes keeps its tab, so nothing is lost; the other old file tabs are closed.
+  function swapShell() {
+    const old = S.ui;
+    S.ui = loadShell();
+    for (const k of old.tabs) {
+      if (!isFileTab(k) || S.ui.tabs.includes(k)) continue;
+      const f = k.slice(FILE.length);
+      const d = E.docs.get(exKey(f));
+      if (d && d.dirty) S.ui.tabs.push(k); else disposeDoc(f);
+    }
+    saveShell();
+    $('#tabs').dataset.sig = '';
+    renderShell();
+    renderPanel();
   }
 
   // A folder chosen in the title-bar picker: a window on "All projects" takes it; a window that already
