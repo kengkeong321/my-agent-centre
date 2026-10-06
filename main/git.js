@@ -609,6 +609,47 @@ class Git {
     }, true);
   }
 
+  // Fetches every repository in paths, four at a time, for "Fetch origin" fetching all known repositories.
+  // exclude: the repository the page fetches itself. Folders that are gone, are not repositories or have
+  // no remote are skipped. → { ok, fetched: [repo], failed: [{ repo, error }], canceled }
+  async fetchMany(paths, { exclude } = {}) {
+    const run = { canceled: false, keys: new Set() };
+    this.many = this.many || new Set();
+    this.many.add(run);
+    try {
+      const skip = exclude ? await this.top(exclude) : null;
+      const tops = new Map();
+      for (const t of await Promise.all((Array.isArray(paths) ? paths : []).filter(Boolean).map((p) => this.top(p)))) {
+        if (t.ok && !(skip && skip.ok && skip.repo.toLowerCase() === t.repo.toLowerCase())) tops.set(t.repo.toLowerCase(), t.repo);
+      }
+      const todo = [];
+      for (const repo of tops.values()) if (await this.remoteOf(repo)) todo.push(repo);
+      const fetched = [];
+      const failed = [];
+      const worker = async () => {
+        while (todo.length && !run.canceled) {
+          const repo = todo.shift();
+          run.keys.add(repo.toLowerCase());
+          const r = await this.fetch(repo);
+          run.keys.delete(repo.toLowerCase());
+          if (r.ok) fetched.push(repo);
+          else if (r.error !== 'Canceled.') failed.push({ repo, error: r.error });
+        }
+      };
+      await Promise.all([1, 2, 3, 4].map(worker));
+      return { ok: true, fetched, failed, canceled: run.canceled };
+    } catch (e) { return { ok: false, error: e.message }; } finally { this.many.delete(run); }
+  }
+
+  // Stops every fetchMany: the running fetches are killed and the queued ones never start.
+  cancelMany() {
+    for (const run of this.many || []) {
+      run.canceled = true;
+      for (const k of run.keys) { const c = this.running.get(k); if (c) { c._canceled = true; c.kill(); } }
+    }
+    return { ok: true };
+  }
+
   // Pull merges unless the user's own git config says rebase (GitHub Desktop's default too).
   pull(repo, { onProgress } = {}) {
     return this.with(repo, async (top) => {

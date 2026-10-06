@@ -5395,14 +5395,47 @@
   }
   // Fetch / pull / push (push publishes a branch with no upstream). The button cancels while one runs.
   async function ghNet(op) {
+    if (op === 'fetch') { await ghFetchAll(); return; }
     const r = await ghOp(op, () => window.stage.git[op](G.cur), { quiet: (x) => x.rejected || x.conflict });
     if (!r) return;
     if (r.rejected) ghSay('The push was rejected: the remote has commits you do not have yet. Pull first, then push.', true);
     else if (r.conflict) ghSetView('changes');
     else if (r.ok && r.published) ghSay(`Published ${G.info && G.info.branch ? G.info.branch : 'the branch'}.`);
   }
+  // Every local repository the repository menu lists: the Explorer folder's, Recent, and the GitHub account's clones.
+  async function ghKnownRepos() {
+    const paths = [await ghAutoRepo(), ...G.repos];
+    await ghRemoteLoad(false, paths);
+    return [...new Set([...paths, ...Object.values(GR.local)].filter(Boolean))];
+  }
+  // Fetch fetches the open repository and, alongside it, every other repository the menu lists,
+  // so the menu's ↓ / ↑ pills are current. The button shows the open repository's progress and
+  // cancels all of them.
+  async function ghFetchAll() {
+    let others = [];
+    let many = null;
+    G.fetchCanceled = false;
+    const r = await ghOp('fetch', async () => {
+      const repo = G.cur;
+      const rest = ghKnownRepos().then((list) => {
+        others = list;
+        return G.fetchCanceled ? null : window.stage.git.fetchMany(list, { exclude: repo });
+      }).catch(() => null);
+      const [cur, m] = await Promise.all([window.stage.git.fetch(repo), rest]);
+      many = m;
+      return cur;
+    });
+    if (!r || !many || !many.ok) return;
+    await ghAbLoad(others);
+    if (!r.ok || many.canceled) return;
+    if (many.failed.length) {
+      const names = many.failed.map((f) => baseName(f.repo)).join(', ');
+      ghSay(`Could not fetch ${names}: ${many.failed[0].error}`, true);
+    } else if (many.fetched.length) ghSay(`Fetched ${many.fetched.length + 1} repositories.`);
+  }
   function ghSyncClick() {
-    if (G.busy === 'fetch' || G.busy === 'pull' || G.busy === 'push') { window.stage.git.cancel(G.cur); return; }
+    if (G.busy === 'fetch') { G.fetchCanceled = true; window.stage.git.cancel(G.cur); window.stage.git.cancelMany(); return; }
+    if (G.busy === 'pull' || G.busy === 'push') { window.stage.git.cancel(G.cur); return; }
     const s = ghSyncState();
     if (s.action) ghNet(s.action);
   }

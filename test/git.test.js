@@ -205,6 +205,22 @@ test('git commands on a scratch repository', { skip: !hasGit() && 'git not insta
     assert.ok((await g.fetch(dir)).ok);
     assert.ok((await g.pull(dir)).ok);
 
+    // Fetch many: the excluded repository, missing folders and repositories with no remote are skipped.
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), 'cas-git-clone-'));
+    const lone = fs.mkdtempSync(path.join(os.tmpdir(), 'cas-git-lone-'));
+    try {
+      execFileSync('git', ['clone', '-q', remoteDir, clone]);
+      execFileSync('git', ['init', '-q', lone]);
+      const m = await g.fetchMany([dir, clone, clone, lone, path.join(os.tmpdir(), 'cas-git-missing-x')], { exclude: dir });
+      assert.ok(m.ok, m.error);
+      assert.deepEqual(m.fetched.map((p) => p.toLowerCase()), [fs.realpathSync.native(clone).toLowerCase()]);
+      assert.deepEqual(m.failed, []);
+      assert.equal(m.canceled, false);
+    } finally {
+      fs.rmSync(clone, { recursive: true, force: true });
+      fs.rmSync(lone, { recursive: true, force: true });
+    }
+
     // Ignore.
     assert.ok((await g.ignore(dir, '*.log')).ok);
     assert.match(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), /^\*\.log$/m);

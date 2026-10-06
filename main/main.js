@@ -416,6 +416,8 @@ function registerIpc() {
   ipcMain.handle('git:revert', safe((repo, sha) => git.revert(repo, sha)));
   ipcMain.handle('git:init', safe((dir) => git.init(dir)));
   ipcMain.handle('git:cancel', safe((repo) => git.cancel(repo)));
+  ipcMain.handle('git:fetchMany', safe((paths, opts) => git.fetchMany(paths, opts || {})));
+  ipcMain.handle('git:cancelMany', safe(() => git.cancelMany()));
   ipcMain.handle('git:avatars', safe(async (emails) => ({ ok: true, map: await avatars.get(emails) })));
   for (const op of ['fetch', 'pull', 'push']) {
     ipcMain.handle(`git:${op}`, async (e, repo) => { try { return await git[op](repo, { onProgress: progressTo(e.sender, repo, op) }); } catch (err) { return { ok: false, error: err.message }; } });

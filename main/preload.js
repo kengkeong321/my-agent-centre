@@ -176,6 +176,8 @@ contextBridge.exposeInMainWorld('stage', {
     cancel: call('git:cancel'),
     avatars: call('git:avatars'),
     fetch: call('git:fetch'),
+    fetchMany: call('git:fetchMany'),
+    cancelMany: call('git:cancelMany'),
     pull: call('git:pull'),
     push: call('git:push'),
     clone: call('git:clone'),
