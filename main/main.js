@@ -250,6 +250,17 @@ function registerIpc() {
     }
   });
 
+  // Tab-strip button with no file or VS Code session: open the folder in VS Code, or just VS Code.
+  ipcMain.handle('vscode:open', async (_e, folder) => {
+    const v = folder ? folders.validate(folder) : null;
+    try {
+      await shell.openExternal(v && v.ok ? `vscode://file/${encodeURI(v.path.replace(/\\/g, '/'))}` : 'vscode://');
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: `Could not open VS Code: ${e.message}` };
+    }
+  });
+
   ipcMain.handle('page:zoom', (e, dir) => {
     const wc = e.sender; // the window that asked
     wc.setZoomLevel(dir === 'reset' ? 0 : Math.max(-3, Math.min(3, wc.getZoomLevel() + (dir === 'in' ? 0.5 : -0.5))));

@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('stage', {
   copy: call('clipboard:write'),
   paste: call('clipboard:read'),
   openVsSession: call('vscode:session'),
+  openVsCode: call('vscode:open'),
   agents: {
     open: call('agents:open'),
     onShow: on('agents:show'),

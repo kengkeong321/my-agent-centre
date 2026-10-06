@@ -290,15 +290,17 @@
     updateWorkLine(now);
   }
 
-  // Tab-strip "Open in VS Code": the active file tab, or the selected session (VS Code sessions with a
-  // folder only).
+  // Tab-strip "Open in VS Code": the active file tab, the selected VS Code session, else the current
+  // folder, else VS Code itself. Always enabled.
+  const vsFolder = () => S.project || ((S.selected && S.sessions.get(S.selected)) || {}).project || C.newFor || null;
   function renderOpenVs() {
     const file = S.ui && editorTab() === 'editor' ? S.ui.file : null;
     const s = S.selected && S.sessions.get(S.selected);
-    const can = !!file || !!(s && s.source === 'vscode' && s.project);
+    const sess = !!(s && s.source === 'vscode' && s.project);
     const b = $('#btnOpenVs');
-    if (b.disabled !== !can) b.disabled = !can;
-    b.title = file ? `Open ${baseName(file)} in VS Code` : can ? `Open this session in VS Code (${baseName(s.project)})` : 'Select a VS Code session to open it';
+    if (b.disabled) b.disabled = false;
+    const dir = vsFolder();
+    b.title = file ? `Open ${baseName(file)} in VS Code` : sess ? `Open this session in VS Code (${baseName(s.project)})` : dir ? `Open ${baseName(dir)} in VS Code` : 'Open VS Code';
   }
 
   function renderSessionList(list, now) {
@@ -6191,7 +6193,8 @@
     $('#btnOpenVs').addEventListener('click', () => {
       if (S.ui && editorTab() === 'editor' && S.ui.file) { openVsPath(S.ui.file); return; }
       const s = S.selected && S.sessions.get(S.selected);
-      if (s) openInVsCode(s);
+      if (s && s.source === 'vscode' && s.project) { openInVsCode(s); return; }
+      window.stage.openVsCode(vsFolder()).then((r) => { if (!r || !r.ok) showBanner((r && r.error) || 'Could not open VS Code.'); });
     });
     $('#btnSettings').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -6420,6 +6423,12 @@
     if (W.newSession && W.project && !A.solo) startNewIn(W.project);
     // Opened from a sessions-menu row in another folder (?session=<key>): start on that session.
     if (W.session && !A.solo) { select(W.session); showChatTab(); }
+    // Reopened with nothing open: land on the New session screen for the window's folder,
+    // else the folder of the most recently active session.
+    if (!A.mode && !A.solo && !C.newFor && !S.selected && S.ui && S.ui.tab === 'chat') {
+      const f = S.project || (recentFolders()[0] || {}).path;
+      if (f) startNewIn(f);
+    }
     renderPanel();
     initUsage();
     dirty();
