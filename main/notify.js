@@ -1,7 +1,9 @@
 // Windows toasts when a session finishes a turn, needs an answer, or fails, while the window is in the
 // background. Watched sessions (VS Code, CLI, SDK) come from transcript events; chats this app runs also
 // report approvals and SDK errors directly. One toast per session per change of state.
-const { Notification } = require('electron');
+// Each toast belongs to the window showing that session's folder: only that window's focus hides it,
+// only that window's taskbar button flashes, and a click brings that window up on the session.
+const { Notification: ElectronNotification } = require('electron');
 
 const KINDS = {
   done: { pref: 'done', title: 'Claude finished' },
@@ -10,11 +12,15 @@ const KINDS = {
 };
 
 class Notifier {
-  // getConfig: () => config.notify defaults; getWindow: () => BrowserWindow;
+  // getConfig: () => config.notify defaults; ownerWindow: (project) => BrowserWindow | null, the window
+  // showing that folder; showSession: (key, project) brings a window up on a session;
   // sessionInfo: (sessionId) => { source, title, project } | null; icon: path for the toast.
-  constructor({ getConfig, getWindow, sessionInfo, icon }) {
+  // Notification is injectable for tests.
+  constructor({ getConfig, ownerWindow, showSession, sessionInfo, icon, Notification = ElectronNotification }) {
     this.getConfig = getConfig;
-    this.getWindow = getWindow;
+    this.ownerWindow = ownerWindow;
+    this.showSession = showSession;
+    this.Notification = Notification;
     this.sessionInfo = sessionInfo;
     this.icon = icon;
     this.prefs = {};
@@ -64,28 +70,31 @@ class Notifier {
   show(sessionId, kind, detail, fallback) {
     const o = this.opts();
     const k = KINDS[kind];
-    if (!k || !o[k.pref] || !Notification.isSupported()) return;
-    const win = this.getWindow();
-    if (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) return;
+    const N = this.Notification;
+    if (!k || !o[k.pref] || !N || !N.isSupported()) return;
     const info = this.sessionInfo(sessionId) || fallback || {};
+    const live = (w) => (w && !w.isDestroyed() ? w : null);
+    const owner = live(this.ownerWindow(info.project));
+    if (owner && owner.isVisible() && owner.isFocused()) return;
     const where = info.title || (info.project ? info.project.split(/[\\/]/).filter(Boolean).pop() : '') || 'Session';
     const body = [where, String(detail || '').replace(/\s+/g, ' ').trim().slice(0, 180)].filter(Boolean).join('\n');
-    const n = new Notification({ title: k.title, body, icon: this.icon, silent: !o.sound });
+    const n = new N({ title: k.title, body, icon: this.icon, silent: !o.sound });
     this.shown.add(n);
     const forget = () => this.shown.delete(n);
     n.on('click', () => {
       forget();
-      const w = this.getWindow();
-      if (!w || w.isDestroyed()) return;
+      if (info.source) { this.showSession(`${info.source}|${sessionId}`, info.project); return; }
+      // No session key to select: just bring up the window that owns the folder, if one still does.
+      const w = live(this.ownerWindow(info.project));
+      if (!w) return;
       if (w.isMinimized()) w.restore();
       w.show();
       w.focus();
-      if (info.source) w.webContents.send('stage:focus-session', { key: `${info.source}|${sessionId}`, sessionId });
     });
     n.on('close', forget);
     n.on('failed', forget);
     n.show();
-    if (win && !win.isDestroyed()) win.flashFrame(true);
+    if (owner) owner.flashFrame(true);
   }
 }
 

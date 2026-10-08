@@ -1,5 +1,8 @@
 // One transcript record -> agent state changes, plus the tool-input preview the activity pane shows.
 const { clip } = require('./classify');
+// Record facts (prompt, spawn, tool results, text) and the prompt cut lengths live in record-facts.js;
+// they are re-exported below under their old names for transcript.js and the watcher.
+const { textOf, toolResultsOf, promptOf, cut, spawnOf, isSpawnTool, panePromptOf, AGENT_PROMPT_MAX } = require('./record-facts');
 
 function newSessionState() {
   // owner: tool_use id -> agent that issued it; spawns: Agent tool_use id -> what it asked for;
@@ -15,25 +18,6 @@ function stable(v) {
   return JSON.stringify(v === undefined ? null : v);
 }
 const sigOf = (name, input) => `${name}|${stable(input || {})}`;
-
-function textOf(content) {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) return content.map((c) => (c && c.type === 'text' ? c.text : '')).join(' ');
-  return '';
-}
-
-// Record rules shared by the live interpreter and the transcript (transcript.js): the tool results a
-// user record carries, and its prompt text when it is a prompt the person actually typed.
-function toolResultsOf(rec) {
-  const c = rec.message && rec.message.content;
-  return Array.isArray(c) ? c.filter((b) => b && b.type === 'tool_result') : [];
-}
-
-function promptOf(rec) {
-  if (rec.type !== 'user' || rec.isMeta || toolResultsOf(rec).length) return null;
-  const t = textOf(rec.message && rec.message.content).trim();
-  return t && !t.startsWith('<') ? t : null;
-}
 
 const INTERRUPTED = /^\[Request interrupted/;
 
@@ -54,13 +38,8 @@ function interpret(sess, agentId, rec, classify) {
         const input = c.input || {};
         sess.owner.set(c.id, agentId);
         sess.tools.set(c.id, sigOf(c.name, input));
-        if (c.name === 'Agent' || c.name === 'Task') {
-          sess.spawns.set(c.id, {
-            agentType: input.subagent_type || 'general-purpose',
-            label: input.description || input.name || '',
-            prompt: typeof input.prompt === 'string' ? cut(input.prompt, 4000) : '',
-          });
-        }
+        const spawn = spawnOf(c);
+        if (spawn) sess.spawns.set(c.id, spawn);
         const r = classify(c.name, input);
         const ch = { agentId, state: r.state, detail: r.detail, tool: c.name, toolUseId: c.id };
         // A message to a teammate: the office shows it as a chat bubble from the sender to the receiver.
@@ -87,18 +66,13 @@ function interpret(sess, agentId, rec, classify) {
     if (!t) return out;
     if (INTERRUPTED.test(t)) out.push({ agentId, state: 'done', detail: 'Interrupted' });
     // text: the whole prompt (a subagent's first one is the task it was given), for the office's pop-up.
-    else out.push({ agentId, state: 'thinking', detail: clip(t, 140), prompt: true, text: cut(t, 4000) });
+    else out.push({ agentId, state: 'thinking', detail: clip(t, 140), prompt: true, text: cut(t, AGENT_PROMPT_MAX) });
   }
   return out;
 }
 
 // Readable body for a tool call: the diff, the file written, the command run, or the raw input.
-// Line breaks are kept (unlike clip) so diffs and file bodies stay readable.
-function cut(s, n) {
-  s = String(s || '');
-  return s.length > n ? s.slice(0, n) + '\n…' : s;
-}
-
+// Line breaks are kept (cut, unlike clip) so diffs and file bodies stay readable.
 function previewOf(name, input) {
   input = input || {};
   if (name === 'Edit' || name === 'MultiEdit') {
@@ -119,8 +93,8 @@ function viewOf(name, input) {
   input = input || {};
   if (CODE_TOOLS.includes(name)) return { type: 'code', text: previewOf(name, input) };
   if (name === 'ExitPlanMode') return { type: 'md', text: cut(input.plan, 12000) };
-  if (name === 'Agent' || name === 'Task') {
-    return { type: 'md', title: [input.subagent_type, input.description].filter(Boolean).join(' · '), text: cut(input.prompt, 6000) };
+  if (isSpawnTool(name)) {
+    return { type: 'md', title: [input.subagent_type, input.description].filter(Boolean).join(' · '), text: panePromptOf(input) };
   }
   if (name === 'TodoWrite' && Array.isArray(input.todos)) {
     return { type: 'todos', items: input.todos.map((t) => ({ text: t.content || t.activeForm || '', status: t.status || 'pending' })) };

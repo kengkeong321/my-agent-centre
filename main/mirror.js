@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, execFileSync, execFile } = require('child_process');
 const { EventEmitter } = require('events');
-const { SAFE_ARG, sdkAdb } = require('./flutter');
+const { SAFE_ARG, sdkAdb, ensureAdbServer } = require('./flutter');
 
 const WIN = process.platform === 'win32';
 const INSTALL_HINT = 'scrcpy was not found. Install it with: winget install Genymobile.scrcpy';
@@ -46,11 +46,14 @@ class Mirror extends EventEmitter {
 
   running() { return [...this.procs.keys()]; }
 
-  start(deviceId, name) {
+  async start(deviceId, name) {
     if (!deviceId || !SAFE_ARG.test(deviceId)) return { ok: false, error: 'Pick an Android device first.' };
     if (this.procs.has(deviceId)) return { ok: true, already: true };
     const exe = this.find();
     if (!exe) return { ok: false, error: INSTALL_HINT };
+    // Stop kills scrcpy's whole tree, so the adb server must not be one of its children.
+    await ensureAdbServer();
+    if (this.procs.has(deviceId)) return { ok: true, already: true };
     const env = { ...process.env };
     const adb = sdkAdb();
     if (adb) env.ADB = adb;

@@ -2,7 +2,7 @@
 //
 // Claude Code's PermissionRequest hook of type "http" POSTs every permission prompt (plan approval,
 // AskUserQuestion, tool permissions) of the session that raised it to this server, and the HTTP response
-// is the answer. Each request is held as an entry in Chats.asks, so the page shows the same cards and
+// is the answer. Each request is held in Approvals (main/approvals.js), so the page shows the same cards and
 // buttons it shows for chats this app runs; reply() ends the response with the decision, "release" ends
 // it with {} so the host carries on with its own prompt. The host runs the hook and its own prompt side
 // by side and takes the first answer; a prompt answered in the host is dropped here once the transcript
@@ -44,11 +44,13 @@ function end(res, code, body) {
 
 // ───── Bridge ────────────────────────────────────────────────────
 class Bridge extends EventEmitter {
-  // userDir: where bridge.json (port + token) lives; chats: the Chats instance whose asks map holds the
-  // prompts; getConfig: () => config (its "bridge" block); version: app version for /health.
-  constructor({ userDir, chats, getConfig, version }) {
+  // userDir: where bridge.json (port + token) lives; chats: the Chats instance (chats this app runs are
+  // left to canUseTool); approvals: the Approvals that holds the prompts, chats.approvals unless given;
+  // getConfig: () => config (its "bridge" block); version: app version for /health.
+  constructor({ userDir, chats, approvals, getConfig, version }) {
     super();
     this.chats = chats;
+    this.approvals = approvals || chats.approvals;
     this.getConfig = getConfig;
     this.version = version;
     this.settingsPath = path.join(os.homedir(), '.claude', 'settings.json');
@@ -119,7 +121,7 @@ class Bridge extends EventEmitter {
   stop() {
     for (const reqId of [...this.holds.keys()]) {
       this.finish(reqId, null);
-      this.chats.cancel(reqId);
+      this.approvals.cancel(reqId);
     }
     if (this.server) {
       try { this.server.close(); } catch { /* already closed */ }
@@ -173,10 +175,10 @@ class Bridge extends EventEmitter {
     const tool = p.tool_name;
     const input = p.tool_input && typeof p.tool_input === 'object' ? p.tool_input : {};
     // The same prompt posted again (the host retried) replaces the one still held.
-    for (const [old] of this.chats.bridgeAsks(sessionId, [sigOf(tool, input)])) this.release(old);
+    for (const [old] of this.approvals.bridgeAsks(sessionId, [sigOf(tool, input)])) this.release(old);
     const hold = { res, done: false, timers: [] };
     const suggestions = Array.isArray(p.permission_suggestions) ? p.permission_suggestions.filter((s) => s && typeof s.type === 'string') : [];
-    const reqId = this.chats.hold({
+    const reqId = this.approvals.hold({
       sessionId, tool, input, suggestions,
       resolve: (result) => this.finish(reqId, result),
       release: () => this.finish(reqId, null),
@@ -198,7 +200,7 @@ class Bridge extends EventEmitter {
       hold.done = true;
       this.clear(hold);
       this.holds.delete(reqId);
-      this.chats.cancel(reqId);
+      this.approvals.cancel(reqId);
     });
   }
 
@@ -214,8 +216,7 @@ class Bridge extends EventEmitter {
   }
 
   release(reqId) {
-    const a = this.chats.asks.get(reqId);
-    if (a && a.release) this.chats.reply({ reqId, decision: 'release' });
+    this.approvals.release(reqId);
   }
 
   clear(h) {
@@ -225,11 +226,11 @@ class Bridge extends EventEmitter {
 
   // The transcript showed the prompt's tool running (answered in the host) or the turn interrupted.
   onToolResult({ sessionId, sigs }) {
-    for (const [reqId] of this.chats.bridgeAsks(sessionId, sigs)) { this.finish(reqId, null); this.chats.cancel(reqId); }
+    for (const [reqId] of this.approvals.bridgeAsks(sessionId, sigs)) { this.finish(reqId, null); this.approvals.cancel(reqId); }
   }
 
   onInterrupted({ sessionId }) {
-    for (const [reqId] of this.chats.bridgeAsks(sessionId)) { this.finish(reqId, null); this.chats.cancel(reqId); }
+    for (const [reqId] of this.approvals.bridgeAsks(sessionId)) { this.finish(reqId, null); this.approvals.cancel(reqId); }
   }
   // ─────────────────────────────────────────────────────────
 

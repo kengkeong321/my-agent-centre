@@ -1,8 +1,12 @@
 // GithubRepos: every repository a GitHub account can reach, for the GitHub window's repository menu
-// (grouped by owner the way GitHub Desktop shows them). There is no sign-in of its own: the token comes
+// (grouped by owner the way GitHub Desktop shows them), and which of them are cloned on this PC
+// (localMap). There is no sign-in of its own: the token comes
 // from Git Credential Manager, which already holds it for git push / pull. The token stays in this
 // process; the page only ever sees repository names and URLs.
+const fs = require('fs');
+const path = require('path');
 const { spawn } = require('child_process');
+const { Git, webUrl } = require('./git');
 
 const API = 'https://api.github.com';
 const TIMEOUT_MS = 15 * 1000;
@@ -82,11 +86,12 @@ async function gcmToken(login) {
 
 class GithubRepos {
   // fetch: Electron's net.fetch (system proxy). listAccounts / getToken default to Git Credential
-  // Manager; tests pass their own.
-  constructor({ fetch, listAccounts = gcmAccounts, getToken = gcmToken }) {
+  // Manager; tests pass their own. git: the Git (main/git.js) localMap asks about worktrees.
+  constructor({ fetch, listAccounts = gcmAccounts, getToken = gcmToken, git = new Git() }) {
     this.fetch = fetch;
     this.listAccounts = listAccounts;
     this.getToken = getToken;
+    this.git = git;
     this.cache = new Map(); // login -> { at, value }
     this.inflight = new Map(); // login -> promise
   }
@@ -113,6 +118,52 @@ class GithubRepos {
     }).finally(() => this.inflight.delete(key));
     this.inflight.set(key, p);
     return p;
+  }
+
+  // The repository menu's request { login, force } for list().
+  repos(req) {
+    const r = req || {};
+    return this.list(r.login, { force: !!r.force });
+  }
+
+  // Which GitHub repositories are already cloned here. paths: known local repositories. Their sibling
+  // folders and cloneDir's sub-folders are checked too, since clones usually sit side by side
+  // (Downloads\repoA, Downloads\repoB).
+  // Answers { ok, map: { 'owner/repo' (lower case): local path } } from each folder's origin URL.
+  async localMap({ paths, cloneDir } = {}) {
+    const set = new Map();
+    const add = (p) => { if (p && typeof p === 'string') set.set(path.resolve(p).toLowerCase(), path.resolve(p)); };
+    const known = (Array.isArray(paths) ? paths : []).filter((p) => p && typeof p === 'string').slice(0, 200);
+    known.forEach(add);
+    const dirs = new Map();
+    for (const d of [cloneDir, ...known.map((p) => path.dirname(path.resolve(p)))]) if (d && typeof d === 'string') dirs.set(path.resolve(d).toLowerCase(), path.resolve(d));
+    for (const dir of [...dirs.values()].slice(0, 30)) {
+      try {
+        for (const d of fs.readdirSync(dir, { withFileTypes: true }).slice(0, 300)) {
+          if (d.isDirectory() && fs.existsSync(path.join(dir, d.name, '.git'))) add(path.join(dir, d.name));
+        }
+      } catch { /* folder gone */ }
+    }
+    // origin's URL straight from .git/config (no git process per folder); git itself for worktrees.
+    const originOf = async (p) => {
+      try {
+        const cfg = fs.readFileSync(path.join(p, '.git', 'config'), 'utf8');
+        const sec = /\[remote\s+"origin"\]([^[]*)/i.exec(cfg);
+        const u = sec && /^\s*url\s*=\s*(.+?)\s*$/im.exec(sec[1]);
+        return u ? u[1] : null;
+      } catch {
+        const r = await this.git.run(p, ['config', '--get', 'remote.origin.url']);
+        return r.code === 0 ? r.stdout.trim() : null;
+      }
+    };
+    const map = {};
+    await Promise.all([...set.values()].map(async (p) => {
+      if (!fs.existsSync(p)) return;
+      const web = webUrl(await originOf(p));
+      const m = web && /^https:\/\/github\.com\/([^/]+\/[^/]+)$/i.exec(web);
+      if (m && !map[m[1].toLowerCase()]) map[m[1].toLowerCase()] = p;
+    }));
+    return { ok: true, map };
   }
 
   async load(login) {

@@ -268,3 +268,45 @@ test('a merge resolved to one side commits with no files left', { skip: !hasGit(
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('pull many fast-forwards clean clones and skips the rest', { skip: !hasGit() && 'git not installed' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cas-git-pullmany-'));
+  const g = new Git({ trash: async () => {} });
+  const at = (d) => (...a) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...a], { cwd: d, encoding: 'utf8' });
+  const p = (n) => path.join(root, n);
+  const real = (n) => fs.realpathSync.native(p(n)).toLowerCase();
+  const commit = (d, n, t) => { fs.writeFileSync(path.join(d, n), t); at(d)('add', '-A'); at(d)('commit', '-qm', t); };
+  try {
+    execFileSync('git', ['init', '--bare', '-q', '-b', 'main', p('origin.git')]);
+    fs.mkdirSync(p('seed'));
+    at(p('seed'))('init', '-q', '-b', 'main');
+    commit(p('seed'), 'a.txt', 'one\n');
+    at(p('seed'))('remote', 'add', 'origin', p('origin.git'));
+    at(p('seed'))('push', '-q', '-u', 'origin', 'main');
+    for (const n of ['ff', 'dirty', 'diverged', 'branch']) execFileSync('git', ['clone', '-q', p('origin.git'), p(n)]);
+    at(p('branch'))('switch', '-qc', 'local-only');
+    commit(p('seed'), 'b.txt', 'two\n');
+    commit(p('seed'), 'c.txt', 'three\n');
+    at(p('seed'))('push', '-q');
+    execFileSync('git', ['clone', '-q', p('origin.git'), p('current')]);
+    fs.writeFileSync(p('dirty/a.txt'), 'changed\n');
+    commit(p('diverged'), 'd.txt', 'mine\n');
+    fs.mkdirSync(p('plain'));
+
+    const r = await g.pullMany([p('ff'), p('ff'), p('dirty'), p('current'), p('branch'), p('diverged'), p('plain')]);
+    assert.ok(r.ok, r.error);
+    assert.deepEqual(r.failed, []);
+    assert.equal(r.canceled, false);
+    assert.deepEqual(r.pulled.map((x) => [x.repo.toLowerCase(), x.commits]), [[real('ff'), 2]]);
+    assert.equal(fs.readFileSync(p('ff/c.txt'), 'utf8').trim(), 'three');
+    const reasons = Object.fromEntries(r.skipped.map((x) => [fs.realpathSync.native(x.repo).toLowerCase(), x.reason]));
+    assert.deepEqual(reasons, {
+      [real('dirty')]: 'uncommitted changes', [real('current')]: 'up to date', [real('branch')]: 'no upstream',
+      [real('diverged')]: 'diverged', [real('plain')]: 'not a repository',
+    });
+    assert.equal(fs.readFileSync(p('dirty/a.txt'), 'utf8'), 'changed\n');
+    assert.equal(fs.existsSync(p('diverged/c.txt')), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

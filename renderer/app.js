@@ -25,8 +25,25 @@
     get(k, d) { try { const v = localStorage.getItem('cas.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem('cas.' + k, JSON.stringify(v)); } catch { /* storage blocked */ } },
   };
-  const normPath = (p) => String(p || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
-  const baseName = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || String(p || '');
+  // Folder identity lives in lib/paths.js (window.Paths), shared with the main process and the tests.
+  const normPath = Paths.norm;
+  const baseName = Paths.base;
+  // The window's title, as its kind builds it (lib/window-kind.js): the folder for a main window, the
+  // selected session for Agents, the repository for GitHub. changed: 'project' | 'session' | 'repo', what
+  // just changed; only the kind whose title follows that change sets it (K.titleFollows), so a window
+  // keeps the page's <title> until then. Getters: the kind reads only what it needs.
+  function showTitle(changed) {
+    if (changed !== K.titleFollows) return;
+    const t = K.title({
+      project: S.project,
+      get sessionTitle() { const s = S.selected && S.sessions.get(S.selected); return s ? sTitle(s) : null; },
+      get repo() { return G.cur; },
+    });
+    document.title = t;
+    if (!K.titleBar) return;
+    const tb = document.querySelector('.tb-title');
+    if (tb) { setText(tb, t); tb.title = S.project || ''; }
+  }
   function fmtDur(ms) {
     const s = Math.max(0, Math.floor(ms / 1000));
     if (s < 60) return `${s}s`;
@@ -93,29 +110,30 @@
     { id: 'sdk', label: 'SDK' },
   ];
 
+  // The window kind (lib/window-kind.js): main, folder, agents or github, with every per-kind fact
+  // (body class, panels, fixed layout, shell and folder persistence, title) described once there.
+  const K = WindowKind.fromSearch(location.search);
   // Agents mode: this page runs in the separate Agents window (?view=agents&session=key) and shows
   // only the Agents panel. It never writes the shell state the main window relies on.
   // GitHub mode (gh): the separate GitHub window (?view=github&project=folder), showing only the GitHub
   // view. solo: either single-view window — no activity bar, tabs, dock or saved shell state.
-  const A = (() => {
-    const q = new URLSearchParams(location.search);
-    const mode = q.get('view') === 'agents', gh = q.get('view') === 'github';
-    return { mode, gh, solo: mode || gh, key: q.get('session') || null };
-  })();
+  const A = { mode: K.id === 'agents', gh: K.id === 'github', solo: K.solo, key: K.session };
   // Set now, not in boot(): these windows have no title bar, and it must not show for a frame.
-  if (A.mode) document.body.classList.add('agents-window');
-  if (A.gh) document.body.classList.add('github-window');
+  if (K.bodyClass) document.body.classList.add(K.bodyClass);
   // Folder window: a further main window opened on one folder (?project=path) from the title-bar picker.
   // It starts on that folder and never saves its filter, so the primary window restores its own.
-  const W = (() => { const q = new URLSearchParams(location.search); return { project: q.get('project') || null, newSession: q.get('new') === '1', session: q.get('session') || null }; })();
+  const W = { project: K.project, newSession: K.newSession, session: K.session };
 
   const S = {
     info: null,
     cfg: null,
     sessions: new Map(),
     selected: null,
-    project: W.project || store.get('project', null),
-    sources: new Set(store.get('sources', ['vscode', 'cli'])),
+    // Agents / GitHub windows start on the folder they were opened for (?project=), never on the
+    // primary window's saved filter: that is what kept the Agents window on one folder.
+    project: W.project || (K.remembersFolder ? store.get('project', null) : null),
+    // Sessions this app starts are 'sdk'; they are part of the history too (once added to an older saved filter).
+    sources: new Set((() => { const v = store.get('sources', ['vscode', 'cli', 'sdk']); if (!store.get('sources.sdk', false)) { store.set('sources.sdk', true); if (!v.includes('sdk')) v.push('sdk'); store.set('sources', v); } return v; })()),
     search: '',
     // stick: the chat pane follows the newest item until the user scrolls up.
     activity: { key: null, view: null, timer: null, busy: false, again: false, open: new Set(), plans: [], sql: [], model: null, stick: true, work: null },
@@ -154,22 +172,18 @@
     const d = S.cfg.states[name];
     return d || { label: name, color: hashColor(name), prop: 'dots', anim: 'bob', eyes: 'open' };
   }
-  const isActiveState = (name) => stateDef(name).active !== false && name !== 'waiting';
+  // The session rules live in lib/session-model.js (window.SessionModel); the functions below with the
+  // old names gather this page's state into its inputs. sm(now) is that input: config, the held asks,
+  // the inactive marks (read from storage only when a rule needs them) and the time.
+  const sm = (now) => ({ cfg: S.cfg, asks: C.asks, get marks() { return store.get('inactiveSessions', {}); }, now });
+  const isActiveState = (name) => SessionModel.isActiveState(S.cfg, name);
   const agentInfo = (type) => (S.cfg.agents || {})[type] || {};
   const bodyColor = (type) => agentInfo(type).color || hashColor(type || 'agent');
   const badgeOf = (a) => agentInfo(a.agentType).badge || (a.id === 'main' ? 'Lead' : a.agentType || 'Agent');
 
-  function upsertSession(ev) {
-    const key = `${ev.source}|${ev.sessionId}`;
-    let s = S.sessions.get(key);
-    if (!s) {
-      s = { key, source: ev.source, sessionId: ev.sessionId, agents: new Map(), lastTs: 0 };
-      S.sessions.set(key, s);
-    }
-    for (const f of ['projectKey', 'project', 'title']) if (ev[f]) s[f] = ev[f];
-    if (ev.ts && ev.ts > s.lastTs) s.lastTs = ev.ts;
-    return s;
-  }
+  const sTitle = (s) => s.title || s.firstPrompt || 'Untitled session';
+  // Merges a watcher event into S.sessions (dormant / replay, latest timestamp): SessionModel.upsertSession.
+  function upsertSession(ev) { return SessionModel.upsertSession(S.sessions, ev); }
 
   function onAgent(ev) {
     const s = upsertSession(ev);
@@ -201,38 +215,13 @@
   // because a pending permission prompt in VS Code never reaches the transcript.
   // Thinking is exempt until staleMinutes: a long think or reply writes nothing until it finishes,
   // and a permission prompt only follows a tool call, never a think.
-  function display(s, a, now) {
-    // A prompt this app holds for this agent — its own chat's, or one bridged from VS Code / a
-    // terminal — is "needs you" however quiet the transcript is.
-    const held = heldFor(s.sessionId, a.id);
-    if (held) return { state: 'needs-you', detail: `${held.tool} — answer in the chat panel` };
-    const ui = S.cfg.ui;
-    const quiet = now - a.ts;
-    const staleMs = (ui.staleMinutes || 30) * 60000;
-    const limit = a.state === 'thinking' ? staleMs : (ui.idleSeconds || 20) * 1000;
-    // A question or plan approval left unanswered in VS Code / a terminal (or answered without a newer
-    // event reaching the watcher) would otherwise keep the session "asking" forever and lock the chat.
-    if (a.state === 'needs-you' && quiet > staleMs && !pendingFor(s.sessionId)) {
-      return { state: 'waiting', detail: 'Asleep — the question was not answered here' };
-    }
-    if (isActiveState(a.state) && a.state !== 'needs-you' && quiet > limit) {
-      const stale = quiet > staleMs;
-      return {
-        state: 'waiting',
-        detail: stale ? 'Asleep — no activity for a long time'
-          : a.tool ? `Quiet — waiting for approval, or a slow ${a.tool}?` : 'Quiet — no new activity',
-      };
-    }
-    return { state: a.state, detail: a.detail };
-  }
+  // A held prompt makes an agent "needs you"; staleMinutes / idleSeconds turn quiet agents "waiting".
+  function display(s, a, now) { return SessionModel.display(sm(now), s, a); }
 
   // A session marked inactive from its right-click menu draws as idle until newer activity arrives.
   // Only the drawing changes: composeMode still reads rawStatus, so a busy session is never sent to twice.
-  function sessionStatus(s, now) {
-    const st = rawStatus(s, now);
-    return st === 'live' && isMarkedInactive(s) ? 'idle' : st;
-  }
-  const isMarkedInactive = (s) => (store.get('inactiveSessions', {})[s.key] || -1) >= s.lastTs;
+  function sessionStatus(s, now) { return SessionModel.sessionStatus(sm(now), s); }
+  const isMarkedInactive = (s) => SessionModel.isMarkedInactive(store.get('inactiveSessions', {}), s);
   function markInactive(key, on) {
     const s = S.sessions.get(key);
     const marks = { ...store.get('inactiveSessions', {}) };
@@ -242,34 +231,16 @@
     dirty();
   }
 
-  function rawStatus(s, now) {
-    if (pendingFor(s.sessionId)) return 'ask';
-    let live = false;
-    for (const a of s.agents.values()) {
-      const d = display(s, a, now);
-      if (d.state === 'needs-you') return 'ask';
-      if (isActiveState(d.state)) live = true;
-    }
-    return live ? 'live' : 'idle';
-  }
+  // 'ask' | 'live' | 'idle', ignoring inactive marks.
+  function rawStatus(s, now) { return SessionModel.rawStatus(sm(now), s); }
 
   // A window opened on one folder shows only that folder's sessions, its tabs included (the tab list is shared by every window).
-  const inProject = (s) => !S.project || normPath(s.project) === normPath(S.project);
+  const inProject = (s) => SessionModel.inProject(S.project, s);
   const tabSession = (k) => { const s = S.sessions.get(k); return !!s && inProject(s); };
 
+  // The sessions list for the source / folder / search filters: asking, then live, then idle, newest first.
   function visibleSessions(now) {
-    const q = S.search.trim().toLowerCase();
-    const out = [];
-    for (const s of S.sessions.values()) {
-      if (!S.sources.has(s.source)) continue;
-      if (!inProject(s)) continue;
-      if (q && !`${s.title || ''} ${s.project || ''}`.toLowerCase().includes(q)) continue;
-      const status = sessionStatus(s, now);
-      out.push({ s, status });
-    }
-    const rank = { ask: 0, live: 1, idle: 2 };
-    out.sort((x, y) => rank[x.status] - rank[y.status] || y.s.lastTs - x.s.lastTs);
-    return out;
+    return SessionModel.visibleSessions(sm(now), S.sessions, { sources: S.sources, project: S.project, search: S.search });
   }
   // ─────────────────────────────────────────────────────────
 
@@ -292,6 +263,8 @@
 
   // Tab-strip "Open in VS Code": the active file tab, the selected VS Code session, else the current
   // folder, else VS Code itself. Always enabled.
+  // Current-folder precedence here: project filter → selected session's folder → pending new-session
+  // folder (C.newFor). Same effective order as openAgents; explorerRoot and pickNewCwd differ.
   const vsFolder = () => S.project || ((S.selected && S.sessions.get(S.selected)) || {}).project || C.newFor || null;
   function renderOpenVs() {
     const file = S.ui && editorTab() === 'editor' ? S.ui.file : null;
@@ -306,9 +279,13 @@
   function renderSessionList(list, now) {
     const box = $('#sessionList');
     if (!list.length) {
-      box.replaceChildren(el('div', { class: 'empty', text: S.sessions.size ? 'No sessions match these filters.' : 'No Claude sessions in the last few hours yet.' }));
+      box.replaceChildren(el('div', { class: 'empty', text: S.sessions.size ? 'No sessions match these filters.' : 'No Claude sessions yet.' }));
       return;
     }
+    // The whole history is listed now; draw the newest part and grow on request.
+    const limit = S.listLimit || 80;
+    const all = list;
+    if (list.length > limit) list = list.slice(0, limit);
     // One row per session: status dot, title, folder, age. Clicking opens it as a tab and closes the pop-up.
     sync(box, list, (it) => it.s.key, () => {
       const b = el('button', {
@@ -324,7 +301,7 @@
       const dot = node.querySelector('.dot');
       toggle(dot, 'on', it.status === 'live');
       toggle(dot, 'ask', it.status === 'ask');
-      setText(node.querySelector('.title'), s.title || 'Untitled session');
+      setText(node.querySelector('.title'), sTitle(s));
       const appr = node.querySelector('.appr');
       const waiting = pendingFor(s.sessionId);
       if (appr.hidden !== !waiting) appr.hidden = !waiting;
@@ -333,6 +310,12 @@
       setText(node.querySelector('.age'), ago(s.lastTs));
       node.title = `${s.project || ''}${s.project ? ' · ' : ''}${(SOURCES.find((x) => x.id === s.source) || { label: s.source }).label} · ${timeAgo(s.lastTs)}`;
     });
+    if (all.length > list.length) {
+      box.append(el('button', {
+        class: 'session-more', 'data-k': '__more',
+        onclick: (e) => { e.stopPropagation(); S.listLimit = limit + 100; renderSessionList(all, Date.now()); },
+      }, `Show ${Math.min(100, all.length - list.length)} more · ${all.length - list.length} older`));
+    }
   }
 
   // A row from another folder than the one on screen (the window's folder, else the open session's or the
@@ -397,7 +380,7 @@
 
   const PANELS = {
     chat: { label: () => 'Claude Code', icon: 'claude', where: 'tab' },
-    agents: { label: () => 'Agents', icon: 'agents', where: 'tab', visible: () => A.mode }, // shown only in the Agents window
+    agents: { label: () => 'Agents', icon: 'agents', where: 'tab', visible: () => K.panels.agents }, // shown only in the Agents window
     // A file opened from the Explorer: one Monaco editor behind every file tab (see Editor).
     editor: { label: () => 'Editor', icon: 'doc', where: 'tab', visible: () => fileTabs().length > 0 },
     // Plan and SQL open as pop-ups from the buttons in the chat's title row.
@@ -409,9 +392,9 @@
     activity: { label: () => 'Activity', icon: 'pulse', where: 'dock' },
     flutter: { label: () => 'Flutter', icon: 'phone', where: 'dock' },
     // Shells in the bottom panel (see Terminal); the Agents window has none.
-    terminal: { label: () => 'Terminal', icon: 'terminal', where: 'dock', visible: () => !A.solo },
+    terminal: { label: () => 'Terminal', icon: 'terminal', where: 'dock', visible: () => K.panels.terminal },
     // The GitHub view (see GitHub): shown only in the GitHub window, which its activity-bar icon opens.
-    github: { label: () => 'GitHub', icon: 'github', where: 'tab', visible: () => A.gh },
+    github: { label: () => 'GitHub', icon: 'github', where: 'tab', visible: () => K.panels.github },
   };
 
   // side: the view in the side panel. dock/docks: the bottom panel's shown tab and its open tabs in strip
@@ -424,28 +407,13 @@
   // keeping only the file tabs inside that folder. A saved choice that no longer exists falls back to the default.
   const shellKey = () => (S.project ? `shell:${normPath(S.project)}` : 'shell');
   function loadShell() {
-    if (A.mode) return { side: 'explorer', sideOpen: false, dock: 'activity', docks: [], dockOpen: false, tab: 'agents', tabs: [], file: null, preview: null };
-    if (A.gh) return { side: 'explorer', sideOpen: false, dock: 'activity', docks: [], dockOpen: false, tab: 'github', tabs: [GH], file: null, preview: null };
-    let s = store.get(shellKey(), null);
-    if (!s) {
-      const base = store.get('shell', null) || {};
-      const root = `${normPath(S.project)}\\`;
-      const inside = (k) => !isFileTab(k) || normPath(k.slice(FILE.length)).startsWith(root);
-      s = { ...base, tabs: Array.isArray(base.tabs) ? base.tabs.filter((k) => typeof k === 'string' && inside(k)) : [] };
-    }
-    // GitHub is no longer a tab in this window: a saved GitHub tab from older versions is dropped.
-    const ok = (id, w) => !!PANELS[id] && PANELS[id].where === w && id !== GH;
-    const tabs = Array.isArray(s.tabs) ? s.tabs.filter((k) => typeof k === 'string' && k !== GH) : [];
-    const fileIn = (p) => (typeof p === 'string' && tabs.includes(FILE + p) ? p : null);
-    const docks = (Array.isArray(s.docks) ? s.docks : []).filter((id, i, a) => ok(id, 'dock') && a.indexOf(id) === i);
-    return {
-      side: ok(s.side, 'side') ? s.side : DEFAULT_UI.side, sideOpen: s.sideOpen !== false,
-      dock: ok(s.dock, 'dock') ? s.dock : DEFAULT_UI.dock, docks, dockOpen: !!s.dockOpen && docks.length > 0,
-      tab: ok(s.tab, 'tab') ? s.tab : DEFAULT_UI.tab,
-      tabs, file: fileIn(s.file), preview: fileIn(s.preview),
-    };
+    // Agents / GitHub windows have one fixed layout (lib/window-kind.js) and never read a saved one.
+    if (K.layout) return K.layout();
+    // The saved layout made valid (old GitHub tab dropped, file tabs kept per folder): SessionModel.shellFromSaved.
+    return SessionModel.shellFromSaved(store.get(shellKey(), null), store.get('shell', null),
+      { project: S.project, panels: PANELS, defaults: DEFAULT_UI, file: FILE, gh: GH });
   }
-  const saveShell = () => { if (!A.solo && S.ui) store.set(shellKey(), S.ui); };
+  const saveShell = () => { if (K.persistsShell && S.ui) store.set(shellKey(), S.ui); };
   const isVisible = (id) => !PANELS[id].visible || PANELS[id].visible();
   const panelEl = (id) => document.querySelector(`.dpanel[data-panel="${id}"]`);
   const idsWhere = (w) => Object.keys(PANELS).filter((id) => PANELS[id].where === w && isVisible(id));
@@ -478,8 +446,37 @@
     renderShell();
     dirty();
   }
+  // Agents window folder picker (the title row with the main picker is hidden there): the folder's
+  // sessions show as tiles; "All folders" shows every session.
+  function renderAgentsFolder() {
+    const b = $('#btnAgentsFolder');
+    if (!b) return;
+    b.hidden = !A.mode;
+    setText($('#agentsFolderLabel'), S.project ? baseName(S.project) : 'All folders');
+    b.title = S.project || 'All folders';
+  }
+  async function openAgentsFolderMenu() {
+    const b = $('#btnAgentsFolder');
+    const r = b.getBoundingClientRect();
+    const known = await window.stage.folders.known();
+    const pick = (p) => { setProject(p); select(null); dirty(); };
+    const count = new Map();
+    for (const s of S.sessions.values()) if (s.project && S.sources.has(s.source)) count.set(normPath(s.project), (count.get(normPath(s.project)) || 0) + 1);
+    const items = known.filter((k) => k.exists).map((k) => ({ k, n: count.get(normPath(k.path)) || 0 }))
+      .sort((x, y) => (y.n > 0) - (x.n > 0) || x.k.name.localeCompare(y.k.name));
+    ghMenu({ clientX: r.left, clientY: r.bottom + 4 }, [
+      { label: `${S.project ? '' : '✓ '}All folders`, run: () => pick(null) },
+      '-',
+      ...items.map(({ k, n }) => ({ label: `${S.project && normPath(S.project) === normPath(k.path) ? '✓ ' : ''}${k.name}${n ? `  ·  ${n} session${n === 1 ? '' : 's'}` : ''}`, run: () => pick(k.path) })),
+      '-',
+      { label: 'Browse…', run: async () => { const v = await window.stage.folders.pick(S.project); if (v && v.ok) pick(v.path); } },
+    ], 'agents-folder-menu');
+  }
   // The Agents view lives in its own window (main/main.js openAgentsWindow), on the selected session.
-  function openAgents() { window.stage.agents.open({ key: S.selected }); }
+  // It is sent this window's folder too, so it shows the folder the user is working in.
+  // Current-folder precedence: project filter → explorerRoot(); since the filter is checked first this
+  // is effectively project → selected session → C.newFor, the same order as vsFolder.
+  function openAgents() { window.stage.agents.open({ key: S.selected, project: S.project || explorerRoot() || '' }); }
   // The × on a session tab: the session stays in the list; closing the active one moves to its neighbour.
   function closeSessionTab(key) {
     const i = S.ui.tabs.indexOf(key);
@@ -643,8 +640,8 @@
       const s = S.sessions.get(key);
       if (!s || !inProject(s)) continue; // kept in the list; drawn again if the session reappears (or in its folder's window)
       const st = sessionStatus(s, now);
-      const label = s.title || 'Untitled session';
-      const dot = st === 'ask' ? 'ask' : st === 'idle' && s.lastTs > (seen[key] || 0) ? 'done' : '';
+      const label = sTitle(s);
+      const dot = st === 'ask' ? 'ask' : st === 'idle' && !s.dormant && s.lastTs > (seen[key] || 0) ? 'done' : '';
       items.push({ id: key, label, icon: 'claude', st, dot, ask: st === 'ask', title: s.project ? `${label} · ${s.project}` : label, closable: true, session: true, on: act === 'chat' && S.selected === key });
     }
     // After the open tabs, so a new session opens to the right; select() later appends its key in the same slot.
@@ -814,7 +811,7 @@
     closeCtx();
     const marked = isMarkedInactive(s);
     const m = el('div', { class: 'menu ctx', role: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` },
-      el('div', { class: 'menu-section', text: s.title || 'Untitled session' }),
+      el('div', { class: 'menu-section', text: sTitle(s) }),
       el('button', { class: 'menu-item', role: 'menuitem', onclick: () => { closeCtx(); markInactive(key, !marked); } }, marked ? 'Mark active' : 'Mark inactive'));
     document.body.append(m);
     const r = m.getBoundingClientRect();
@@ -866,7 +863,7 @@
 
   function renderStageTitle(s) {
     const t = $('#stageTitle');
-    const title = s.title || 'Untitled session';
+    const title = sTitle(s);
     if (t.dataset.v !== title + s.project) {
       t.dataset.v = title + s.project;
       t.replaceChildren(title, el('small', { text: s.project || '' }));
@@ -1224,7 +1221,7 @@
       tiles.replaceChildren(el('div', { class: 'empty', text: 'Nothing to show yet. Use Claude in VS Code or the CLI — its agents appear here.' }));
       return;
     }
-    const shown = list.slice(0, 60);
+    const shown = list.slice(0, 200);
     sync(tiles, shown, (x) => x.s.key, (x) => {
       const t = el('button', { class: 'tile', onclick: () => select(t.dataset.k) },
         el('div', { class: 'th' }, el('span', { class: 'live' }), el('span', { class: 'title' }), el('span', { class: 'src' })),
@@ -1237,7 +1234,7 @@
       const live = t.querySelector('.live');
       toggle(live, 'on', x.status === 'live');
       toggle(live, 'ask', x.status === 'ask');
-      setText(t.querySelector('.title'), s.title || 'Untitled session');
+      setText(t.querySelector('.title'), sTitle(s));
       const src = t.querySelector('.src');
       setText(src, (SOURCES.find((y) => y.id === s.source) || { label: s.source }).label);
       src.className = `src ${s.source}`;
@@ -1296,10 +1293,12 @@
 
   function select(key) {
     let s = key && S.sessions.get(key);
+    // The Agents window follows a session from another folder (its folder switches with it).
+    if (s && A.mode && S.project && s.project && normPath(s.project) !== normPath(S.project)) { S.project = s.project; renderAgentsFolder(); }
     if (s && S.project && normPath(s.project) !== normPath(S.project)) s = null;
     const prev = S.selected;
     S.selected = s ? s.key : null;
-    if (A.mode) document.title = s ? `Agents · ${s.title || 'Untitled session'}` : 'Agents';
+    showTitle('session'); // the Agents window's title names the selected session
     if (S.selected !== prev) closePagePopup();
     if (s && S.ui && !S.ui.tabs.includes(s.key)) { S.ui.tabs.push(s.key); saveShell(); }
     if (S.logSelected && S.selected !== prev) rebuildLog();
@@ -1412,6 +1411,12 @@
     if (it.role === 'user') return userBubble(it.text);
     if (it.role === 'assistant') return el('div', { class: 'msg assistant tl', html: Markdown.render(it.text) });
     if (it.role === 'error') return el('div', { class: 'msg error', text: it.text });
+    // A slash command's printed output (/context, /cost, …): markdown when it looks like it, else as printed.
+    if (it.role === 'command-output') {
+      const md = /^#|\n\||\*\*|^\s*[-*] /m.test(it.text);
+      return el('div', { class: `msg cmd-out tl${it.error ? ' error' : ''}` },
+        md ? el('div', { class: 'md-body', html: Markdown.render(it.text) }) : el('pre', { text: it.text }));
+    }
     if (it.role === 'thinking') {
       const dur = next && next.ts && it.ts && next.ts >= it.ts && next.ts - it.ts < 3600000 ? next.ts - it.ts : null;
       const label = dur != null ? `Thought for ${dur < 1000 ? '1s' : fmtDur(dur)}` : 'Thinking…';
@@ -1468,6 +1473,9 @@
     dirty();
 
     const oldBox = S.activity.view && S.activity.view.querySelector('.messages');
+    // Same session, new items: only what changed is redrawn (markdown for every message on every
+    // update made long sessions slow to follow).
+    if (keepScroll && oldBox && patchMessages(oldBox, s, r)) return;
     // Only a position the user scrolled to is restored; a box rebuilt while the window was in the
     // background never got scrolled, and its 0 would throw the chat back to the top.
     const oldTop = oldBox && oldBox._userTop != null ? oldBox._userTop : null;
@@ -1476,9 +1484,15 @@
     const box = el('div', { class: 'messages', 'aria-live': 'off' });
     if (r.error) box.append(el('div', { class: 'msg error', text: r.error }));
     if (r.truncated) box.append(el('div', { class: 'msg note', text: 'Showing the most recent part of this session.' }));
-    r.items.forEach((it, i) => box.append(itemNode(it, String(i), now, r.items[i + 1])));
+    box._nodes = r.items.map((it, i) => itemNode(it, String(i), now, r.items[i + 1]));
+    box.append(...box._nodes);
+    box._sigs = r.items.map((it, i) => itemSig(it, r.items[i + 1]));
+    box._key = s.key;
+    box._plain = !r.error && !r.truncated && r.items.length > 0; // only a plain list is patched in place
     if (!r.items.length && !r.error) box.append(el('div', { class: 'empty', text: 'Nothing in this session yet.' }));
     box.append(workLine());
+    pruneStream(s.sessionId, r.items);
+    placeStream(box, s.sessionId);
 
     // Items that arrived while the user reads further up turn the pill into "New messages".
     const count = r.items.length;
@@ -1540,6 +1554,7 @@
     ro.observe(box);
     for (const c of box.children) ro.observe(c);
     S.activity.view._ro = ro;
+    Object.assign(box, { _ro: ro, _showJump: showJump, _updatePin: updatePin, _toBottom: toBottom });
     requestAnimationFrame(() => {
       if (S.activity.stick) toBottom();
       else { box._userTop = oldTop; box.scrollTop = oldTop; }
@@ -1558,12 +1573,148 @@
     if (box) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
   }
 
+  // Trailing 120 ms so a burst of events is one read, but never more than 400 ms behind the first
+  // event: a steady stream of tool calls used to keep pushing the reload back.
   function scheduleActivityReload() {
-    clearTimeout(S.activity.timer);
-    S.activity.timer = setTimeout(() => {
-      const s = S.sessions.get(S.activity.key);
+    const a = S.activity;
+    const now = Date.now();
+    if (!a.timer) a.first = now;
+    clearTimeout(a.timer);
+    a.timer = setTimeout(() => {
+      a.timer = null;
+      const s = S.sessions.get(a.key);
       if (s) loadActivity(s, true);
-    }, 400);
+    }, Math.max(0, Math.min(120, a.first + 400 - now)));
+  }
+
+  // What an item looks like on screen, cheaply: equal signatures mean the drawn node is still right.
+  function itemSig(it, next) {
+    if (it.role === 'tool') {
+      const kids = it.children || [];
+      return `t|${it.id}|${it.done ? 1 : 0}${it.error ? 1 : 0}|${(it.result || '').length}|${kids.length}|${kids.length ? itemSig(kids[kids.length - 1]) : ''}|${kids.filter((k) => k.done).length}`;
+    }
+    if (it.role === 'thinking') return `th|${it.ts || 0}|${(it.text || '').length}|${next && next.ts ? next.ts : 0}`;
+    const t = String(it.text || '');
+    return `${it.role}|${it.ts || 0}|${t.length}|${t.slice(-48)}`;
+  }
+
+  // Redraws the items from the first one that changed; false when the list must be rebuilt instead
+  // (another session, a cut-off window that moved, or an empty / error state).
+  function patchMessages(box, s, r) {
+    if (box._key !== s.key || !box._plain || r.error || r.truncated || !r.items.length) return false;
+    const sigs = r.items.map((it, i) => itemSig(it, r.items[i + 1]));
+    const old = box._sigs || [];
+    let k = 0;
+    while (k < old.length && k < sigs.length && old[k] === sigs[k]) k++;
+    if (k === 0 && old.length) return false;
+    const now = Date.now();
+    for (let i = k; i < box._nodes.length; i++) box._nodes[i].remove();
+    box._nodes.length = k;
+    const anchor = box._stream && box._stream.parentNode === box ? box._stream : workLine();
+    for (let i = k; i < sigs.length; i++) {
+      const n = itemNode(r.items[i], String(i), now, r.items[i + 1]);
+      box.insertBefore(n, anchor);
+      box._nodes.push(n);
+      if (box._ro) box._ro.observe(n);
+    }
+    box._sigs = sigs;
+    const count = r.items.length;
+    if (!S.activity.stick && count > (S.activity.count || 0)) S.activity.unread = true;
+    S.activity.count = count;
+    pruneStream(s.sessionId, r.items);
+    placeStream(box, s.sessionId);
+    if (box._showJump) box._showJump();
+    if (S.activity.stick && box._toBottom) requestAnimationFrame(box._toBottom);
+    updateWorkLine(now);
+    return true;
+  }
+
+  // ── Live reply: text and thinking stream in token by token from the SDK for chats this app runs
+  // (main/claude.js, includePartialMessages). A streamed block shows under the last message until the
+  // transcript has the finished block, then the transcript's copy replaces it.
+  const ST = new Map(); // sessionId -> [{ id, final, at, blocks: Map(index -> { kind, text }) }]
+  function streamMsg(sessionId, messageId) {
+    let list = ST.get(sessionId);
+    if (!list) { list = []; ST.set(sessionId, list); }
+    let m = list.find((x) => x.id === messageId);
+    if (!m) { m = { id: messageId, final: false, at: 0, blocks: new Map() }; list.push(m); }
+    return m;
+  }
+  function onStreamEvent(ev) {
+    if (!ev.sessionId) return;
+    if (ev.type === 'delta') {
+      if (ev.kind !== 'text' && ev.kind !== 'thinking') return;
+      const m = streamMsg(ev.sessionId, ev.messageId);
+      let b = m.blocks.get(ev.index);
+      if (!b) { b = { kind: ev.kind, text: '' }; m.blocks.set(ev.index, b); }
+      b.text += ev.text || '';
+    } else if (ev.type === 'stream-start') {
+      streamMsg(ev.sessionId, ev.messageId);
+    } else {
+      const m = streamMsg(ev.sessionId, ev.messageId);
+      if (!m.final) { m.final = true; m.at = Date.now(); }
+      const t = chatTarget();
+      if (t && t.sessionId === ev.sessionId) scheduleActivityReload();
+    }
+    paintStreamSoon(ev.sessionId);
+  }
+  // Blocks the transcript now has are dropped; a finished message still left after a while goes too.
+  function pruneStream(sessionId, items) {
+    const list = ST.get(sessionId);
+    if (!list) return;
+    const tail = items.slice(-40);
+    const has = (b) => {
+      const t = b.text.trim();
+      if (!t) return false;
+      if (b.kind === 'text') return tail.some((x) => (x.role === 'assistant' || x.role === 'command-output') && String(x.text).trim() === t);
+      const head = t.slice(0, 200);
+      return tail.some((x) => x.role === 'thinking' && String(x.text).startsWith(head));
+    };
+    const now = Date.now();
+    for (const m of list) for (const [i, b] of m.blocks) if (has(b)) m.blocks.delete(i);
+    const keep = list.filter((m) => !(m.final && (!m.blocks.size || now - m.at > 15000)));
+    if (keep.length) ST.set(sessionId, keep); else ST.delete(sessionId);
+  }
+  // The stream's container sits just above the "working" line of the chat it belongs to.
+  function placeStream(box, sessionId) {
+    if (!box._stream) box._stream = el('div', { class: 'stream' });
+    const w = workLine();
+    if (box._stream.parentNode !== box || box._stream.nextSibling !== w) box.insertBefore(box._stream, w.parentNode === box ? w : null);
+    box._streamFor = sessionId;
+    paintStream(box);
+  }
+  const paintTimers = new Map();
+  function paintStreamSoon(sessionId) {
+    if (paintTimers.has(sessionId)) return;
+    paintTimers.set(sessionId, setTimeout(() => {
+      paintTimers.delete(sessionId);
+      const box = S.activity.view && S.activity.view.querySelector('.messages');
+      const t = chatTarget();
+      if (box && box._nodes && t && t.sessionId === sessionId) placeStream(box, sessionId);
+    }, 60));
+  }
+  function paintStream(box) {
+    const c = box._stream;
+    const list = ST.get(box._streamFor) || [];
+    const want = [];
+    for (const m of list) for (const [i, b] of [...m.blocks].sort((x, y) => x[0] - y[0])) if (b.text.trim()) want.push({ k: `${m.id}|${i}`, b });
+    const have = new Map([...c.children].map((n) => [n.dataset.k, n]));
+    for (const [k, n] of have) if (!want.some((w) => w.k === k)) n.remove();
+    for (const { k, b } of want) {
+      let n = have.get(k);
+      if (!n) {
+        n = b.kind === 'thinking'
+          ? el('details', { class: 'thinking tl live', 'data-k': k, open: !!S.chatExpand }, el('summary', { text: 'Thinking…' }), el('pre'))
+          : el('div', { class: 'msg assistant tl live', 'data-k': k });
+        c.append(n);
+        if (box._ro) box._ro.observe(n);
+      }
+      if (n._len === b.text.length) continue;
+      n._len = b.text.length;
+      if (b.kind === 'thinking') n.querySelector('pre').textContent = b.text;
+      else n.innerHTML = Markdown.render(b.text);
+    }
+    if (S.activity.stick && box._toBottom) box._toBottom();
   }
   // ─────────────────────────────────────────────────────────
 
@@ -1630,18 +1781,11 @@
     return null;
   }
 
-  function pendingFor(sessionId) {
-    let n = 0;
-    if (sessionId) for (const p of C.asks.values()) if (p.sessionId === sessionId) n++;
-    return n;
-  }
+  // How many prompts this app holds for a session, chat and bridged alike.
+  function pendingFor(sessionId) { return SessionModel.pendingFor(C.asks, sessionId); }
 
   // The oldest prompt held for one agent of a session (p.agentId is set on subagent prompts).
-  function heldFor(sessionId, agentId) {
-    if (!sessionId) return null;
-    for (const p of C.asks.values()) if (p.sessionId === sessionId && (p.agentId || 'main') === agentId) return p;
-    return null;
-  }
+  function heldFor(sessionId, agentId) { return SessionModel.heldFor(C.asks, sessionId, agentId); }
 
   function liveChat(t) {
     if (!t) return null;
@@ -1660,6 +1804,8 @@
 
   // The folder a new session starts in: the project filter, the selected session's folder, or one the
   // user picks. Null when the picker is cancelled.
+  // Current-folder precedence: project filter → selected session → folder picker. C.newFor is not
+  // consulted: this is what sets it (startNewIn).
   async function pickNewCwd() {
     const cur = curSession();
     const cwd = S.project || (cur && cur.project) || null;
@@ -1694,19 +1840,7 @@
   }
 
   // Folders that watched sessions ran in, most recently active first, without the one already shown.
-  function recentFolders() {
-    const by = new Map();
-    for (const s of S.sessions.values()) {
-      if (!s.project) continue;
-      const k = normPath(s.project);
-      const cur = by.get(k);
-      if (!cur || s.lastTs > cur.ts) by.set(k, { path: s.project, ts: s.lastTs || 0 });
-    }
-    const skip = normPath(C.newFor);
-    return [...by.entries()].filter(([k]) => k !== skip).map(([, f]) => f)
-      .sort((a, b) => b.ts - a.ts)
-      .map((f) => ({ ...f, name: f.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || f.path }));
-  }
+  function recentFolders() { return SessionModel.recentFolders(S.sessions, C.newFor); }
 
   function chooseRecent(p) {
     openNewIn(p); // window:openFolder validates the folder
@@ -1776,11 +1910,7 @@
   // How sending behaves for a target: 'app' — this app runs the chat, or the session is idle, so the
   // message goes through the SDK; 'vscode' — VS Code is busy in it, so the message is handed to VS Code;
   // 'locked' — a terminal is busy in it and nothing can reach that process.
-  function composeMode(t) {
-    if (!t || !t.s || liveChat(t)) return 'app';
-    if (rawStatus(t.s, Date.now()) === 'idle' && !pendingFor(t.sessionId)) return 'app';
-    return t.s.source === 'vscode' && t.s.project ? 'vscode' : 'locked';
-  }
+  function composeMode(t) { return SessionModel.composeMode(sm(Date.now()), t, !!(t && t.s && liveChat(t))); }
 
   function composerUi() {
     if (C.ui) return C.ui;
@@ -2487,6 +2617,28 @@
   }
 
   const listsFor = (t) => (t && C.lists.get(normPath(t.cwd))) || { models: [], commands: [] };
+  // A chat's or a folder's command list changed (new skill, plugin, MCP prompt, Claude update): main/claude.js.
+  function onCommandsEvent(ev) {
+    const cwd = ev.cwd || (C.chats.get(ev.chatId) || {}).cwd;
+    if (!cwd || !Array.isArray(ev.commands)) return;
+    const k = normPath(cwd);
+    const have = C.lists.get(k) || { models: [], defaults: {} };
+    C.lists.set(k, { ...have, loading: false, commands: ev.commands, error: null, at: Date.now() });
+    if (C.slash) updateSlash();
+  }
+  // "Reload commands" in the / menu: Claude re-reads skills and plugins; the menu shows the new list.
+  async function reloadCommands() {
+    const t = listsTarget();
+    if (!t || !t.cwd) return;
+    setStatus('Reloading commands and skills…');
+    const r = await window.stage.chat.reloadCommands(t.cwd);
+    const k = normPath(t.cwd);
+    if (r && r.ok) {
+      C.lists.set(k, { models: r.models || [], commands: r.commands || [], defaults: r.defaults || {}, error: null, at: Date.now() });
+      setStatus(`${(r.commands || []).length} commands and skills loaded.`);
+      fillPickers(t);
+    } else setStatus(`Could not reload commands: ${(r && r.error) || 'unknown error'}`, true);
+  }
   // The folder whose models and commands the pickers show: the chat target's, else the project filter's,
   // else the newest session's, else the home folder — so the model list is there before anything is selected.
   function listsTarget() {
@@ -2612,6 +2764,18 @@
     // /usage, /mcp, … open a pop-up instead of chatting; /model opens the model picker.
     const cmd = /^\/([a-z-]+)(?:\s|$)/i.exec(text);
     const name = cmd && cmd[1].toLowerCase();
+    if (!files.length && name === 'reload-commands') {
+      u.ta.value = '';
+      autosize();
+      C.drafts.delete(t.key);
+      reloadCommands();
+      return;
+    }
+    // Commands that only work in Claude's own terminal UI: say so instead of sending them into nothing.
+    if (!files.length && name && TERMINAL_ONLY.has(name) && !listsFor(t).commands.some((x) => x.name === name)) {
+      setStatus(`/${name} only works in Claude's terminal. Open a Terminal tab here and run: claude, then /${name}. Your draft is kept.`, true);
+      return;
+    }
     if (!files.length && (name === 'model' || (name && POPUP_CMDS[name]))) {
       u.ta.value = '';
       autosize();
@@ -2671,6 +2835,10 @@
   }
 
   function onChatEvent(ev) {
+    // Stream and command-list events skip the per-chat bookkeeping below (it ran for every token).
+    if (ev.type === 'delta' || ev.type === 'stream-start' || ev.type === 'stream-end' || ev.type === 'assistant') { onStreamEvent(ev); return; }
+    if (ev.type === 'commands') { onCommandsEvent(ev); return; }
+    if (!ev.chatId) return;
     let c = C.chats.get(ev.chatId);
     if (!c && ev.type !== 'closed') { c = { chatId: ev.chatId, sessionId: ev.sessionId, busy: false }; C.chats.set(ev.chatId, c); }
     const mine = () => { const x = liveChat(chatTarget()); return x && x.chatId === ev.chatId; };
@@ -2687,6 +2855,13 @@
     } else if (ev.type === 'result') {
       c.busy = false;
       if (mine()) setStatus(ev.error || '', !!ev.error);
+      if (ev.text && ev.sessionId) {
+        const m = streamMsg(ev.sessionId, `cmd-${Date.now()}`);
+        m.blocks.set(0, { kind: 'text', text: ev.text });
+        m.final = true;
+        m.at = Date.now();
+        paintStreamSoon(ev.sessionId);
+      }
     } else if (ev.type === 'error') {
       if (mine()) setStatus(ev.error, true);
     } else if (ev.type === 'closed') {
@@ -2832,15 +3007,19 @@
     const s = sessionOf(p.sessionId);
     const from = p.bridge ? ` (from ${HOST_LABEL[p.host] || 'another host'})` : '';
     if (s) addLog(s, { id: p.agentId || 'main', agentType: p.agentType || 'main' }, { ts: Date.now(), state: 'needs-you', detail: `${p.tool} — answer in the chat panel${from}` });
-    if (!document.hasFocus()) window.stage.attention(true);
+    // Only the window that owns the prompt's folder flashes; main decides between a folder window and
+    // an "All projects" one. The Agents and GitHub windows never flash.
+    if (!document.hasFocus() && !A.mode && !A.gh && askMine(p)) window.stage.attention(true, { project: askProject(p) });
     renderAsks(chatTarget());
     updateComposer();
     dirty();
   }
+  const askProject = (p) => { const s = sessionOf(p.sessionId); return (s && s.project) || p.cwd || null; };
+  const askMine = (p) => { const project = askProject(p); return !project || inProject({ project }); };
 
   function onPermissionDone({ reqId }) {
     if (!C.asks.delete(reqId)) return;
-    if (!C.asks.size) window.stage.attention(false);
+    if (![...C.asks.values()].some(askMine)) window.stage.attention(false);
     renderAsks(chatTarget());
     updateComposer();
     dirty();
@@ -2851,15 +3030,23 @@
     const u = C.ui;
     const m = /^\/(\S*)$/.exec(u.ta.value);
     if (!m) { closeSlash(); return; }
+    const lt = chatTarget() || listsTarget();
+    if (!C.slash && lt && lt.cwd) {
+      const have = C.lists.get(normPath(lt.cwd));
+      if (have && !have.loading && Date.now() - have.at > 300000) {
+        have.loading = true;
+        window.stage.chat.lists(lt.cwd).then((r) => { if (r && r.ok) onCommandsEvent({ cwd: lt.cwd, commands: r.commands || [] }); else have.loading = false; });
+      }
+    }
     const q = m[1].toLowerCase();
     // Pop-up commands are listed too (headless Claude doesn't report them), tagged "opens panel".
     const known = listsFor(chatTarget()).commands.filter((c) => !POPUP_CMDS[c.name] && c.name !== 'model');
     const panels = [...Object.entries(POPUP_CMDS).map(([n, d]) => ({ name: n, description: d.desc, popup: true })),
-      { name: 'model', description: 'Pick the model for this chat', popup: true }];
+      { name: 'model', description: 'Pick the model for this chat', popup: true },
+      { name: 'reload-commands', description: 'Re-read commands, skills and plugins (after installing one or a Claude update)', local: 'reload' }];
     const hits = [...panels, ...known]
       .filter((c) => c.name.toLowerCase().includes(q) || (c.aliases || []).some((a) => a.toLowerCase().startsWith(q)))
-      .sort((a, b) => Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name))
-      .slice(0, 60);
+      .sort((a, b) => Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name));
     if (!hits.length) { closeSlash(); return; }
     C.slash = { hits, i: 0 };
     renderSlash();
@@ -2872,7 +3059,7 @@
       class: `slash-item${k === i ? ' on' : ''}`, role: 'option',
       onmousedown: (e) => { e.preventDefault(); pickSlash(k); },
     }, el('span', { class: 'nm', text: `/${c.name}` }),
-    c.popup ? el('span', { class: 'hint tag', text: 'opens panel' }) : c.argumentHint ? el('span', { class: 'hint', text: c.argumentHint }) : null,
+    c.popup ? el('span', { class: 'hint tag', text: 'opens panel' }) : c.local ? el('span', { class: 'hint tag', text: 'app' }) : c.argumentHint ? el('span', { class: 'hint', text: c.argumentHint }) : null,
     el('span', { class: 'desc', text: c.description || '' }))));
     u.menu.hidden = false;
     const on = u.menu.children[i];
@@ -2884,6 +3071,7 @@
     closeSlash();
     if (!c) return;
     const u = C.ui;
+    if (c.local === 'reload') { u.ta.value = ''; autosize(); reloadCommands(); return; }
     if (c.popup) { u.ta.value = `/${c.name}`; sendPrompt(); return; }
     u.ta.value = `/${c.name} `;
     if (u.key) C.drafts.set(u.key, u.ta.value);
@@ -2901,6 +3089,7 @@
   // Commands that open a dialog in VS Code (/usage, /mcp, /context, …) open a pop-up here too, filled
   // from the CLI's control calls: the session's live chat when this app runs one, otherwise a probe CLI
   // for the folder (see Chats.control in main/claude.js).
+  const TERMINAL_ONLY = new Set(['config', 'settings', 'login', 'logout', 'resume', 'continue', 'plugin', 'plugins', 'doctor', 'ide', 'terminal-setup', 'vim', 'theme', 'exit', 'quit', 'upgrade', 'install-github-app', 'bug', 'feedback', 'release-notes', 'privacy-settings', 'output-style', 'statusline', 'keybindings', 'rewind', 'export', 'tasks', 'bashes', 'remote-control', 'teleport', 'desktop', 'mobile']);
   const POPUP_CMDS = {
     usage: { kind: 'usage', title: 'Usage', desc: 'Plan limits and this session’s cost' },
     cost: { kind: 'usage', title: 'Usage', desc: 'Plan limits and this session’s cost' },
@@ -3134,7 +3323,7 @@
   // (clean / pub get / run) and the device log stream (flutter logs) — each with its own buffer.
   // Mirror opens the selected Android device in a scrcpy window.
   const F = {
-    on: false, detect: new Map(), logs: new Map(), running: new Map(), logsOn: new Set(), exit: new Map(), runOn: new Map(),
+    on: false, detect: new Map(), detectAt: new Map(), known: null, knownAt: 0, knownLoading: false, logs: new Map(), running: new Map(), logsOn: new Set(), exit: new Map(), runOn: new Map(),
     mirrors: new Set(), devices: null, loadingDevices: false, view: store.get('flutterView', 'run'), ui: null,
     // Live device detection (flutterSync): on while the panel is on screen for a Flutter folder.
     live: false, poll: null, devTimer: null, devicesStale: false,
@@ -3143,34 +3332,96 @@
   const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
   const logKey = (k, channel) => `${k}|${channel || 'run'}`;
 
-  function renderFlutter() {
-    const t = chatTarget();
-    const k = t && t.cwd ? normPath(t.cwd) : null;
-    if (k && !F.detect.has(k)) {
-      F.detect.set(k, false);
-      window.stage.flutter.detect(t.cwd).then((r) => {
-        F.detect.set(k, !!r.ok);
-        if (r.running) F.running.set(k, r.running);
-        if (r.logs) F.logsOn.add(k);
-        if (r.ok) renderFlutter();
-      });
+  // The folder the tools act on: the one picked in the bar's folder menu for this window's folder,
+  // else the open folder itself (the session's, the new chat's, or the window's project).
+  const flutterPickKey = (base) => `flutter.cwd:${normPath(base || '')}`;
+  function flutterCwd() {
+    const base = explorerRoot();
+    const picked = store.get(flutterPickKey(base), '');
+    return { base, cwd: picked || base || null };
+  }
+  // pubspec.yaml check per folder; a "no" is asked again after a few seconds, so a folder that
+  // becomes a Flutter project (flutter create, git checkout) is picked up without a restart.
+  function flutterDetect(cwd) {
+    const k = normPath(cwd);
+    const at = F.detectAt.get(k) || 0;
+    if (F.detect.has(k) && (F.detect.get(k) || Date.now() - at < 5000)) return;
+    F.detectAt.set(k, Date.now());
+    if (!F.detect.has(k)) F.detect.set(k, false);
+    window.stage.flutter.detect(cwd).then((r) => {
+      const was = F.detect.get(k);
+      F.detect.set(k, !!r.ok);
+      if (r.running) F.running.set(k, r.running);
+      if (r.logs) F.logsOn.add(k);
+      if (!!r.ok !== was) renderFlutter();
+    });
+  }
+  // Flutter folders for the folder menu: known folders (recent, config, with sessions) that have a pubspec.yaml.
+  async function flutterKnown(force) {
+    if (F.knownLoading || (F.known && !force && Date.now() - F.knownAt < 60000)) return;
+    F.knownLoading = true;
+    try {
+      const all = await window.stage.folders.known();
+      const checks = await Promise.all(all.filter((f) => f.exists).map(async (f) => ((await window.stage.flutter.detect(f.path)).ok ? f : null)));
+      F.known = checks.filter(Boolean).map((f) => ({ path: f.path, name: f.name || baseName(f.path) }));
+      F.knownAt = Date.now();
+    } catch { F.known = F.known || []; }
+    F.knownLoading = false;
+    if (F.ui) flutterFolderOptions(F.ui, true);
+  }
+  function flutterFolderOptions(u, force) {
+    const { base, cwd } = flutterCwd();
+    const list = [];
+    const seen = new Set();
+    const add = (p, label) => { const k = normPath(p); if (!p || seen.has(k)) return; seen.add(k); list.push({ p, label }); };
+    if (base) add(base, `${baseName(base)} (this folder)`);
+    if (cwd) add(cwd, baseName(cwd));
+    for (const f of F.known || []) add(f.path, f.name);
+    const sig = JSON.stringify([list, normPath(cwd)]);
+    if (!force && u.folder.dataset.sig === sig) return;
+    u.folder.dataset.sig = sig;
+    u.folder.replaceChildren(...list.map((x) => el('option', { value: x.p, text: x.label, title: x.p })),
+      el('option', { value: '__browse__', text: 'Browse…' }));
+    u.folder.value = cwd || '';
+  }
+  async function flutterPickFolder(v) {
+    const { base } = flutterCwd();
+    let p = v;
+    if (v === '__browse__') {
+      const r = await window.stage.folders.pick(F.ui && F.ui.cwd);
+      if (!r || !r.ok) { flutterFolderOptions(F.ui, true); return; }
+      p = r.path;
     }
-    const on = !!(k && F.detect.get(k));
-    F.on = on;
-    // The icon is always there; a folder without pubspec.yaml shows the empty state instead of the tools.
-    $('#flutterBar').hidden = !on;
-    $('#flutterLog').hidden = !on;
-    $('#flutterEmpty').hidden = on;
+    if (base) store.set(flutterPickKey(base), normPath(p) === normPath(base) ? '' : p);
+    flutterFolderOptions(F.ui, true);
+    renderFlutter();
+  }
+
+  function renderFlutter() {
+    const { cwd } = flutterCwd();
+    const k = cwd ? normPath(cwd) : null;
+    if (k) flutterDetect(cwd);
+    const ok = !!(k && F.detect.get(k));
+    // The bar stays for any folder: a folder without pubspec.yaml says it cannot run and keeps the
+    // device list, Mirror and Logs. Only a window with no folder at all shows the empty state.
+    F.on = !!k;
+    $('#flutterBar').hidden = !k;
+    $('#flutterLog').hidden = !k;
+    $('#flutterEmpty').hidden = !!k;
     flutterSync();
-    if (!on) return;
+    if (!k) return;
     const u = flutterUi();
+    u.ok = ok;
     if (u.k !== k) {
       u.k = k;
-      u.cwd = t.cwd;
-      setText(u.proj, baseName(t.cwd));
-      u.proj.title = t.cwd;
+      u.cwd = cwd;
       showLog();
     }
+    flutterFolderOptions(u);
+    flutterKnown(false);
+    setText(u.proj, ok ? '' : `${baseName(cwd)} is not a Flutter project — cannot run`);
+    u.proj.hidden = ok;
+    u.proj.title = ok ? cwd : `${cwd}\nNo pubspec.yaml here. Pick a Flutter folder in the menu to run; Mirror and Logs still work.`;
     if (!F.devices && !F.loadingDevices) loadDevices();
     updateFlutter();
   }
@@ -3201,7 +3452,9 @@
     };
     const btn = (cls, label, title, onclick) => el('button', { class: `btn sm ${cls}`, title, 'aria-label': title, onclick }, label);
     const device = () => (F.devices || []).find((d) => d.id === u.device.value) || null;
-    u.proj = el('span', { class: 'fl-proj' });
+    u.proj = el('span', { class: 'fl-proj fl-warn', hidden: true });
+    u.folder = el('select', { class: 'fl-folder', 'aria-label': 'Flutter folder', title: 'Folder to run', onchange: () => flutterPickFolder(u.folder.value) });
+    u.folder.addEventListener('mousedown', () => flutterKnown(false));
     u.device = el('select', { 'aria-label': 'Flutter device', title: 'Device for run, logs and mirror', onchange: () => { store.set('flutterDevice', u.device.value); updateFlutter(); } });
     u.refresh = btn('', '↻', 'Refresh the device list', () => loadDevices());
     u.mirror = btn('', '📱 Mirror', 'Show this phone’s screen in a window', async () => {
@@ -3229,7 +3482,7 @@
       el('button', { 'data-v': 'logs', onclick: () => setView('logs') }, 'Device logs'));
     u.pill = el('span', { class: 'pill', 'aria-live': 'polite' });
     u.clear = btn('', 'Clear', 'Clear this output', () => { F.logs.set(logKey(u.k, F.view), ''); u.log.textContent = ''; });
-    $('#flutterBar').replaceChildren(u.proj, u.device, u.refresh, u.mirror, el('span', { class: 'sep' }), u.clean, u.run,
+    $('#flutterBar').replaceChildren(u.folder, u.proj, u.device, u.refresh, u.mirror, el('span', { class: 'sep' }), u.clean, u.run,
       u.reload, u.restart, u.stop, u.logsBtn, u.pill, el('span', { class: 'grow' }), u.views, u.clear);
     u.device.addEventListener('change', updateFlutter);
     F.ui = u;
@@ -3246,8 +3499,12 @@
     const logsOn = F.logsOn.has(u.k);
     u.device.disabled = !!running || !F.devices;
     u.refresh.disabled = !!running || F.loadingDevices;
-    u.clean.disabled = !!running;
-    u.run.disabled = !!running || !u.device.value;
+    // A folder without pubspec.yaml keeps the bar but cannot clean or run; devices, Mirror and Logs still work.
+    u.clean.disabled = !!running || !u.ok;
+    u.run.disabled = !!running || !u.device.value || !u.ok;
+    u.run.title = u.ok ? 'flutter run on the selected device' : 'This folder is not a Flutter project (no pubspec.yaml), so it cannot run.';
+    u.clean.title = u.ok ? 'flutter clean, then flutter pub get' : 'This folder is not a Flutter project (no pubspec.yaml).';
+    u.folder.disabled = !!running;
     u.run.hidden = running === 'run';
     u.reload.hidden = running !== 'run';
     u.restart.hidden = running !== 'run';
@@ -3260,7 +3517,7 @@
     setText(u.mirror, mirroring ? '■ Stop mirror' : '📱 Mirror');
     toggle(u.mirror, 'danger', mirroring);
     u.mirror.title = android || mirroring ? (mirroring ? 'Close the mirror window' : 'Show this phone’s screen in a window (scrcpy)') : 'Mirroring works for Android devices only';
-    let pill = 'Idle';
+    let pill = u.ok ? 'Idle' : 'Cannot run here';
     let cls = '';
     if (running === 'run') { pill = `Running on ${F.runOn.get(u.k) || 'device'}`; cls = 'run'; }
     else if (running === 'clean') { pill = 'Cleaning…'; cls = 'run'; }
@@ -3387,11 +3644,11 @@
     lost: null, // why live refresh is off
     ver: 0, // bumps on every change the tree must redraw for
   };
-  const exKey = (p) => normPath(p);
-  const exParent = (p) => { const s = String(p); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return i > 0 ? s.slice(0, i) : s; };
+  const exKey = (p) => normPath(p); // the explorer's map key is the shared folder-identity key
+  const exParent = Paths.parent;
   // Relative to the root, posix, lower-case: the shape git status uses. '' for the root, null outside it.
-  const exRel = (p) => { const k = exKey(p); const r = exKey(X.root); return k === r ? '' : r && k.startsWith(`${r}\\`) ? k.slice(r.length + 1).replace(/\\/g, '/') : null; };
-  const exRelDisplay = (p) => (X.root && exKey(p).startsWith(`${exKey(X.root)}\\`) ? String(p).slice(X.root.length + 1) : String(p));
+  const exRel = (p) => { const k = exKey(p); const r = exKey(X.root); return k === r ? '' : Paths.isUnder(p, X.root) ? k.slice(r.length + 1).replace(/\\/g, '/') : null; };
+  const exRelDisplay = (p) => (Paths.isUnder(p, X.root) ? String(p).slice(X.root.length + 1) : String(p));
   const GIT_LABEL = { M: 'Modified', U: 'Untracked', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Conflict', I: 'Ignored' };
 
   // File-type icons: a kind per extension, drawn by CSS (.ex-ic[data-kind]) as a small coloured glyph.
@@ -3412,6 +3669,9 @@
     return KIND_OF[ext] || 'file';
   }
 
+  // Current-folder precedence: selected session → pending new-session folder → project filter. The
+  // session wins so the explorer shows the folder of the conversation in front of the user, which on
+  // an "All projects" window changes with the selection. vsFolder / pickNewCwd put the filter first.
   const explorerRoot = () => { const s = curSession(); return (s && s.project) || C.newFor || S.project || null; };
 
   // Called from renderShell on every render: cheap unless the folder changed.
@@ -4241,7 +4501,7 @@
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     if (!p) { box.replaceChildren(); return; }
-    const underRoot = !!(X.root && exKey(p).startsWith(`${exKey(X.root)}\\`));
+    const underRoot = Paths.isUnder(p, X.root);
     const parts = (underRoot ? String(p).slice(X.root.length + 1) : String(p)).split(/[\\/]/).filter(Boolean);
     const nodes = [];
     let cur = underRoot ? X.root : null;
@@ -4439,7 +4699,7 @@
   }
   function ghReset(repo) {
     G.cur = repo || null;
-    if (A.gh) document.title = G.cur ? `GitHub · ${baseName(G.cur)}` : 'GitHub';
+    showTitle('repo'); // the GitHub window's title names the repository
     G.info = null;
     G.infoError = null;
     G.unchecked.clear();
@@ -4696,13 +4956,19 @@
     if (s.ahead) parts.push(`↑ ${s.ahead}`);
     setText(counts, parts.join(' '));
     counts.hidden = !parts.length;
+    const pa = $('#ghPullAllBtn');
+    const pulling = G.busy === 'pull-all';
+    setText($('#ghPullAllLabel'), pulling ? 'Pulling all…' : 'Pull all');
+    setText($('#ghPullAllSub'), pulling ? 'Click to cancel' : 'Every repository');
+    pa.disabled = !!G.busy && !pulling;
+    toggle(pa, 'busy', pulling);
     $('#ghMore').disabled = !G.cur;
     ghRenderMe();
   }
   function ghRenderStrips() {
     const p = $('#ghProgress');
     p.hidden = !G.busy;
-    if (G.busy) setText($('#ghProgressText'), G.progress || `${{ commit: 'Committing', checkout: 'Switching branch', fetch: 'Fetching', pull: 'Pulling', push: 'Pushing', clone: 'Cloning', merge: 'Merging', stash: 'Stashing', discard: 'Discarding changes', revert: 'Reverting', undo: 'Undoing' }[G.busy] || 'Working'}…`);
+    if (G.busy) setText($('#ghProgressText'), G.progress || `${{ commit: 'Committing', checkout: 'Switching branch', fetch: 'Fetching', pull: 'Pulling', 'pull-all': 'Pulling all repositories', push: 'Pushing', clone: 'Cloning', merge: 'Merging', stash: 'Stashing', discard: 'Discarding changes', revert: 'Reverting', undo: 'Undoing' }[G.busy] || 'Working'}…`);
     const m = $('#ghMsg');
     m.hidden = !G.msg;
     if (G.msg) {
@@ -4980,12 +5246,26 @@
       '-',
       { label: 'Ignore file (add to .gitignore)', disabled: !f.untracked || !!G.busy, run: () => ghIgnore(f.path) },
       ext ? { label: `Ignore all ${ext} files (add to .gitignore)`, disabled: !f.untracked || !!G.busy, run: () => ghIgnore(`*${ext}`) } : null,
+      ...ghFolderIgnoreItems(f.path),
       '-',
       { label: 'Copy file path', run: () => window.stage.copy(abs) },
       { label: 'Copy relative file path', run: () => window.stage.copy(f.path) },
       { label: 'Show in Explorer', disabled: f.status === 'D', run: () => window.stage.explorer.reveal(abs) },
       A.gh ? null : { label: 'Open in editor', disabled: f.status === 'D', run: () => openFile(abs, { pin: true, focus: true }) },
     ]);
+  }
+  // "Ignore folder" items, one per parent folder of a repo-relative path, deepest first.
+  // Patterns are anchored to the repo root (/a/b/) and git's special characters are escaped.
+  function ghFolderIgnoreItems(rel) {
+    const parts = String(rel || '').split('/').slice(0, -1);
+    if (!parts.length) return [];
+    const esc = (s) => s.replace(/[\\*?[\]]/g, '\\$&').replace(/^[#!]/, '\\$&').replace(/ $/, '\\ ');
+    const items = [];
+    for (let i = parts.length; i >= 1; i--) {
+      const folder = parts.slice(0, i).join('/');
+      items.push({ label: `Ignore folder ${folder}/ (add to .gitignore)`, disabled: !!G.busy, run: () => ghIgnore(`/${parts.slice(0, i).map(esc).join('/')}/`) });
+    }
+    return [{ section: 'Ignore folder' }, ...items];
   }
   // Right-click on a file of a commit or the stash.
   function ghPathMenu(e, f) {
@@ -4995,6 +5275,7 @@
       { label: 'Copy relative file path', run: () => window.stage.copy(f.path) },
       { label: 'Show in Explorer', run: () => window.stage.explorer.reveal(abs) },
       A.gh ? null : { label: 'Open in editor', run: () => openFile(abs, { pin: true, focus: true }) },
+      ...(f.path.includes('/') ? ['-', ...ghFolderIgnoreItems(f.path)] : []),
     ]);
   }
   // Right-click on a commit in History.
@@ -5461,6 +5742,31 @@
       ghSay(`Could not fetch ${names}: ${many.failed[0].error}`, true);
     } else if (many.fetched.length) ghSay(`Fetched ${many.fetched.length + 1} repositories.`);
   }
+  // Pull all: fast-forwards every repository the menu lists that is behind its remote. Repositories
+  // with uncommitted changes, a merge in progress, no upstream or diverged history are skipped
+  // (main/git.js pullMany), so nothing here can start a merge or lose work.
+  async function ghPullAll() {
+    if (G.busy === 'pull-all') { G.pullAllCanceled = true; window.stage.git.cancelMany(); return; }
+    if (G.busy) return;
+    G.pullAllCanceled = false;
+    let list = [];
+    const r = await ghOp('pull-all', async () => {
+      list = await ghKnownRepos();
+      if (G.pullAllCanceled) return { ok: false, error: 'Canceled.' };
+      G.progress = `Pulling ${list.length} repositories…`;
+      setText($('#ghProgressText'), G.progress);
+      return window.stage.git.pullMany(list);
+    }, { any: true });
+    if (!r || !r.ok) return;
+    await ghAbLoad(list);
+    if (r.canceled) { ghSay('Canceled.'); return; }
+    const names = (xs) => xs.map((x) => baseName(x.repo)).join(', ');
+    const notable = r.skipped.filter((s) => s.reason !== 'up to date' && s.reason !== 'no upstream' && s.reason !== 'not a repository');
+    const parts = [r.pulled.length ? `Pulled ${r.pulled.length} (${r.pulled.map((p) => `${baseName(p.repo)} ↓ ${p.commits}`).join(', ')})` : 'Nothing to pull'];
+    if (notable.length) parts.push(`skipped ${notable.map((s) => `${baseName(s.repo)}: ${s.reason}`).join(', ')}`);
+    if (r.failed.length) parts.push(`failed ${names(r.failed)}: ${r.failed[0].error}`);
+    ghSay(`${parts.join('; ')}.`, !!r.failed.length);
+  }
   function ghSyncClick() {
     if (G.busy === 'fetch') { G.fetchCanceled = true; window.stage.git.cancel(G.cur); window.stage.git.cancelMany(); return; }
     if (G.busy === 'pull' || G.busy === 'push') { window.stage.git.cancel(G.cur); return; }
@@ -5570,6 +5876,7 @@
     $('#ghRepoBtn').addEventListener('click', stop(() => { if (document.querySelector('.gh-drop[data-for="ghRepoBtn"]')) closeCtx(); else ghRepoMenu(); }));
     $('#ghBranchBtn').addEventListener('click', stop(() => ghBranchMenu()));
     $('#ghSyncBtn').addEventListener('click', ghSyncClick);
+    $('#ghPullAllBtn').addEventListener('click', ghPullAll);
     $('#ghMore').addEventListener('click', stop(() => { const r = $('#ghMore').getBoundingClientRect(); ghMoreMenu({ clientX: r.right - 230, clientY: r.bottom + 4 }); }));
     $('#ghChangesMore').addEventListener('click', stop(() => { const r = $('#ghChangesMore').getBoundingClientRect(); ghChangesMenu({ clientX: r.left, clientY: r.bottom + 4 }); }));
     for (const b of document.querySelectorAll('.gh-vtab')) b.addEventListener('click', () => ghSetView(b.dataset.ghView));
@@ -5945,13 +6252,15 @@
   }
 
   function setProject(p) {
-    const swap = !A.solo && S.ui && normPath(p) !== normPath(S.project);
+    const swap = K.persistsShell && S.ui && normPath(p) !== normPath(S.project);
     if (swap) saveShell(); // under the folder being left
     S.project = p || null;
     if (swap) swapShell();
-    if (!W.project) store.set('project', S.project);
-    window.stage.window.setProject(S.project);
+    if (K.remembersFolder) store.set('project', S.project);
+    if (K.reportsProject) window.stage.window.setProject(S.project);
+    if (A.mode) renderAgentsFolder();
     setText($('#projectLabel'), S.project ? baseName(S.project) : 'All projects');
+    showTitle('project');
     $('#btnProject').title = S.project || 'All projects';
     closeProjectMenu();
     $('#stage').dataset.sig = '';
@@ -6213,6 +6522,7 @@
       if (s.available || s.staged) { closeMenus(); openUpdates(); }
     });
     $('#btnOverview').addEventListener('click', () => select(null));
+    $('#btnAgentsFolder').addEventListener('click', (e) => { e.stopPropagation(); if (document.querySelector('.agents-folder-menu')) closeCtx(); else openAgentsFolderMenu(); });
     // Activity bar: a view's icon opens it in its panel (Explorer at the side, Activity and Flutter at the
     // bottom); the open view's icon collapses that panel.
     for (const b of $('#actbar').querySelectorAll('.act[data-view]')) b.addEventListener('click', () => toggleView(b.dataset.view));
@@ -6330,7 +6640,8 @@
       dirty();
     });
     setText($('#projectLabel'), S.project ? baseName(S.project) : 'All projects');
-    if (!A.solo) window.stage.window.setProject(S.project); // main.js finds the window already on a folder
+    showTitle('project');
+    if (K.reportsProject) window.stage.window.setProject(S.project); // main.js finds the window already on a folder
     renderSources();
     // Approvals bridge: current state, and the first-run offer's buttons.
     $('#btnBridgeOn').onclick = () => setBridge(true);
@@ -6342,9 +6653,15 @@
     ready = true;
     early.forEach(handle);
     if (A.mode) {
-      document.body.classList.add('agents-window');
+      renderAgentsFolder();
       select(A.key);
-      window.stage.agents.onShow((key) => select(key || null));
+      // Opened again from a window: switch to that window's folder, then to its session.
+      window.stage.agents.onShow((req) => {
+        const r = req && typeof req === 'object' ? req : { key: req };
+        if (r.project !== undefined && normPath(r.project || '') !== normPath(S.project || '')) setProject(r.project || null);
+        select(r.key || null);
+        dirty();
+      });
     }
     // GitHub window: start on the folder it was opened from, and switch when another folder's icon is pressed.
     if (A.gh) {

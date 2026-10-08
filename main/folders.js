@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { dialog } = require('electron');
 const { PROJECTS_ROOT, ignoreRegex } = require('./watcher');
+const { cwdIn } = require('./record-facts');
 
 class Folders {
   constructor(userDir, getConfig) {
@@ -54,8 +55,8 @@ class Folders {
         const buf = Buffer.alloc(65536);
         const len = fs.readSync(fd, buf, 0, buf.length, 0);
         fs.closeSync(fd);
-        const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(buf.toString('utf8', 0, len));
-        if (m) cwd = JSON.parse(`"${m[1]}"`);
+        // The first cwd; strict: a value that does not decode leaves the folder unknown.
+        cwd = cwdIn(buf.toString('utf8', 0, len), { strict: true });
       }
     } catch { /* unreadable project dir */ }
     this.cwdCache.set(dirName, cwd);

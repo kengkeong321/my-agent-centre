@@ -4,6 +4,7 @@
   "watcher": {
     "enabled": true,
     "lookbackHours": 12,
+    "historyAll": true,
     "tailBytes": 400000,
     "pollMs": 1000,
     "scanMs": 5000,

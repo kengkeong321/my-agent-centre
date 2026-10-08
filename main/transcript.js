@@ -40,9 +40,32 @@ function feed(t, bytes, tools, classify) {
   return t;
 }
 
+// A slash command as typed ("/context", "/b2u-spec arg"), from the record Claude writes for it.
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+function commandOf(text) {
+  const m = /<command-name>([^<]*)<\/command-name>/.exec(text);
+  if (!m) return null;
+  const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text);
+  const name = m[1].trim();
+  return `${name.startsWith('/') ? name : `/${name}`}${args && args[1].trim() ? ` ${args[1].trim()}` : ''}`;
+}
+// What a local command printed (<local-command-stdout> / <local-command-stderr>).
+function commandOutput(text) {
+  const m = /<local-command-(stdout|stderr)>([\s\S]*?)<\/local-command-\1>/.exec(text);
+  if (!m) return null;
+  const out = m[2].replace(ANSI, '').trim();
+  return out ? { text: cut(out, 8000), error: m[1] === 'stderr' } : null;
+}
+
 function apply(items, o, tools, classify) {
   const c = o.message && o.message.content;
   const ts = Date.parse(o.timestamp) || null;
+  // Newer Claude writes a local command's output as its own system record.
+  if (o.type === 'system' && o.subtype === 'local_command') {
+    const out = commandOutput(typeof o.content === 'string' ? o.content : textOf(o.content));
+    if (out) items.push({ role: 'command-output', text: out.text, error: out.error, ts });
+    return;
+  }
   if (o.type === 'user' && !o.isMeta) {
     const results = toolResultsOf(o);
     if (results.length) {
@@ -57,6 +80,13 @@ function apply(items, o, tools, classify) {
     } else {
       const t = promptOf(o);
       if (t) items.push({ role: 'user', text: t, ts });
+      else {
+        const raw = textOf(c).trim();
+        const cmd = commandOf(raw);
+        const out = !cmd && commandOutput(raw);
+        if (cmd) items.push({ role: 'user', text: cmd, ts, command: true });
+        else if (out) items.push({ role: 'command-output', text: out.text, error: out.error, ts });
+      }
     }
   } else if (o.type === 'assistant' && Array.isArray(c)) {
     for (const b of c) {

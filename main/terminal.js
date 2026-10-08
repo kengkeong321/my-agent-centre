@@ -25,7 +25,8 @@ class Terminals extends EventEmitter {
   }
 
   // Starts a shell in cwd (the user's home when cwd is missing or gone) for the page in webContents wc.
-  create(wc, { cwd, cols, rows } = {}) {
+  create(wc, opts) {
+    const { cwd, cols, rows } = opts || {};
     if (!pty) pty = require('node-pty');
     const dir = cwd && fs.existsSync(cwd) && fs.statSync(cwd).isDirectory() ? cwd : os.homedir();
     const sh = defaultShell();

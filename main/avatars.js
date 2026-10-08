@@ -58,6 +58,11 @@ class Avatars {
     return out;
   }
 
+  // The GitHub tab's request: { ok, map } where map is get(emails).
+  async lookup(emails) {
+    return { ok: true, map: await this.get(emails) };
+  }
+
   one(email) {
     if (this.mem.has(email)) return Promise.resolve(this.mem.get(email));
     const f = this.failed.get(email);

@@ -21,13 +21,34 @@ function sdkAdb() {
   return fs.existsSync(adb) ? adb : null;
 }
 
+// Start the adb server from a short-lived `adb start-server` before anything here talks to a device.
+// Whatever adb client finds no server running forks it as its own child; if that client sits inside a
+// tree this app later ends with `taskkill /T` (the device watcher, flutter devices, flutter run/logs,
+// scrcpy), the server dies with it and every running `flutter run` loses its device. Started this way,
+// the server's parent exits at once, so no tree kill can reach it. Never rejects.
+const ADB_START_TIMEOUT = 15000;
+function ensureAdbServer() {
+  const adb = sdkAdb();
+  if (!adb) return Promise.resolve();
+  return new Promise((resolve) => {
+    let child;
+    try { child = spawn(adb, ['start-server'], { windowsHide: true, stdio: 'ignore' }); } catch { resolve(); return; }
+    const timer = setTimeout(resolve, ADB_START_TIMEOUT);
+    const done = () => { clearTimeout(timer); resolve(); };
+    child.on('exit', done);
+    child.on('error', done);
+  });
+}
+
 class Flutter extends EventEmitter {
   constructor() {
     super();
     this.procs = new Map(); // `${normalized cwd}|${channel}` -> { child, kind, stopped }
     this.watchers = new Set(); // ids of pages showing the Flutter panel
+    this.hooked = new Set(); // webContents ids whose 'destroyed' already stops their tracking
     this.tracker = null; // adb track-devices child while anyone watches
     this.trackRetry = null;
+    this.trackStarting = false; // waiting on ensureAdbServer before the watcher spawns
   }
 
   key(cwd, channel = 'run') { return `${path.resolve(cwd).toLowerCase()}|${channel}`; }
@@ -54,7 +75,8 @@ class Flutter extends EventEmitter {
   out(cwd, text, stream = 'out', channel = 'run') { this.emit('output', { cwd, stream, text, channel }); }
 
   run(cwd, kind, steps) {
-    if (!this.detect(cwd).ok) return { ok: false, error: 'No pubspec.yaml in this folder.' };
+    // flutter logs only reads the device, so it runs in any existing folder; clean and run need a project.
+    if (kind === 'logs' ? !(cwd && fs.existsSync(cwd)) : !this.detect(cwd).ok) return { ok: false, error: kind === 'logs' ? 'Folder not found.' : 'No pubspec.yaml in this folder.' };
     const channel = channelOf(kind);
     const k = this.key(cwd, channel);
     if (this.procs.has(k)) return { ok: false, error: `flutter ${this.procs.get(k).kind} is already running here.` };
@@ -75,7 +97,9 @@ class Flutter extends EventEmitter {
         next(i + 1);
       });
     };
-    next(0);
+    // clean never touches a device; run and logs do, so the adb server must exist outside their tree.
+    if (kind === 'clean') next(0);
+    else ensureAdbServer().then(() => next(0));
     return { ok: true };
   }
 
@@ -126,7 +150,8 @@ class Flutter extends EventEmitter {
     else child.kill('SIGTERM');
   }
 
-  devices(cwd) {
+  async devices(cwd) {
+    await ensureAdbServer();
     return new Promise((resolve) => {
       const child = this.start(cwd && fs.existsSync(cwd) ? cwd : process.cwd(), ['devices', '--machine']);
       let text = '';
@@ -163,10 +188,28 @@ class Flutter extends EventEmitter {
     return { ok: true };
   }
 
+  // track() for the page in webContents wc: a closed window stops watching.
+  trackWindow(wc, on) {
+    const id = wc.id;
+    if (!this.hooked.has(id)) {
+      this.hooked.add(id);
+      wc.once('destroyed', () => { this.hooked.delete(id); this.track(id, false); });
+    }
+    return this.track(id, !!on);
+  }
+
   startTracker() {
-    if (this.tracker || this.trackRetry || !this.watchers.size) return;
+    if (this.tracker || this.trackRetry || this.trackStarting || !this.watchers.size) return;
     const adb = sdkAdb();
     if (!adb) return;
+    this.trackStarting = true;
+    ensureAdbServer().then(() => {
+      this.trackStarting = false;
+      if (!this.tracker && this.watchers.size) this.spawnTracker(adb);
+    });
+  }
+
+  spawnTracker(adb) {
     let child;
     try {
       child = spawn(adb, ['track-devices'], { windowsHide: true });
@@ -193,7 +236,8 @@ class Flutter extends EventEmitter {
     this.trackRetry = null;
     const child = this.tracker;
     this.tracker = null;
-    this.kill(child);
+    // The watcher process only, never its tree: an adb server it forked is shared with flutter run.
+    if (child && child.exitCode === null) { try { child.kill(); } catch { /* already gone */ } }
   }
 
   stopAll() {
@@ -204,4 +248,4 @@ class Flutter extends EventEmitter {
   }
 }
 
-module.exports = { Flutter, SAFE_ARG, sdkAdb };
+module.exports = { Flutter, SAFE_ARG, sdkAdb, ensureAdbServer };

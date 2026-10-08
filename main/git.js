@@ -1,6 +1,8 @@
 // Git: the backend of the GitHub tab (a GitHub Desktop-style view). Runs the system git for one
 // repository at a time: status, diffs, commit, discard, branches, merge, fetch / pull / push, history,
 // stash, undo and revert. Every method answers { ok, ... } or { ok: false, error } and never throws.
+// The page's arguments reach the methods as they are (main/ipc.js), so an options object may be null
+// and a list may be anything: each method defaults them itself.
 // Writes to one repository run one after another (a queue per repository), so two quick clicks never
 // collide on .git/index.lock.
 const fs = require('fs');
@@ -11,6 +13,7 @@ const { spawn } = require('child_process');
 
 const LOCAL_MS = 60 * 1000;
 const NET_MS = 10 * 60 * 1000;
+const STATUS_MS = 15 * 1000; // the Explorer's badges: a refresh comes along soon anyway
 const MAX_OUT = 64 * 1024 * 1024;
 const MAX_DIFF = 2 * 1024 * 1024;
 const US = '\x1f';
@@ -18,10 +21,12 @@ const RS = '\x1e';
 const posix = (p) => String(p).split(path.sep).join('/');
 
 // ───── Parsers ────────────────────────────────────────────────────
-// One letter per file, as GitHub Desktop shows it: A new, M modified, D deleted, R renamed, C conflict.
+// One letter per file, as GitHub Desktop shows it: A new, M modified, D deleted, R renamed, C conflict
+// (and I for an ignored entry, which only statusMap asks for).
 function letterOf(x, y, kind) {
   if (kind === 'u') return 'C';
   if (kind === '?') return 'A';
+  if (kind === '!') return 'I';
   if (x === 'R' || y === 'R' || kind === '2') return 'R';
   if (x === 'A') return 'A';
   if (x === 'D' || y === 'D') return 'D';
@@ -55,19 +60,37 @@ function parseStatusV2(out) {
     else if (kind === '2') { xy = parts[1]; p = parts.slice(9).join(' '); oldPath = recs[++i] || null; }
     else if (kind === 'u') { xy = parts[1]; p = parts.slice(10).join(' '); }
     else if (kind === '?') { xy = '??'; p = line.slice(2); }
-    else continue; // '!' ignored entries are not asked for
+    else if (kind === '!') { xy = '!!'; p = line.slice(2); } // only with --ignored (the Explorer's statusMap)
+    else continue;
     const x = xy[0];
     const y = xy[1];
     r.files.push({
       path: p, oldPath, x, y,
       status: letterOf(x, y, kind),
       untracked: kind === '?',
+      ignored: kind === '!',
       conflicted: kind === 'u',
-      staged: kind !== '?' && kind !== 'u' && x !== '.',
-      unstaged: kind === '?' || kind === 'u' || y !== '.',
+      staged: kind !== '?' && kind !== 'u' && kind !== '!' && x !== '.',
+      unstaged: kind === '?' || kind === 'u' || (kind !== '!' && y !== '.'),
     });
   }
   return r;
+}
+
+// The Explorer tree's letter for one status entry, as VS Code shows it: U untracked, A added, M modified,
+// D deleted, R renamed, C conflict, I ignored; null when there is nothing to show (a copy). xy is the
+// entry's two status letters ('??' untracked, '!!' ignored). A folder carries the strongest letter
+// among its children, by BADGE_RANK.
+const BADGE_RANK = { C: 6, D: 5, M: 4, R: 4, A: 3, U: 2 };
+function badgeOf(xy) {
+  if (xy === '!!') return 'I';
+  if (xy === '??') return 'U';
+  if (xy.includes('U') || xy === 'AA' || xy === 'DD') return 'C';
+  if (xy[0] === 'R' || xy[1] === 'R') return 'R';
+  if (xy[0] === 'D' || xy[1] === 'D') return 'D';
+  if (xy[0] === 'A') return 'A';
+  if (/[MT]/.test(xy)) return 'M';
+  return null;
 }
 
 // The log format below: fields split by US, commits by RS.
@@ -264,6 +287,44 @@ class Git {
     });
   }
 
+  // The Explorer tree's badges for the folder dir (a repository's top level or any folder inside it).
+  // → { ok, repo, files, dirs }: files maps a path under dir (posix, lower-case) to its letter (badgeOf);
+  // dirs the same for folders, where I is an ignored folder and any other letter is the strongest among
+  // its children. Entries elsewhere in the repository are left out. Not a repository, or no git:
+  // { ok: true, repo: null, files: {}, dirs: {}, reason }. Read-only and outside the write queue;
+  // GIT_OPTIONAL_LOCKS=0 (run) keeps status from rewriting .git/index, which the Explorer's watcher
+  // would otherwise see as a change and ask for another status: a loop.
+  async statusMap(dir) {
+    const none = (reason) => ({ ok: true, repo: null, files: {}, dirs: {}, reason });
+    try {
+      const base = path.resolve(String(dir || ''));
+      const t = await this.top(base);
+      if (!t.ok) return none(t.notRepo === false && /not installed/.test(t.error) ? 'git is not installed' : 'not a git repository');
+      const repo = t.repo;
+      const st = await this.run(repo, ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignored=matching'], { timeout: STATUS_MS });
+      if (st.code !== 0) return { ...none(st.stderr.trim() || errText(st)), repo };
+      const files = {};
+      const dirs = {};
+      for (const f of parseStatusV2(st.stdout).files) {
+        const code = badgeOf(f.x + f.y);
+        if (!code) continue;
+        const rel = posix(path.relative(base, path.resolve(repo, f.path))).toLowerCase();
+        if (rel.startsWith('../') || rel === '..' || path.isAbsolute(rel)) continue; // elsewhere in the repo
+        const isDir = f.path.endsWith('/');
+        const key = isDir ? rel.replace(/\/$/, '') : rel;
+        if (isDir) dirs[key] = code; else files[key] = code;
+        if (code === 'I') continue; // ignored entries do not colour their folders
+        const parts = key.split('/');
+        for (let n = parts.length - 1; n > 0; n--) {
+          const anc = parts.slice(0, n).join('/');
+          const cur = dirs[anc];
+          if (!cur || cur === 'I' || (BADGE_RANK[code] || 0) > (BADGE_RANK[cur] || 0)) dirs[anc] = code;
+        }
+      }
+      return { ok: true, repo, files, dirs };
+    } catch (e) { return none(e.message); }
+  }
+
   // Commits to pull / push for many repositories, from the last fetch (no network), for the repository menu.
   // → { ok, map: { [path]: { behind, ahead } } }; a path with no upstream or no repository is left out.
   async aheadBehind(paths) {
@@ -289,7 +350,8 @@ class Git {
   // mode 'work': HEAD (or the old path of a rename) against the working file.
   // mode 'commit': the commit's first parent against the commit. mode 'stash': the stash's base
   // against the stash (untracked files live in the stash's third parent).
-  diff(repo, req = {}) {
+  diff(repo, opts) {
+    const req = opts || {};
     return this.with(repo, async (top) => {
       const p = this.rel(top, req.path);
       const old = req.oldPath ? this.rel(top, req.oldPath) : p;
@@ -324,7 +386,8 @@ class Git {
   }
 
   // History: newest first, `limit` at a time. unpushed: the shas not on the upstream (or on no remote).
-  log(repo, { skip = 0, limit = 100 } = {}) {
+  log(repo, opts) {
+    const { skip = 0, limit = 100 } = opts || {};
     return this.with(repo, async (top) => {
       const head = await this.run(top, ['rev-parse', '--verify', '-q', 'HEAD']);
       if (head.code !== 0) return { ok: true, commits: [], unpushed: [], more: false };
@@ -421,7 +484,8 @@ class Git {
   // Commits exactly the given files (GitHub Desktop's ticked files), with their working-tree content.
   // Staged changes in other files stay staged. With no files and amend, only the message changes.
   // During a merge every file goes in (git refuses a partial commit then).
-  commit(repo, req = {}) {
+  commit(repo, opts) {
+    const req = opts || {};
     return this.with(repo, async (top) => {
       const summary = String(req.summary || '').trim();
       if (!summary) return { ok: false, error: 'Enter a summary.' };
@@ -464,7 +528,8 @@ class Git {
 
   // Throws away changes. Files in HEAD go back to HEAD; new files go to the Recycle Bin.
   // files: [{ path, oldPath, status, untracked }].
-  discard(repo, files = []) {
+  discard(repo, list) {
+    const files = Array.isArray(list) ? list : [];
     return this.with(repo, async (top) => {
       const head = await this.run(top, ['rev-parse', '--verify', '-q', 'HEAD']);
       const born = head.code === 0;
@@ -507,7 +572,8 @@ class Git {
   }
 
   // Marks a conflicted file resolved (stages it as it is now).
-  markResolved(repo, paths = []) {
+  markResolved(repo, list) {
+    const paths = Array.isArray(list) ? list : [];
     return this.with(repo, async (top) => {
       const ps = paths.map((p) => this.rel(top, p));
       const r = await this.run(top, ['add', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: ps.join('\0'), literal: true });
@@ -530,7 +596,8 @@ class Git {
   // ── Branches
   // Switches branch. A remote branch with no local one gets a local tracking branch.
   // dirty: true when local changes would be overwritten (the page offers to stash them first).
-  checkout(repo, name, { remote = false } = {}) {
+  checkout(repo, name, opts) {
+    const { remote = false } = opts || {};
     return this.with(repo, async (top) => {
       const n = String(name || '').trim();
       if (!n || n.startsWith('-')) return { ok: false, error: 'Unknown branch.' };
@@ -549,7 +616,8 @@ class Git {
     }, true);
   }
 
-  createBranch(repo, name, { from = null, checkout = true } = {}) {
+  createBranch(repo, name, opts) {
+    const { from = null, checkout = true } = opts || {};
     return this.with(repo, async (top) => {
       const c = await this.checkRef(top, name);
       if (!c.ok) return c;
@@ -573,7 +641,8 @@ class Git {
   }
 
   // unmerged: true when git refused because the branch is not merged (the page asks again to force).
-  deleteBranch(repo, name, { force = false } = {}) {
+  deleteBranch(repo, name, opts) {
+    const { force = false } = opts || {};
     return this.with(repo, async (top) => {
       const n = String(name || '');
       if (!n || n.startsWith('-')) return { ok: false, error: 'Unknown branch.' };
@@ -612,7 +681,8 @@ class Git {
   // Fetches every repository in paths, four at a time, for "Fetch origin" fetching all known repositories.
   // exclude: the repository the page fetches itself. Folders that are gone, are not repositories or have
   // no remote are skipped. → { ok, fetched: [repo], failed: [{ repo, error }], canceled }
-  async fetchMany(paths, { exclude } = {}) {
+  async fetchMany(paths, opts) {
+    const { exclude } = opts || {};
     const run = { canceled: false, keys: new Set() };
     this.many = this.many || new Set();
     this.many.add(run);
@@ -641,7 +711,75 @@ class Git {
     } catch (e) { return { ok: false, error: e.message }; } finally { this.many.delete(run); }
   }
 
-  // Stops every fetchMany: the running fetches are killed and the queued ones never start.
+  // Fast-forwards every repository in paths to its upstream, four at a time, for "Pull all repositories".
+  // Never merges or rebases: a repository that is dirty, detached, mid-merge, has no upstream, is up to
+  // date or has diverged is skipped with the reason.
+  // → { ok, pulled: [{ repo, commits }], skipped: [{ repo, reason }], failed: [{ repo, error }], canceled }
+  async pullMany(paths, opts) {
+    const { exclude } = opts || {};
+    const run = { canceled: false, keys: new Set() };
+    this.many = this.many || new Set();
+    this.many.add(run);
+    const pulled = [];
+    const skipped = [];
+    const failed = [];
+    const first = (r) => errText(r).split('\n')[0];
+    try {
+      const skip = exclude ? await this.top(exclude) : null;
+      const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+      const todo = [];
+      const list = (Array.isArray(paths) ? paths : []).filter(Boolean);
+      const tops = await Promise.all(list.map((p) => this.top(p)));
+      tops.forEach((t, i) => {
+        if (!t.ok) {
+          if (t.notRepo || /does not exist|not a folder/.test(t.error)) { if (!skipped.some((s) => same(s.repo, String(list[i])))) skipped.push({ repo: String(list[i]), reason: 'not a repository' }); }
+          else failed.push({ repo: String(list[i]), error: t.error });
+        } else if (!(skip && skip.ok && same(skip.repo, t.repo)) && !todo.some((r) => same(r, t.repo))) todo.push(t.repo);
+      });
+      const one = async (repo) => {
+        const st = await this.run(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=no']);
+        if (st.code !== 0) return { error: first(st) };
+        const s = parseStatusV2(st.stdout);
+        if (s.detached) return { reason: 'detached HEAD' };
+        const gd = await this.gitDir(repo);
+        const has = (f) => fs.existsSync(path.join(gd, f));
+        const state = has('rebase-merge') || has('rebase-apply') ? 'rebase' : has('MERGE_HEAD') ? 'merge' : has('CHERRY_PICK_HEAD') ? 'cherry-pick' : has('REVERT_HEAD') ? 'revert' : null;
+        if (state) return { reason: `${state} in progress` };
+        if (!s.upstream) return { reason: 'no upstream' };
+        if (s.files.length) return { reason: 'uncommitted changes' };
+        run.keys.add(repo.toLowerCase());
+        const f = await this.run(repo, ['fetch', '--all', '--prune', '--quiet'], { timeout: NET_MS, key: repo.toLowerCase() });
+        run.keys.delete(repo.toLowerCase());
+        if (f.canceled || run.canceled) return { canceled: true };
+        if (f.code !== 0) return { error: first(f) };
+        const ab = await this.run(repo, ['rev-list', '--left-right', '--count', '@{upstream}...HEAD']);
+        const m = ab.code === 0 && /^(\d+)\s+(\d+)/.exec(ab.stdout.trim());
+        if (!m) return { error: ab.code === 0 ? 'Could not count commits behind the upstream.' : first(ab) };
+        const behind = Number(m[1]);
+        const ahead = Number(m[2]);
+        if (!behind) return { reason: 'up to date' };
+        if (ahead) return { reason: 'diverged' };
+        const mg = await this.run(repo, ['merge', '--ff-only', '--quiet', '@{u}']);
+        if (mg.code !== 0) return { error: first(mg) };
+        return { commits: behind };
+      };
+      const worker = async () => {
+        while (todo.length && !run.canceled) {
+          const repo = todo.shift();
+          let r;
+          try { r = await this.queue(repo, () => one(repo)); } catch (e) { r = { error: e.message }; }
+          if (r.canceled) continue;
+          if (r.error) failed.push({ repo, error: r.error });
+          else if (r.reason) skipped.push({ repo, reason: r.reason });
+          else pulled.push({ repo, commits: r.commits });
+        }
+      };
+      await Promise.all([1, 2, 3, 4].map(worker));
+      return { ok: true, pulled, skipped, failed, canceled: run.canceled };
+    } catch (e) { return { ok: false, error: e.message }; } finally { this.many.delete(run); }
+  }
+
+  // Stops every fetchMany and pullMany: the running fetches are killed and the queued ones never start.
   cancelMany() {
     for (const run of this.many || []) {
       run.canceled = true;
@@ -784,4 +922,4 @@ class Git {
 }
 // ─────────────────────────────────────────────────────────
 
-module.exports = { Git, parseStatusV2, parseLog, parseNameStatus, webUrl, errText };
+module.exports = { Git, parseStatusV2, badgeOf, parseLog, parseNameStatus, webUrl, errText };

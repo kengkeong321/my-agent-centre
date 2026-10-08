@@ -568,4 +568,27 @@ class VsCode extends EventEmitter {
   // ─────────────────────────────────────────────────────────
 }
 
-module.exports = { VsCode, findCode };
+// ───── Open a session ────────────────────────────────────────────────────
+// Brings the user to a VS Code session that is waiting on them. The extension's documented handler
+// (vscode://anthropic.claude-code/open?session=) only finds sessions of the workspace in the active
+// window, so the session's folder is opened/focused first, then the session tab.
+// A prompt rides along in the same URI (the extension's /open takes session and prompt), which is how
+// the app hands a message to a session VS Code is busy running.
+// deps: validate (folders.validate), openExternal (shell.openExternal), waitMs between the two opens.
+async function openSession({ project, sessionId, prompt }, { validate, openExternal, waitMs = 1500 }) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(sessionId || ''))) return { ok: false, error: 'Unknown session id.' };
+  const v = validate(project);
+  if (!v.ok) return v;
+  const p = prompt ? `&prompt=${encodeURIComponent(String(prompt).slice(0, 8000))}` : '';
+  try {
+    await openExternal(`vscode://file/${encodeURI(v.path.replace(/\\/g, '/'))}`);
+    await sleep(waitMs);
+    await openExternal(`vscode://anthropic.claude-code/open?session=${encodeURIComponent(sessionId)}${p}`);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: `Could not open VS Code: ${e.message}` };
+  }
+}
+// ─────────────────────────────────────────────────────────
+
+module.exports = { VsCode, findCode, openSession };

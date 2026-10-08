@@ -686,6 +686,7 @@ body.agents-window .dock, body.agents-window #resizerDock,
 body.agents-window .titlerow, body.agents-window #composerSlot, body.agents-window .banner { display: none !important; }
 body.agents-window .shell { grid-template-columns: minmax(0, 1fr) !important; }
 body.agents-window .editor { grid-column: 1 / -1; }
+.stage-head .agents-folder { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The GitHub window: the same page showing only the GitHub view */
 body.github-window .actbar, body.github-window .sidepanel, body.github-window #resizerSide, body.github-window .tabstrip,
 body.github-window .dock, body.github-window #resizerDock,
@@ -719,6 +720,13 @@ body.github-window .editor { grid-column: 1 / -1; }
 /* ───── Flutter ───── */
 .fl-bar { flex: 1; flex-wrap: nowrap; overflow-x: auto; gap: 6px; }
 .fl-bar .fl-proj { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.msg.cmd-out { border-left: 2px solid var(--border); padding: 4px 10px; color: var(--text); }
+.msg.cmd-out pre { margin: 0; white-space: pre-wrap; font-family: var(--mono); font-size: 12px; }
+.msg.cmd-out.error { border-left-color: var(--danger); }
+.session-more { display: block; width: 100%; padding: 6px 10px; border: 0; background: none; color: var(--muted); text-align: center; cursor: pointer; font-size: 12px; }
+.session-more:hover { color: var(--text); background: var(--surface-2); }
+.fl-bar .fl-proj.fl-warn { font-family: inherit; color: var(--warn, #d29922); }
+.fl-bar select.fl-folder { max-width: 220px; font-family: var(--mono); }
 .fl-bar select { height: 26px; padding: 0 6px; font-size: 12px; max-width: 200px; }
 .fl-bar .sep { width: 1px; height: 18px; background: var(--border); flex-shrink: 0; }
 .fl-bar .grow { flex: 1; }
@@ -1043,6 +1051,8 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-tb .chev { color: var(--muted); font-size: 10px; }
 .gh-sync { width: 240px; }
 .gh-sync.busy > svg { animation: gh-rot 1s linear infinite; color: var(--brand); }
+#ghPullAllBtn { width: 170px; }
+#ghPullAllBtn.busy > svg { animation: none; }
 .gh-counts { font: 600 11.5px var(--mono); color: var(--text); background: var(--surface-3); border-radius: 99px; padding: 1px 7px; white-space: nowrap; }
 .gh-counts[hidden] { display: none; }
 .gh-bar > .icon-sm { align-self: center; margin-right: 8px; }

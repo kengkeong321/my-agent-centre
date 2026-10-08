@@ -8,6 +8,22 @@ const on = (ch) => (cb) => {
   return () => ipcRenderer.removeListener(ch, h);
 };
 
+// The channels main/ipc.js forwards straight to a module method, by channel prefix: each name becomes
+// window.stage.<namespace>.<name> calling '<prefix>:<name>'. The sandboxed preload cannot require
+// ipc.js, so its FORWARDED is repeated here; test/ipc.test.js fails when the two lists differ.
+const FORWARDED = {
+  git: ['top', 'info', 'aheadBehind', 'diff', 'log', 'commitFiles', 'branches', 'stashList', 'stashFiles',
+    'commit', 'discard', 'ignore', 'markResolved', 'abort', 'checkout', 'createBranch', 'renameBranch',
+    'deleteBranch', 'merge', 'stash', 'stashPop', 'stashDrop', 'undo', 'revert', 'init', 'cancel',
+    'fetchMany', 'pullMany', 'cancelMany', 'avatars'],
+  explorer: ['list', 'create', 'rename', 'trash', 'read', 'stat', 'write', 'gitStatus', 'openVs', 'reveal', 'watch', 'unwatch'],
+  github: ['accounts', 'repos', 'localMap'],
+  term: ['create', 'write', 'resize', 'kill'],
+  flutter: ['detect', 'devices', 'track', 'cleanGet', 'run', 'input', 'stop', 'logs'],
+  mirror: ['start', 'stop', 'running'],
+};
+const calls = (prefix) => Object.fromEntries(FORWARDED[prefix].map((name) => [name, call(`${prefix}:${name}`)]));
+
 contextBridge.exposeInMainWorld('stage', {
   init: call('init'),
   onEvents(cb) {
@@ -37,9 +53,7 @@ contextBridge.exposeInMainWorld('stage', {
   // The GitHub window, and the repository menu's account / repository lists (main/github-repos.js).
   github: {
     open: call('github:open'),
-    accounts: call('github:accounts'),
-    repos: call('github:repos'),
-    localMap: call('github:localMap'),
+    ...calls('github'), // accounts, repos, localMap
     onShow: on('github:show'),
   },
   folders: {
@@ -64,6 +78,7 @@ contextBridge.exposeInMainWorld('stage', {
     reply: call('chat:reply'),
     state: call('chat:state'),
     control: call('chat:control'),
+    reloadCommands: call('chat:reloadCommands'),
     onEvent: on('chat:event'),
     onPermission: on('chat:permission'),
     onPermissionDone: on('chat:permission-done'),
@@ -75,14 +90,7 @@ contextBridge.exposeInMainWorld('stage', {
     onStatus: on('bridge:status'),
   },
   flutter: {
-    detect: call('flutter:detect'),
-    devices: call('flutter:devices'),
-    track: call('flutter:track'),
-    cleanGet: call('flutter:cleanGet'),
-    run: call('flutter:run'),
-    input: call('flutter:input'),
-    stop: call('flutter:stop'),
-    logs: call('flutter:logs'),
+    ...calls('flutter'),
     onOutput: on('flutter:output'),
     onState: on('flutter:state'),
     onDevicesChanged: on('flutter:devicesChanged'),
@@ -127,59 +135,19 @@ contextBridge.exposeInMainWorld('stage', {
     onInstalled: on('vscode:installed'),
   },
   mirror: {
-    start: call('mirror:start'),
-    stop: call('mirror:stop'),
-    running: call('mirror:running'),
+    ...calls('mirror'),
     onState: on('mirror:state'),
   },
   // Explorer side view and the editor (main/explorer.js).
   explorer: {
-    list: call('explorer:list'),
-    create: call('explorer:create'),
-    rename: call('explorer:rename'),
-    trash: call('explorer:trash'),
-    read: call('explorer:read'),
-    stat: call('explorer:stat'),
-    write: call('explorer:write'),
-    gitStatus: call('explorer:gitStatus'),
-    watch: call('explorer:watch'),
-    unwatch: call('explorer:unwatch'),
-    openVs: call('explorer:openVs'),
-    reveal: call('explorer:reveal'),
+    ...calls('explorer'),
     onChanged: on('explorer:changed'),
   },
   // The GitHub tab (main/git.js).
   git: {
-    top: call('git:top'),
-    info: call('git:info'),
-    aheadBehind: call('git:aheadBehind'),
-    diff: call('git:diff'),
-    log: call('git:log'),
-    commitFiles: call('git:commitFiles'),
-    branches: call('git:branches'),
-    stashList: call('git:stashList'),
-    stashFiles: call('git:stashFiles'),
-    commit: call('git:commit'),
-    discard: call('git:discard'),
-    ignore: call('git:ignore'),
-    markResolved: call('git:markResolved'),
-    abort: call('git:abort'),
-    checkout: call('git:checkout'),
-    createBranch: call('git:createBranch'),
-    renameBranch: call('git:renameBranch'),
-    deleteBranch: call('git:deleteBranch'),
-    merge: call('git:merge'),
-    stash: call('git:stash'),
-    stashPop: call('git:stashPop'),
-    stashDrop: call('git:stashDrop'),
-    undo: call('git:undo'),
-    revert: call('git:revert'),
-    init: call('git:init'),
-    cancel: call('git:cancel'),
-    avatars: call('git:avatars'),
+    ...calls('git'),
+    // These stream progress to this window (git:progress), so main.js registers them by hand.
     fetch: call('git:fetch'),
-    fetchMany: call('git:fetchMany'),
-    cancelMany: call('git:cancelMany'),
     pull: call('git:pull'),
     push: call('git:push'),
     clone: call('git:clone'),
@@ -187,10 +155,7 @@ contextBridge.exposeInMainWorld('stage', {
   },
   // Integrated terminal (main/terminal.js): shells on pseudo-terminals, owned by this window.
   terminal: {
-    create: call('term:create'),
-    write: call('term:write'),
-    resize: call('term:resize'),
-    kill: call('term:kill'),
+    ...calls('term'),
     focus: call('term:focus'),
     onData: on('term:data'),
     onExit: on('term:exit'),

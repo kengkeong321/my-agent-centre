@@ -5,29 +5,14 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
-const { execFile } = require('child_process');
 const { EventEmitter } = require('events');
 const { shell } = require('electron');
+const { Git } = require('./git');
 
 const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.svg': 'image/svg+xml', '.avif': 'image/avif' };
 const IMAGE_MAX = 20 * 1024 * 1024;
 const BAD_CHARS = /[\\/:*?"<>|\u0000-\u001f]/;
 const collate = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
-const posix = (p) => String(p).split(path.sep).join('/');
-
-// git status letters as VS Code shows them: U untracked, A added, M modified, D deleted, R renamed,
-// C conflict, I ignored. Folders carry the strongest letter among their children.
-const RANK = { C: 6, D: 5, M: 4, R: 4, A: 3, U: 2 };
-function codeOf(xy) {
-  if (xy === '!!') return 'I';
-  if (xy === '??') return 'U';
-  if (xy.includes('U') || xy === 'AA' || xy === 'DD') return 'C';
-  if (xy[0] === 'R' || xy[1] === 'R') return 'R';
-  if (xy[0] === 'D' || xy[1] === 'D') return 'D';
-  if (xy[0] === 'A') return 'A';
-  if (/[MT]/.test(xy)) return 'M';
-  return null;
-}
 
 // A name typed into New File / New Folder / Rename. Slashes are allowed for New File and New Folder
 // (a/b/c.txt creates the folders on the way), never for Rename.
@@ -45,10 +30,12 @@ function checkName(raw, allowPath) {
 }
 
 class Explorer extends EventEmitter {
-  constructor(getConfig, validateRoot) {
+  // opts.git: the Git (main/git.js) that answers gitStatus; main.js passes its shared one.
+  constructor(getConfig, validateRoot, opts = {}) {
     super();
     this.getConfig = getConfig;
     this.validateRoot = validateRoot; // folders.validate: realpath + is-a-folder
+    this.git = opts.git || new Git();
     this.watcher = null;
     this.watchRoot = null;
     this.pending = null;
@@ -182,7 +169,8 @@ class Explorer extends EventEmitter {
     } catch (e) { return { ok: false, error: e.message }; }
   }
 
-  async write({ path: p, text, mtimeMs, bom, force }) {
+  async write(req) {
+    const { path: p, text, mtimeMs, bom, force } = req || {};
     const abs = this.absFile(p);
     if (!abs) return { ok: false, error: 'Not a file path.' };
     try {
@@ -211,53 +199,14 @@ class Explorer extends EventEmitter {
   // ─────────────────────────────────────────────────────────
 
   // ───── Git status ────────────────────────────────────────────────────
-  // GIT_OPTIONAL_LOCKS=0 (and --no-optional-locks) keeps git status from rewriting .git/index, which
-  // the watcher would otherwise see as a change and ask for another status: a loop.
-  git(args, cwd) {
-    return new Promise((resolve) => {
-      const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
-      execFile('git', ['--no-optional-locks', ...args], { cwd, env, windowsHide: true, maxBuffer: 32 * 1024 * 1024, timeout: 15000 }, (err, stdout, stderr) => resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') }));
-    });
-  }
-
-  // files: rel (posix, lower-case) -> letter; dirs: the same for folders, where I is an ignored folder
-  // and any other letter is inherited from its children.
+  // The tree's badges come from Git.statusMap (main/git.js): files: rel (posix, lower-case) -> letter;
+  // dirs: the same for folders, where I is an ignored folder and any other letter is inherited from
+  // its children. Off in settings, or no repository: empty maps and a reason.
   async gitStatus(root) {
     const v = this.validateRoot(root);
     if (!v.ok) return v;
-    const none = (reason) => ({ ok: true, repo: null, files: {}, dirs: {}, reason });
-    if (!this.cfg().gitDecorations) return none('off');
-    const top = await this.git(['rev-parse', '--show-toplevel'], v.path);
-    if (top.err) return none(top.err.code === 'ENOENT' ? 'git is not installed' : 'not a git repository');
-    const repo = path.resolve(top.stdout.trim());
-    const st = await this.git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching'], v.path);
-    if (st.err) return { ...none(st.stderr.trim() || st.err.message), repo };
-    const files = {};
-    const dirs = {};
-    const recs = st.stdout.split('\0');
-    for (let i = 0; i < recs.length; i++) {
-      const r = recs[i];
-      if (r.length < 4) continue;
-      const xy = r.slice(0, 2);
-      const p = r.slice(3);
-      if (xy[0] === 'R' || xy[0] === 'C') i++; // the old path follows as its own record
-      const code = codeOf(xy);
-      if (!code) continue;
-      const abs = path.resolve(repo, p);
-      const rel = posix(path.relative(v.path, abs)).toLowerCase();
-      if (rel.startsWith('../') || rel === '..' || path.isAbsolute(rel)) continue; // elsewhere in the repo
-      const isDir = p.endsWith('/');
-      const key = isDir ? rel.replace(/\/$/, '') : rel;
-      if (isDir) dirs[key] = code; else files[key] = code;
-      if (code === 'I') continue; // ignored entries do not colour their folders
-      const parts = key.split('/');
-      for (let n = parts.length - 1; n > 0; n--) {
-        const anc = parts.slice(0, n).join('/');
-        const cur = dirs[anc];
-        if (!cur || cur === 'I' || (RANK[code] || 0) > (RANK[cur] || 0)) dirs[anc] = code;
-      }
-    }
-    return { ok: true, repo, files, dirs };
+    if (!this.cfg().gitDecorations) return { ok: true, repo: null, files: {}, dirs: {}, reason: 'off' };
+    return this.git.statusMap(v.path);
   }
   // ─────────────────────────────────────────────────────────
 

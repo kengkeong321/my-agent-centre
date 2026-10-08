@@ -5,13 +5,37 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
-const { viewOf, sigOf } = require('./interpret');
+const { Approvals } = require('./approvals');
 
 const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
 const PLAN_READS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const IDLE_CLOSE_MS = 30 * 60 * 1000;
 const PROBE_MS = 2 * 60 * 1000;
+const SPARE_MS = 5 * 60 * 1000; // a prewarmed process nobody claimed is closed after this
+const DELTA_MS = 30; // streamed text is batched this long per chat before it crosses IPC
+const LIST_TIMEOUT_MS = 30000;
+const TOOL_BLOCKS = new Set(['tool_use', 'server_tool_use', 'mcp_tool_use']);
+
+// Same folder, however the page spelled it. Deliberately not Paths.same (renderer/lib/paths.js): this
+// resolves relative paths and '..', folds case only on Windows, and an empty side never matches.
+const sameDir = (a, b) => {
+  if (!a || !b) return false;
+  const n = (p) => { const r = path.resolve(p); return process.platform === 'win32' ? r.toLowerCase() : r; };
+  return n(a) === n(b);
+};
+
+// The catalog key: a CLI upgraded in place (PATH binaries carry no version) changes path or mtime.
+function catalogKey(rt, cwd) {
+  let mtime = 0;
+  try { mtime = fs.statSync(rt.path).mtimeMs; } catch { /* missing: key still differs by path */ }
+  return `${rt.path}|${mtime}|${rt.version || ''}|${cwd || ''}`;
+}
+
+const withTimeout = (p, ms, what) => Promise.race([
+  p,
+  new Promise((_, rej) => setTimeout(() => rej(new Error(`Claude did not answer ${what} within ${ms / 1000} seconds.`)), ms)),
+]);
 
 // ───── Claude binary ────────────────────────────────────────────────────
 function cmpVersion(a, b) {
@@ -131,11 +155,19 @@ class Chats extends EventEmitter {
   constructor() {
     super();
     this.chats = new Map(); // chatId -> chat
-    this.asks = new Map(); // reqId -> { resolve, release, chatId, sessionId, tool, sig, input, suggestions }
-    this.catalog = new Map(); // `${version}|${cwd}` -> { models, commands }
+    this.catalog = new Map(); // catalogKey(rt, cwd) -> { models, commands, cwd }
     this.probes = new Map(); // `${cwd}|${resume}` -> { q, input, timer }
+    this.spare = null; // { chat, key, cwd, timer }: one prewarmed chat process, see prewarm()
+    this.warming = null; // { key, cwd, p }: a prewarm() in progress
     this.seq = 0;
     this.sdk = null;
+    // Permission prompts of these chats and of the hook bridge (main/bridge.js). reqIds share this.seq
+    // with chat ids, and a plan approval switches the chat's mode here.
+    this.approvals = new Approvals({
+      nextId: () => ++this.seq,
+      setMode: (chatId, mode) => { const chat = this.chats.get(chatId); if (chat) chat.mode = mode; },
+    });
+    for (const ev of ['permission', 'permission-done']) this.approvals.on(ev, (p) => this.emit(ev, p));
   }
 
   loadSdk() {
@@ -153,27 +185,141 @@ class Chats extends EventEmitter {
     return null;
   }
 
-  // Models and commands without sending anything: a streaming query that is never given a message
-  // still completes its handshake, which is all the lists need.
+  liveIn(cwd) {
+    for (const c of this.chats.values()) if (!c.closed && sameDir(c.cwd, cwd)) return c;
+    return null;
+  }
+
+  // Models and commands without sending anything. Read from a live chat in the folder when there is
+  // one; otherwise from the folder's prewarmed chat process (a streaming query that is never given a
+  // message still completes its handshake), which then waits for the folder's first send().
   async lists(cwd) {
     const rt = resolveClaude();
     if (!rt) return { models: [], commands: [], defaults: defaults(cwd) };
-    const k = `${rt.version}|${cwd || ''}`;
-    if (this.catalog.has(k)) return { ...this.catalog.get(k), defaults: defaults(cwd) };
+    const k = catalogKey(rt, cwd);
+    const v = cwd && fs.existsSync(cwd) ? cwd : null;
+    const live = v && this.liveIn(v);
+    if (this.catalog.has(k)) {
+      if (v && !live) this.prewarm(v, rt).catch(() => { /* the first send just starts cold */ });
+      const { models, commands } = this.catalog.get(k);
+      return { models, commands, defaults: defaults(cwd) };
+    }
+    let q;
+    if (live) q = live.q;
+    else if (v) q = (await this.prewarm(v, rt)).q;
+    if (!q) return this.listsFrom(cwd, rt, k);
+    const [models, commands] = await withTimeout(Promise.all([q.supportedModels(), q.supportedCommands()]), LIST_TIMEOUT_MS, 'the model and command lists');
+    this.storeCatalog(rt, cwd, { models, commands });
+    return { models, commands, defaults: defaults(cwd) };
+  }
+
+  // No usable folder: a throwaway process in the home folder answers, as before.
+  async listsFrom(cwd, rt, k) {
     const { query } = await this.loadSdk();
     const input = new Queue();
-    const q = query({ prompt: input, options: { cwd: cwd || os.homedir(), env: childEnv(), pathToClaudeCodeExecutable: rt.path, settingSources: ['user', 'project', 'local'] } });
+    const q = query({ prompt: input, options: { cwd: os.homedir(), env: childEnv(), pathToClaudeCodeExecutable: rt.path, settingSources: ['user', 'project', 'local'] } });
     (async () => { try { for await (const _ of q) { /* drain */ } } catch { /* closed */ } })();
     try {
-      const [models, commands] = await Promise.all([q.supportedModels(), q.supportedCommands()]);
-      const out = { models, commands };
-      this.catalog.set(k, out);
-      return { ...out, defaults: defaults(cwd) };
+      const [models, commands] = await withTimeout(Promise.all([q.supportedModels(), q.supportedCommands()]), LIST_TIMEOUT_MS, 'the model and command lists');
+      this.catalog.set(k, { models, commands, cwd: cwd || '' });
+      return { models, commands, defaults: defaults(cwd) };
     } finally {
       input.end();
       try { q.close(); } catch { /* already closed */ }
     }
   }
+
+  // Caches a folder's lists. models omitted = keep the cached ones (a commands-only update). Emits
+  // {type:'commands', cwd, commands} when a cached list changed; returns whether it did.
+  storeCatalog(rt, cwd, { models, commands }, quiet) {
+    rt = rt || resolveClaude();
+    if (!rt || !Array.isArray(commands)) return false;
+    const k = catalogKey(rt, cwd);
+    const had = this.catalog.get(k);
+    if (!models && !had) return false;
+    this.catalog.set(k, { models: models || had.models, commands, cwd: cwd || '' });
+    const changed = !!had && JSON.stringify(had.commands) !== JSON.stringify(commands);
+    if (changed && !quiet) this.emit('chat', { type: 'commands', cwd, commands });
+    return changed;
+  }
+
+  // Forgets a folder's cached lists, re-reads skills and plugins in its live chats, and answers with
+  // fresh lists. A prewarmed process for the folder is replaced, so it starts with what is on disk now.
+  async reloadCommands(cwd) {
+    for (const [k, e] of this.catalog) if (sameDir(e.cwd, cwd) || (!cwd && !e.cwd)) this.catalog.delete(k);
+    if (this.spare && sameDir(this.spare.chat.cwd, cwd)) this.dropSpare();
+    for (const c of [...this.chats.values()].filter((x) => !x.closed && sameDir(x.cwd, cwd))) {
+      let fresh = null;
+      let skills = [];
+      try { const r = await c.q.reloadSkills(); skills = (r && r.skills) || []; } catch { /* older CLI */ }
+      // Held when applying would change the tool list under a cached prompt; the chat keeps its tools.
+      try { const r = await c.q.reloadPlugins({ holdOnCacheImpact: true }); if (r && !r.held && Array.isArray(r.commands)) fresh = r.commands; } catch { /* older CLI */ }
+      try {
+        const cmds = fresh || await c.q.supportedCommands();
+        const have = new Set(cmds.map((x) => x.name));
+        const all = cmds.concat(skills.filter((s) => s && !have.has(s.name)));
+        this.emit('chat', { type: 'commands', chatId: c.id, sessionId: c.sessionId, cwd: c.cwd, commands: all });
+      } catch { /* the chat ended meanwhile */ }
+    }
+    const out = await this.lists(cwd);
+    this.emit('chat', { type: 'commands', cwd, commands: out.commands });
+    return out;
+  }
+
+  // ───── Prewarm ────────────────────────────────────────────────────
+  // One chat process started ahead of the folder's first message (when the page loads that folder's
+  // lists), so the first prompt skips the process start and handshake. It is an ordinary chat with
+  // default settings that is not registered yet: open() claims it when the folder and the Claude
+  // binary match and no session is resumed, then applies model, effort, mode and ultracode through
+  // the same control calls a live chat uses. At most one; closed after 5 minutes unclaimed.
+  // The SDK's startup()/prewarm() were not used: startup() fixes model/mode/resume as options and saves
+  // only the spawn; prewarm() is @alpha and refuses folders whose project settings set model or env.
+  async prewarm(cwd, rt) {
+    const key = catalogKey(rt, ''); // the binary; the folder is matched with sameDir
+    const fits = (x) => x && x.key === key && sameDir(x.cwd, cwd);
+    const s = this.spare;
+    if (fits(s) && !s.chat.closed) {
+      clearTimeout(s.timer);
+      s.timer = setTimeout(() => this.dropSpare(), SPARE_MS);
+      return s.chat;
+    }
+    if (fits(this.warming)) return this.warming.p;
+    if (s) this.dropSpare();
+    const w = { key, cwd, p: null };
+    this.warming = w;
+    w.p = this.open({ cwd, rt, spare: true }).finally(() => { if (this.warming === w) this.warming = null; });
+    const chat = await w.p;
+    if (this.spare) this.dropSpare(); // another folder's spare started meanwhile: keep the newest only
+    this.spare = { chat, key, cwd, timer: setTimeout(() => this.dropSpare(), SPARE_MS) };
+    return chat;
+  }
+
+  dropSpare() {
+    const s = this.spare;
+    if (!s) return;
+    this.spare = null;
+    clearTimeout(s.timer);
+    const chat = s.chat;
+    if (chat.closed) return;
+    chat.closed = true;
+    clearTimeout(chat.flushTimer);
+    chat.input.end();
+    try { chat.q.close(); } catch { /* already closed */ }
+  }
+
+  // The prewarmed chat for this folder and binary, now registered as a real chat; null if none fits.
+  claimSpare(cwd, rt, sessionId) {
+    const s = this.spare;
+    if (!s || sessionId || s.chat.closed || s.key !== catalogKey(rt, '') || !sameDir(s.cwd, cwd)) return null;
+    this.spare = null;
+    clearTimeout(s.timer);
+    const chat = s.chat;
+    chat.spare = false;
+    this.chats.set(chat.id, chat);
+    for (const ev of chat.held.splice(0)) this.emit('chat', { ...ev, sessionId: ev.sessionId || chat.sessionId });
+    return chat;
+  }
+  // ─────────────────────────────────────────────────────────
 
   // Starts a new session (no sessionId) or continues one (sessionId, resumed if no live chat has it).
   async send({ chatId, sessionId, cwd, prompt, model, effort, mode, ultracode, attachments }) {
@@ -185,7 +331,7 @@ class Chats extends EventEmitter {
     let chat = (chatId && this.chats.get(chatId)) || (sessionId && this.bySession(sessionId));
     if (chat && !chat.closed) {
       await this.configure(chat, { model, effort, mode, ultracode });
-      chat.input.push(userMessage(content));
+      this.pushText(chat, text, content);
       this.touch(chat, true);
       return { ok: true, chatId: chat.id };
     }
@@ -193,19 +339,29 @@ class Chats extends EventEmitter {
     if (!rt) return { ok: false, error: this.runtime().error };
     const v = cwd && fs.existsSync(cwd) ? cwd : null;
     if (!v) return { ok: false, error: `Folder not found: ${cwd || '(none)'}` };
-    chat = await this.open({ sessionId, cwd: v, model, effort, mode, ultracode, rt });
-    chat.input.push(userMessage(content));
+    chat = this.claimSpare(v, rt, sessionId);
+    if (chat) await this.configure(chat, { model, effort, mode, ultracode });
+    else chat = await this.open({ sessionId, cwd: v, model, effort, mode, ultracode, rt });
+    this.pushText(chat, text, content);
     this.touch(chat, true);
-    return { ok: true, chatId: chat.id, runtime: rt };
+    return { ok: true, chatId: chat.id, runtime: rt, prewarmed: !!chat.claimed };
   }
 
-  async open({ sessionId, cwd, model, effort, mode, ultracode, rt }) {
+  // A prompt starting with '/' runs a command; its turn's result text is passed on (see pump()).
+  pushText(chat, text, content) {
+    chat.slash = text.startsWith('/');
+    chat.input.push(userMessage(content));
+  }
+
+  // spare: started by prewarm(), not registered until claimSpare(); its events wait in chat.held.
+  async open({ sessionId, cwd, model, effort, mode, ultracode, rt, spare }) {
     const { query } = await this.loadSdk();
     const id = `c${++this.seq}`;
     const chat = {
       id, sessionId: sessionId || null, cwd, input: new Queue(), q: null, closed: false, busy: false, timer: null,
       model: model || null, effort: EFFORTS.includes(effort) ? effort : null, mode: MODES.includes(mode) ? mode : 'default',
-      ultracode: !!ultracode,
+      ultracode: !!ultracode, spare: !!spare, claimed: !!spare, held: [],
+      slash: false, streamId: null, buf: new Map(), flushTimer: null,
     };
     const options = {
       cwd,
@@ -215,40 +371,125 @@ class Chats extends EventEmitter {
       permissionMode: chat.mode,
       allowDangerouslySkipPermissions: true,
       canUseTool: (tool, input, o) => this.ask(chat, tool, input, o),
+      includePartialMessages: true,
     };
     if (chat.model) options.model = chat.model;
     if (chat.effort) options.effort = chat.effort;
     if (chat.ultracode) options.settings = { ultracode: true };
     if (sessionId) options.resume = sessionId;
     chat.q = query({ prompt: chat.input, options });
-    this.chats.set(id, chat);
+    if (!spare) this.chats.set(id, chat);
     this.pump(chat);
     return chat;
+  }
+
+  // A chat's event to the page; a prewarmed chat keeps its events until it is claimed.
+  out(chat, ev) {
+    if (chat.spare) chat.held.push(ev);
+    else this.emit('chat', ev);
+  }
+
+  // ───── Live streaming ────────────────────────────────────────────────────
+  // Partial assistant output of the main thread (subagents are left to the transcript), batched per
+  // chat for DELTA_MS: one 'delta' event per content block and kind with the text that arrived.
+  onStream(chat, e) {
+    if (!e || !e.type) return;
+    if (e.type === 'message_start') {
+      this.flush(chat);
+      chat.streamId = (e.message && e.message.id) || null;
+      this.out(chat, { type: 'stream-start', chatId: chat.id, sessionId: chat.sessionId, messageId: chat.streamId });
+    } else if (e.type === 'content_block_start') {
+      const b = e.content_block || {};
+      if (TOOL_BLOCKS.has(b.type)) this.buffer(chat, e.index, 'tool', '', b.name || '');
+      else if (b.type === 'text' && b.text) this.buffer(chat, e.index, 'text', b.text);
+      else if (b.type === 'thinking' && b.thinking) this.buffer(chat, e.index, 'thinking', b.thinking);
+    } else if (e.type === 'content_block_delta') {
+      const d = e.delta || {};
+      if (d.type === 'text_delta' && d.text) this.buffer(chat, e.index, 'text', d.text);
+      else if (d.type === 'thinking_delta' && d.thinking) this.buffer(chat, e.index, 'thinking', d.thinking);
+    } else if (e.type === 'message_stop') {
+      this.flush(chat);
+      this.out(chat, { type: 'stream-end', chatId: chat.id, sessionId: chat.sessionId, messageId: chat.streamId });
+      chat.streamId = null;
+    }
+  }
+
+  buffer(chat, index, kind, text, toolName) {
+    const k = `${index}|${kind}`;
+    let b = chat.buf.get(k);
+    if (!b) { b = { index, kind, text: '' }; if (kind === 'tool') b.toolName = toolName; chat.buf.set(k, b); }
+    b.text += text;
+    if (!chat.flushTimer) chat.flushTimer = setTimeout(() => this.flush(chat), DELTA_MS);
+  }
+
+  flush(chat) {
+    clearTimeout(chat.flushTimer);
+    chat.flushTimer = null;
+    if (!chat.buf.size) return;
+    for (const b of chat.buf.values()) this.out(chat, { type: 'delta', chatId: chat.id, sessionId: chat.sessionId, messageId: chat.streamId, ...b });
+    chat.buf.clear();
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // The chat's full command list (SlashCommand objects) to the page and the folder's catalog.
+  async chatCommands(chat, commands) {
+    try {
+      if (!Array.isArray(commands)) commands = await chat.q.supportedCommands();
+    } catch { return; }
+    // The CLI repeats init every turn: pass the list on only when it changed.
+    const sig = JSON.stringify(commands);
+    if (sig === chat.commandsSig) return;
+    chat.commandsSig = sig;
+    this.out(chat, { type: 'commands', chatId: chat.id, sessionId: chat.sessionId, cwd: chat.cwd, commands });
+    this.storeCatalog(null, chat.cwd, { commands }, true);
   }
 
   async pump(chat) {
     try {
       for await (const m of chat.q) {
+        if (m.type === 'stream_event') {
+          if (!m.parent_tool_use_id) this.onStream(chat, m.event);
+          continue;
+        }
+        this.flush(chat);
         if (m.type === 'system' && m.subtype === 'init') {
           chat.sessionId = m.session_id;
           chat.mode = m.permissionMode || chat.mode;
-          this.emit('chat', { type: 'init', chatId: chat.id, sessionId: chat.sessionId, cwd: chat.cwd, model: m.model, mode: chat.mode, version: m.claude_code_version });
+          this.out(chat, { type: 'init', chatId: chat.id, sessionId: chat.sessionId, cwd: chat.cwd, model: m.model, mode: chat.mode, version: m.claude_code_version });
+          // init lists only names (slash_commands, skills); the page wants the full rows.
+          if (Array.isArray(m.slash_commands) || Array.isArray(m.skills)) this.chatCommands(chat);
+        } else if (m.type === 'system' && m.subtype === 'commands_changed') {
+          this.chatCommands(chat, m.commands);
         } else if (m.type === 'rate_limit_event') {
           // Plan usage moved (main/usage.js re-reads /usage for the title-bar meter).
           this.emit('rate-limit', m.rate_limit_info || null);
-          this.emit('chat', { type: 'activity', chatId: chat.id, sessionId: chat.sessionId });
+          this.out(chat, { type: 'activity', chatId: chat.id, sessionId: chat.sessionId });
         } else if (m.type === 'result') {
           this.touch(chat, false);
-          this.emit('chat', {
+          const ev = {
             type: 'result', chatId: chat.id, sessionId: chat.sessionId,
             error: m.is_error ? (m.errors && m.errors.join('\n')) || m.result || m.subtype : null,
-          });
+          };
+          // A command run by the CLI itself (/context, /cost, …) answers only here.
+          if (chat.slash && typeof m.result === 'string' && m.result.trim()) ev.text = m.result;
+          chat.slash = false;
+          this.out(chat, ev);
+        } else if (m.type === 'assistant' && !m.parent_tool_use_id) {
+          this.out(chat, { type: 'assistant', chatId: chat.id, sessionId: chat.sessionId, messageId: (m.message && m.message.id) || null });
+          this.out(chat, { type: 'activity', chatId: chat.id, sessionId: chat.sessionId });
         } else {
-          this.emit('chat', { type: 'activity', chatId: chat.id, sessionId: chat.sessionId });
+          this.out(chat, { type: 'activity', chatId: chat.id, sessionId: chat.sessionId });
         }
       }
     } catch (e) {
-      this.emit('chat', { type: 'error', chatId: chat.id, sessionId: chat.sessionId, error: e.message });
+      this.out(chat, { type: 'error', chatId: chat.id, sessionId: chat.sessionId, error: e.message });
+    }
+    this.flush(chat);
+    if (chat.spare) {
+      // A prewarmed process that ended before anyone claimed it: forget it quietly.
+      if (this.spare && this.spare.chat === chat) this.dropSpare();
+      chat.closed = true;
+      return;
     }
     this.close(chat.id, true);
   }
@@ -289,7 +530,7 @@ class Chats extends EventEmitter {
   async interrupt({ chatId, sessionId }) {
     const chat = (chatId && this.chats.get(chatId)) || (sessionId && this.bySession(sessionId));
     if (!chat || chat.closed) return { ok: false };
-    for (const [reqId, a] of this.asks) if (a.chatId === chat.id) this.reply({ reqId, decision: 'deny' });
+    this.approvals.denyChat(chat.id);
     try { await chat.q.interrupt(); } catch { /* already idle */ }
     return { ok: true };
   }
@@ -299,7 +540,8 @@ class Chats extends EventEmitter {
     if (!chat || chat.closed) return;
     chat.closed = true;
     clearTimeout(chat.timer);
-    for (const [reqId, a] of this.asks) if (a.chatId === chat.id) this.reply({ reqId, decision: 'deny' });
+    this.flush(chat);
+    this.approvals.denyChat(chat.id);
     chat.input.end();
     if (!ended) { try { chat.q.close(); } catch { /* already closed */ } }
     this.chats.delete(chatId);
@@ -309,6 +551,7 @@ class Chats extends EventEmitter {
   closeAll() {
     for (const id of [...this.chats.keys()]) this.close(id);
     for (const k of [...this.probes.keys()]) this.dropProbe(k);
+    this.dropSpare();
   }
 
   // A CLI that is never sent a message: the pop-ups read from it when no chat is live for a session.
@@ -378,25 +621,10 @@ class Chats extends EventEmitter {
     }
   }
 
-  // Registers a permission prompt and shows it on the page as a card; the answer comes back through
-  // reply(), which calls resolve(result). Bridge prompts (main/bridge.js) also pass release(), which
-  // hands the prompt back to the host that raised it. meta rides along on the page event (bridge, host,
-  // cwd, agentId, agentType). Returns the reqId.
-  hold({ chatId = null, sessionId, tool, input, suggestions, title, description, resolve, release = null, meta = {} }) {
-    const reqId = `r${++this.seq}`;
-    input = input || {};
-    this.asks.set(reqId, { resolve, release, chatId, sessionId: sessionId || null, tool, sig: sigOf(tool, input), input, suggestions: suggestions || [], ts: Date.now() });
-    this.emit('permission', {
-      reqId, chatId, sessionId: sessionId || null, tool,
-      title: title || `Claude wants to use ${tool}`, description: description || '',
-      view: viewOf(tool, input), questions: tool === 'AskUserQuestion' ? input.questions || [] : null,
-      // The full plan, so the page can show it before the watcher has parsed the transcript line.
-      plan: tool === 'ExitPlanMode' ? String(input.plan || '') : undefined, ts: Date.now(),
-      canAlways: (suggestions || []).length > 0,
-      ...meta,
-    });
-    return reqId;
-  }
+  // ───── Approvals (delegated to main/approvals.js) ────────────────────────────────────────────────────
+  // Registers a permission prompt and shows it on the page as a card. Returns the reqId.
+  hold(o) { return this.approvals.hold(o); }
+  // ─────────────────────────────────────────────────────────
 
   // The SDK's canUseTool for chats this app runs.
   ask(chat, tool, input, o) {
@@ -408,45 +636,16 @@ class Chats extends EventEmitter {
     });
   }
 
+  // ───── Approvals (delegated to main/approvals.js) ────────────────────────────────────────────────────
   // Drops a prompt without answering it: the host answered or abandoned it elsewhere.
-  cancel(reqId) {
-    if (!this.asks.delete(reqId)) return false;
-    this.emit('permission-done', { reqId });
-    return true;
-  }
+  cancel(reqId) { return this.approvals.cancel(reqId); }
 
-  // Bridge prompts of a session as [reqId, ask] pairs: all of them, or those with one of the given
-  // tool-call signatures (sigOf).
-  bridgeAsks(sessionId, sigs) {
-    return [...this.asks].filter(([, a]) => a.release && a.sessionId === sessionId && (!sigs || sigs.includes(a.sig)));
-  }
+  // Bridge prompts of a session as [reqId, ask] pairs (all, or those with one of the given sigs).
+  bridgeAsks(sessionId, sigs) { return this.approvals.bridgeAsks(sessionId, sigs); }
 
-  // decision: allow | always | deny | plan-edits | plan-ask | plan-bypass | release (bridge prompts only).
-  // answers: AskUserQuestion answers.
-  reply({ reqId, decision, answers, message }) {
-    const a = this.asks.get(reqId);
-    if (!a) return { ok: false };
-    if (decision === 'release' && !a.release) return { ok: false };
-    this.asks.delete(reqId);
-    this.emit('permission-done', { reqId });
-    if (decision === 'release') {
-      a.release();
-    } else if (decision === 'deny') {
-      a.resolve({ behavior: 'deny', message: message || 'The user declined this in Claude Dev Tool.' });
-    } else if (answers) {
-      a.resolve({ behavior: 'allow', updatedInput: { ...a.input, answers } });
-    } else if (decision === 'plan-edits' || decision === 'plan-ask' || decision === 'plan-bypass') {
-      const mode = { 'plan-edits': 'acceptEdits', 'plan-ask': 'default', 'plan-bypass': 'bypassPermissions' }[decision];
-      const chat = this.chats.get(a.chatId);
-      if (chat) chat.mode = mode;
-      a.resolve({ behavior: 'allow', updatedInput: a.input, updatedPermissions: [{ type: 'setMode', mode, destination: 'session' }] });
-    } else if (decision === 'always') {
-      a.resolve({ behavior: 'allow', updatedInput: a.input, updatedPermissions: a.suggestions.map((s) => ({ ...s, destination: 'session' })) });
-    } else {
-      a.resolve({ behavior: 'allow', updatedInput: a.input });
-    }
-    return { ok: true };
-  }
+  // The page's answer (IPC chat:reply): { reqId, decision, answers, message }.
+  reply(req) { return this.approvals.reply(req); }
+  // ─────────────────────────────────────────────────────────
 
   state() {
     return [...this.chats.values()].map((c) => ({ chatId: c.id, sessionId: c.sessionId, busy: c.busy, model: c.model, effort: c.effort, mode: c.mode, ultracode: c.ultracode }));

@@ -1,16 +1,30 @@
 // Watch-only view of Claude Code sessions (VS Code extension, CLI, SDK) by tailing the transcripts
 // under ~/.claude/projects. Never writes anything there.
+//
+// Transcripts written within lookbackHours are live: their tail is read and fed every pollMs. Older
+// main transcripts (watcher.historyAll) are dormant: only their head is read, once, for the session
+// list's title / folder / last activity, and cached in indexFile across restarts. A dormant file is
+// promoted to live when it changes or when its transcript is opened; a live file that has gone quiet
+// past the lookback window is parked as dormant again so poll() stops stat-ing it.
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { EventEmitter } = require('events');
-const { newSessionState, interpret, textOf, toolResultsOf, promptOf, cut, INTERRUPTED } = require('./interpret');
+const { newSessionState, interpret, textOf, toolResultsOf, INTERRUPTED } = require('./interpret');
 const { newTranscript, feed, view } = require('./transcript');
+// Title, folder, entrypoint and prompt facts: string probes for heads and tails, record readers for lines.
+const Facts = require('./record-facts');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROJECTS_ROOT = path.join(os.homedir(), '.claude', 'projects');
 const VIEW_CACHE = 8; // sessions whose transcripts stay fed between activity-pane reloads
-const TITLE_RE = /"type":"(ai-title|custom-title)".*?"(?:aiTitle|customTitle)":"((?:[^"\\]|\\.)*)"/g;
+const TITLE_HEAD = 2e6; // a live file's head read for titles that sit before its tail window
+const TITLE_TAIL = 256e3; // ...plus this much just before the tail window
+const DORMANT_HEAD = 256e3; // a dormant file's head read for folder, host, titles and first prompt
+const DORMANT_TAIL = 64e3; // ...plus its end, where a late ai-title / custom-title sits
+const HEADS_PER_TICK = 25; // dormant heads read per setImmediate tick on a cold start
+const CACHED_PER_TICK = 400; // dormant sessions emitted per tick from the index cache
+const INDEX_VERSION = 1;
 
 function readRange(file, start, end) {
   const fd = fs.openSync(file, 'r');
@@ -29,10 +43,6 @@ function ignoreRegex(config) {
   try { return new RegExp(src, 'i'); } catch { return null; }
 }
 
-function unescapeJson(s) {
-  try { return JSON.parse(`"${s}"`); } catch { return s; }
-}
-
 // A plan file's text for the plans list, or null when it is missing or too large to show.
 function readPlan(file) {
   try {
@@ -42,15 +52,27 @@ function readPlan(file) {
 }
 
 class Watcher extends EventEmitter {
-  constructor({ config, classify, root = PROJECTS_ROOT }) {
+  constructor({ config, classify, root = PROJECTS_ROOT, indexFile = null }) {
     super();
     this.config = config;
     this.classify = classify;
     this.root = root;
-    this.files = new Map();
+    this.files = new Map(); // live files, fed by poll()
+    this.dormant = new Map(); // file -> { file, ctx, size, mtimeMs, live, ready }; not polled
     this.sessions = new Map();
     this.views = new Map(); // `${projectKey}|${sessionId}` -> { tools, files }, least recently used first
     this.timers = [];
+    this.headQueue = []; // dormant entries whose head metadata is still to be read or looked up
+    this.pumping = false;
+    this.idleWaiters = [];
+    this.kickTimer = null;
+    this.dirWatchers = new Map(); // project dir -> fs.FSWatcher
+    this.started = false;
+    this.stats = { headReads: 0, cacheHits: 0 }; // dormant heads read from disk vs. taken from the index
+    this.indexFile = indexFile;
+    this.index = this.loadIndex(); // file -> { size, mtimeMs, cwd, entrypoint, aiTitle, customTitle, firstPrompt }
+    this.indexTimer = null;
+    this.indexDirty = false;
   }
 
   setConfig(config, classify) {
@@ -62,49 +84,111 @@ class Watcher extends EventEmitter {
   start() {
     const w = this.config.watcher || {};
     if (w.enabled === false) return;
+    this.started = true;
     this.scan();
     this.timers.push(setInterval(() => this.scan(), w.scanMs || 5000));
     this.timers.push(setInterval(() => this.poll(), w.pollMs || 1000));
   }
 
   stop() {
+    this.started = false;
     this.timers.forEach(clearInterval);
     this.timers = [];
+    if (this.kickTimer) { clearTimeout(this.kickTimer); this.kickTimer = null; }
+    for (const h of this.dirWatchers.values()) { try { h.close(); } catch { /* already closed */ } }
+    this.dirWatchers.clear();
+    // Heads not read yet are forgotten, so a later scan queues them again.
+    for (const d of this.headQueue) if (this.dormant.get(d.file) === d) this.dormant.delete(d.file);
+    this.headQueue = [];
+    this.pumping = false;
+    this.resolveIdle();
+    if (this.indexTimer) { clearTimeout(this.indexTimer); this.indexTimer = null; }
+    this.saveIndex();
+  }
+
+  // Runs poll() now (debounced), for a project folder that just changed.
+  kick() {
+    if (this.kickTimer) return;
+    this.kickTimer = setTimeout(() => { this.kickTimer = null; this.poll(); }, 30);
+  }
+
+  // Resolves once every dormant session found so far has been emitted.
+  idle() {
+    if (!this.pumping && !this.headQueue.length) return Promise.resolve();
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  resolveIdle() {
+    const w = this.idleWaiters;
+    this.idleWaiters = [];
+    w.forEach((r) => r());
   }
 
   // ───── Discovery ────────────────────────────────────────────────────
   scan() {
     const w = this.config.watcher || {};
     const cutoff = Date.now() - (w.lookbackHours || 12) * 3600e3;
+    const history = w.historyAll !== false;
     const ignore = ignoreRegex(this.config);
     let projects;
     try { projects = fs.readdirSync(this.root, { withFileTypes: true }); } catch { return; }
+    this.prune(cutoff);
+    const seen = new Set();
     for (const p of projects) {
       if (!p.isDirectory() || (ignore && ignore.test(p.name))) continue;
       const pdir = path.join(this.root, p.name);
       let entries;
       try { entries = fs.readdirSync(pdir, { withFileTypes: true }); } catch { continue; }
       // Main transcripts first, so the parent's Agent calls are known before its subagents are read.
+      const mainMtime = new Map(); // sessionId -> main transcript mtime
       for (const e of entries) {
         if (!e.isFile() || !e.name.endsWith('.jsonl')) continue;
         const id = e.name.slice(0, -6);
-        if (UUID.test(id)) this.consider(path.join(pdir, e.name), { projectKey: p.name, sessionId: id, agentId: 'main' }, cutoff);
+        if (!UUID.test(id)) continue;
+        const file = path.join(pdir, e.name);
+        seen.add(file);
+        const mt = this.discover(file, { projectKey: p.name, sessionId: id, agentId: 'main' }, cutoff, history);
+        if (mt != null) mainMtime.set(id, mt);
       }
       for (const e of entries) {
         if (!e.isDirectory() || !UUID.test(e.name)) continue;
+        // A subagent writes nothing its lead does not hear about: a lead quiet past the lookback window
+        // has no running subagents, so its folder is not listed every scan (a live lead reads as now).
+        const mt = mainMtime.get(e.name);
+        if (mt != null && mt < cutoff) continue;
         const sdir = path.join(pdir, e.name, 'subagents');
         let subs;
         try { subs = fs.readdirSync(sdir); } catch { continue; }
         for (const s of subs) {
           const m = /^agent-(.+)\.jsonl$/.exec(s);
           if (!m) continue;
-          this.consider(path.join(sdir, s), {
+          this.discover(path.join(sdir, s), {
             projectKey: p.name, sessionId: e.name, agentId: m[1],
             metaPath: path.join(sdir, `agent-${m[1]}.meta.json`),
-          }, cutoff);
+          }, cutoff, false);
         }
       }
     }
+    this.forgetIndex(seen);
+    this.watchDirs();
+    this.headQueue.sort((a, b) => b.mtimeMs - a.mtimeMs); // newest history first
+    this.pumpHeads();
+  }
+
+  // One transcript seen by scan(): live when written within the lookback window, dormant (main
+  // transcripts, historyAll) when older, promoted when a dormant one changed. Returns its mtime.
+  discover(file, ctx, cutoff, history) {
+    if (this.files.has(file)) return Date.now();
+    let st;
+    try { st = fs.statSync(file); } catch { return null; }
+    const d = this.dormant.get(file);
+    if (d) {
+      if (st.size !== d.size || st.mtimeMs !== d.mtimeMs) this.promote(file, st);
+      return st.mtimeMs;
+    }
+    if (st.mtimeMs >= cutoff) this.consider(file, ctx, cutoff);
+    else if (history && ctx.agentId === 'main') this.addDormant(file, ctx, st);
+    return st.mtimeMs;
   }
 
   consider(file, ctx, cutoff) {
@@ -128,31 +212,130 @@ class Watcher extends EventEmitter {
     this.processText(f, text, true);
   }
 
+  // A live file quiet past the lookback window (and not shown in the activity pane) is parked as
+  // dormant with its read state, so poll() stops stat-ing it and a later change resumes where it was.
+  prune(cutoff) {
+    for (const [file, f] of this.files) {
+      if (this.views.has(`${f.ctx.projectKey}|${f.ctx.sessionId}`)) continue;
+      let st;
+      try { st = fs.statSync(file); } catch { this.files.delete(file); continue; }
+      if (st.mtimeMs >= cutoff || st.size !== f.offset) continue;
+      this.files.delete(file);
+      this.dormant.set(file, { file, ctx: f.ctx, size: st.size, mtimeMs: st.mtimeMs, live: f, ready: true });
+    }
+  }
+
+  // Dormant -> live. A parked file resumes from its offset, so lines added since are new (not replay);
+  // a never-read one is read like any new transcript.
+  promote(file, st) {
+    const d = this.dormant.get(file);
+    if (!d) return false;
+    if (!st) { try { st = fs.statSync(file); } catch { return false; } }
+    this.dormant.delete(file);
+    if (d.live && st.size >= d.live.offset) {
+      this.files.set(file, d.live);
+      if (st.size > d.live.offset) this.kick();
+    } else {
+      this.consider(file, d.ctx, -Infinity);
+    }
+    this.watchDirs();
+    return true;
+  }
+
+  addDormant(file, ctx, st) {
+    const d = { file, ctx, size: st.size, mtimeMs: st.mtimeMs, live: null, ready: false };
+    this.dormant.set(file, d);
+    this.headQueue.push(d);
+  }
+
+  // Emits queued dormant sessions a chunk per tick, so hundreds of cold heads never block the process.
+  pumpHeads() {
+    if (this.pumping || !this.headQueue.length) return;
+    this.pumping = true;
+    const step = () => {
+      if (!this.pumping) return; // stopped
+      let reads = 0, n = 0;
+      while (this.headQueue.length && reads < HEADS_PER_TICK && n < CACHED_PER_TICK) {
+        const d = this.headQueue.shift();
+        n++;
+        if (this.dormant.get(d.file) !== d) continue; // promoted or dropped meanwhile
+        const before = this.stats.headReads;
+        const meta = this.dormantMeta(d);
+        reads += this.stats.headReads - before;
+        d.ready = true;
+        if (meta) this.applyDormant(d, meta);
+      }
+      if (this.headQueue.length) { setImmediate(step); return; }
+      this.pumping = false;
+      this.resolveIdle();
+    };
+    setImmediate(step);
+  }
+
+  dormantMeta(d) {
+    const c = this.index.get(d.file);
+    if (c && c.size === d.size && c.mtimeMs === d.mtimeMs) { this.stats.cacheHits++; return c; }
+    const m = this.readDormantHead(d.file, d.size);
+    if (!m) return null;
+    const entry = { size: d.size, mtimeMs: d.mtimeMs, ...m };
+    this.index.set(d.file, entry);
+    this.saveIndexSoon();
+    return entry;
+  }
+
+  // Folder, host, titles and first prompt of a transcript nobody is tailing: its head, plus its end
+  // for titles written late (an ai-title is rewritten as the session goes on; /rename appends one).
+  readDormantHead(file, size) {
+    this.stats.headReads++;
+    let head, end = '';
+    try {
+      head = readRange(file, 0, Math.min(size, DORMANT_HEAD)).toString('utf8');
+      if (size > DORMANT_HEAD) end = readRange(file, Math.max(DORMANT_HEAD, size - DORMANT_TAIL), size).toString('utf8');
+    } catch { return null; }
+    const t = Facts.titlesIn(end, Facts.titlesIn(head));
+    return {
+      cwd: Facts.cwdIn(end, { last: true }) || Facts.cwdIn(head, { last: true }),
+      entrypoint: Facts.entrypointIn(head) || Facts.entrypointIn(end),
+      aiTitle: t.aiTitle,
+      customTitle: t.customTitle,
+      firstPrompt: Facts.firstPromptIn(head),
+    };
+  }
+
+  // A session this run already tailed knows better; the head only fills what is missing.
+  applyDormant(d, m) {
+    const s = this.session(d.ctx.sessionId, d.ctx.projectKey);
+    if (!s.cwd && m.cwd) s.cwd = m.cwd;
+    if (!s.entrypoint && m.entrypoint) s.entrypoint = m.entrypoint;
+    if (!s.aiTitle && m.aiTitle) s.aiTitle = m.aiTitle;
+    if (!s.customTitle && m.customTitle) s.customTitle = m.customTitle;
+    if (!s.firstPrompt && m.firstPrompt) s.firstPrompt = m.firstPrompt;
+    this.emitDormant(s, d.mtimeMs);
+  }
+
   // A subagent's task is its transcript's first line; a long transcript's tail window skips it.
   readHeadPrompt(file) {
     try {
-      const head = readRange(file, 0, Math.min(fs.statSync(file).size, 256e3)).toString('utf8');
-      const nl = head.indexOf('\n');
-      const t = nl > 0 ? promptOf(JSON.parse(head.slice(0, nl))) : null;
-      return t ? cut(t, 4000) : '';
+      return Facts.headPromptOf(readRange(file, 0, Math.min(fs.statSync(file).size, 256e3)).toString('utf8'));
     } catch { return ''; }
   }
 
-  // Titles can sit before the tail window, so pull them out of the head with a cheap regex.
+  // Titles can sit before the tail window, so pull them out of the head (at most TITLE_HEAD) and the
+  // stretch just before the window with a cheap regex.
   readTitles(f, end) {
-    let head;
-    try { head = readRange(f.file, 0, Math.min(end, 30e6)).toString('utf8'); } catch { return; }
+    let head, near = '';
+    try {
+      head = readRange(f.file, 0, Math.min(end, TITLE_HEAD)).toString('utf8');
+      if (end > TITLE_HEAD) near = readRange(f.file, Math.max(TITLE_HEAD, end - TITLE_TAIL), end).toString('utf8');
+    } catch { return; }
     const s = this.session(f.ctx.sessionId, f.ctx.projectKey);
-    let m;
-    TITLE_RE.lastIndex = 0;
-    while ((m = TITLE_RE.exec(head))) {
-      if (m[1] === 'custom-title') s.customTitle = unescapeJson(m[2]);
-      else s.aiTitle = unescapeJson(m[2]);
-    }
-    const cwd = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(head);
-    if (cwd) s.cwd = unescapeJson(cwd[1]);
-    const ep = /"entrypoint":"([^"]+)"/.exec(head);
-    if (ep && !s.entrypoint) s.entrypoint = ep[1];
+    const t = Facts.titlesIn(near, Facts.titlesIn(head));
+    if (t.customTitle) s.customTitle = t.customTitle;
+    if (t.aiTitle) s.aiTitle = t.aiTitle;
+    const cwd = Facts.cwdIn(head); // the first one in the head
+    if (cwd != null) s.cwd = cwd;
+    const ep = Facts.entrypointIn(head);
+    if (ep && !s.entrypoint) s.entrypoint = ep;
   }
 
   poll() {
@@ -166,6 +349,76 @@ class Watcher extends EventEmitter {
       f.offset = st.size;
       this.processText(f, text, false);
     }
+  }
+
+  // fs.watch on each project folder with a live main transcript: a write there polls at once instead
+  // of on the next pollMs tick. The interval poll stays as the fallback (subagent folders, lost events).
+  watchDirs() {
+    if (!this.started) return;
+    const want = new Set();
+    for (const f of this.files.values()) if (f.ctx.agentId === 'main') want.add(path.join(this.root, f.ctx.projectKey));
+    for (const [dir, h] of this.dirWatchers) {
+      if (want.has(dir)) continue;
+      try { h.close(); } catch { /* already closed */ }
+      this.dirWatchers.delete(dir);
+    }
+    for (const dir of want) {
+      if (this.dirWatchers.has(dir)) continue;
+      try {
+        const h = fs.watch(dir, { persistent: false, recursive: false }, () => this.kick());
+        h.on('error', () => {
+          try { h.close(); } catch { /* already closed */ }
+          if (this.dirWatchers.get(dir) === h) this.dirWatchers.delete(dir);
+        });
+        this.dirWatchers.set(dir, h);
+      } catch { /* folder gone or not watchable; the interval poll covers it */ }
+    }
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── History index ────────────────────────────────────────────────────
+  // Dormant heads keyed by file path, valid while the file's size and mtime match, so a restart does
+  // not re-read hundreds of transcripts. A missing or corrupt index just starts empty.
+  loadIndex() {
+    const out = new Map();
+    if (!this.indexFile) return out;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.indexFile, 'utf8'));
+      if (!raw || raw.version !== INDEX_VERSION || !raw.files || typeof raw.files !== 'object') return out;
+      for (const [file, e] of Object.entries(raw.files)) {
+        if (e && typeof e === 'object' && typeof e.size === 'number' && typeof e.mtimeMs === 'number') out.set(file, e);
+      }
+    } catch { /* missing or corrupt */ }
+    return out;
+  }
+
+  saveIndexSoon() {
+    if (!this.indexFile) return;
+    this.indexDirty = true;
+    if (this.indexTimer) return;
+    this.indexTimer = setTimeout(() => { this.indexTimer = null; this.saveIndex(); }, 2000);
+    if (this.indexTimer.unref) this.indexTimer.unref();
+  }
+
+  // Written to a temp file and renamed over the old one, so a crash never leaves half an index.
+  saveIndex() {
+    if (!this.indexFile || !this.indexDirty) return;
+    this.indexDirty = false;
+    const tmp = `${this.indexFile}.${process.pid}.tmp`;
+    try {
+      fs.mkdirSync(path.dirname(this.indexFile), { recursive: true });
+      fs.writeFileSync(tmp, JSON.stringify({ version: INDEX_VERSION, files: Object.fromEntries(this.index) }));
+      fs.renameSync(tmp, this.indexFile);
+    } catch {
+      try { fs.unlinkSync(tmp); } catch { /* never written */ }
+    }
+  }
+
+  // Entries for transcripts no longer on disk (or in an ignored folder) are dropped.
+  forgetIndex(seen) {
+    let changed = false;
+    for (const file of this.index.keys()) if (!seen.has(file)) { this.index.delete(file); changed = true; }
+    if (changed) this.saveIndexSoon();
   }
   // ─────────────────────────────────────────────────────────
 
@@ -184,16 +437,14 @@ class Watcher extends EventEmitter {
   session(sessionId, projectKey) {
     let s = this.sessions.get(sessionId);
     if (!s) {
-      s = { sessionId, projectKey, cwd: null, entrypoint: null, aiTitle: null, customTitle: null, state: newSessionState() };
+      s = { sessionId, projectKey, cwd: null, entrypoint: null, aiTitle: null, customTitle: null, firstPrompt: null, state: newSessionState() };
       this.sessions.set(sessionId, s);
     }
     return s;
   }
 
   sourceOf(s) {
-    if (s.entrypoint === 'claude-vscode') return 'vscode';
-    if (s.entrypoint === 'cli') return 'cli';
-    return s.entrypoint ? 'sdk' : 'cli';
+    return Facts.sourceOf(s.entrypoint);
   }
 
   titleOf(s) {
@@ -209,12 +460,14 @@ class Watcher extends EventEmitter {
   handle(f, o, replay) {
     const { sessionId, projectKey, agentId } = f.ctx;
     const s = this.session(sessionId, projectKey);
-    if (o.cwd) s.cwd = o.cwd;
+    const cwd = Facts.cwdOf(o);
+    if (cwd) s.cwd = cwd;
     // The first entrypoint wins: a VS Code session continued from this app (entrypoint sdk-ts) stays
     // a VS Code session instead of turning into a second, SDK copy of itself.
-    if (o.entrypoint && agentId === 'main' && !s.entrypoint) s.entrypoint = o.entrypoint;
-    if (o.type === 'ai-title' && o.aiTitle) { s.aiTitle = o.aiTitle; this.emitSession(s); return; }
-    if (o.type === 'custom-title' && o.customTitle) { s.customTitle = o.customTitle; this.emitSession(s); return; }
+    const ep = Facts.entrypointOf(o);
+    if (ep && agentId === 'main' && !s.entrypoint) s.entrypoint = ep;
+    const title = Facts.titleOf(o); // { key: 'aiTitle' | 'customTitle', text }
+    if (title) { s[title.key] = title.text; this.emitSession(s); return; }
     if (o.type !== 'assistant' && o.type !== 'user') return;
     if (o.type === 'user' && !replay) this.answered(s, o);
 
@@ -269,6 +522,18 @@ class Watcher extends EventEmitter {
     });
   }
 
+  // A finished session from history: no agents, last activity = the transcript's mtime. replay keeps
+  // it out of toasts and usage nudges; dormant tells the page nothing is tailing it.
+  emitDormant(s, ts) {
+    if (!s.entrypoint && !s.cwd) return;
+    if (!this.allowed(s)) return;
+    this.emit('event', {
+      kind: 'session', source: this.sourceOf(s), sessionId: s.sessionId, projectKey: s.projectKey,
+      project: s.cwd, title: this.titleOf(s), ts, state: 'idle', dormant: true, replay: true,
+      firstPrompt: s.firstPrompt || undefined,
+    });
+  }
+
   emitAgent(s, ch, ts, replay) {
     if (!this.allowed(s)) return;
     this.emit('event', {
@@ -285,8 +550,11 @@ class Watcher extends EventEmitter {
   // The whole session as the pane shows it: prompts, replies, thinking, and every tool call with its
   // input preview and result. Subagent transcripts are nested under the Agent call that started them.
   // Each file is fed to transcript.js as it grows, so a call reads only the bytes added since the last.
+  // Opening a dormant session promotes it, so its agents show and its new lines are tailed.
   transcript(projectKey, sessionId, limit = 400) {
     const key = `${projectKey}|${sessionId}`;
+    const mainFile = path.join(this.root, projectKey, `${sessionId}.jsonl`);
+    if (this.dormant.has(mainFile)) this.promote(mainFile);
     let v = this.views.get(key);
     if (v) this.views.delete(key);
     else v = { tools: new Map(), files: new Map() };
@@ -294,7 +562,7 @@ class Watcher extends EventEmitter {
     for (const k of [...this.views.keys()].slice(0, -VIEW_CACHE)) this.views.delete(k);
     const restart = () => { this.views.delete(key); return this.transcript(projectKey, sessionId, limit); };
 
-    const main = this.grow(v, path.join(this.root, projectKey, `${sessionId}.jsonl`));
+    const main = this.grow(v, mainFile);
     if (main.error) { this.views.delete(key); return { error: main.error, items: [] }; }
     if (main.reset) return restart();
 

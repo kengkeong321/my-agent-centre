@@ -20,7 +20,7 @@ function read(...recs) {
   return view(t, [], tools, noPlans);
 }
 
-test('keeps typed prompts and drops meta, command and tool-result records', () => {
+test('keeps typed prompts and slash commands, drops meta and tool-result records', () => {
   const v = read(
     user('fix the build'),
     user('<command-name>/clear</command-name>'),
@@ -28,7 +28,21 @@ test('keeps typed prompts and drops meta, command and tool-result records', () =
     user('   '),
     user([{ type: 'text', text: 'second prompt' }]),
   );
-  assert.deepEqual(v.items.map((i) => [i.role, i.text]), [['user', 'fix the build'], ['user', 'second prompt']]);
+  assert.deepEqual(v.items.map((i) => [i.role, i.text]), [['user', 'fix the build'], ['user', '/clear'], ['user', 'second prompt']]);
+});
+
+test('a slash command shows as typed, with what it printed', () => {
+  const v = read(
+    user('<command-message>b2u-spec</command-message>\n<command-name>/b2u-spec</command-name>\n<command-args>login flow</command-args>'),
+    { type: 'system', subtype: 'local_command', timestamp: T0, content: '<local-command-stdout>\x1b[1mContext\x1b[22m 12k / 200k</local-command-stdout>' },
+    user('<local-command-stderr>/resume isn\'t available in this environment.</local-command-stderr>'),
+    { type: 'system', subtype: 'local_command', timestamp: T0, content: '<local-command-stdout>   </local-command-stdout>' },
+  );
+  assert.deepEqual(v.items.map((i) => [i.role, i.text, !!i.error]), [
+    ['user', '/b2u-spec login flow', false],
+    ['command-output', 'Context 12k / 200k', false],
+    ['command-output', "/resume isn't available in this environment.", true],
+  ]);
 });
 
 test('pairs a tool result with its call and cleans a subagent report', () => {
