@@ -100,3 +100,22 @@ test('the lead sits in its own room right of the floor', async () => {
   assert.ok(L.room.x1 >= L.ceo.x1);
   assert.equal(floor([]).L.ceo, null);
 });
+
+test('the meeting room is left of the floor behind its glass, with a seat per chair and the chess table in the lounge', async () => {
+  const { floor } = await load();
+  const { MEET_SEATS } = await import('../renderer/office-life.js');
+  for (const team of [[], [{ id: 'main', parentId: null }, { id: 'a', parentId: 'main' }, { id: 'b', parentId: 'main' }]]) {
+    const { slots, L } = floor(team);
+    assert.ok(L.meet && L.wallL < L.xL && L.meet.x1 === L.wallL && L.meet.x0 === L.room.x0);
+    assert.equal(L.meet.seats.length, MEET_SEATS);
+    for (const s of L.meet.seats) {
+      assert.ok(s.x > L.meet.x0 && s.x < L.meet.x1, 'a seat outside the room');
+      assert.equal(s.az, L.zF); // every seat is reached from the door on the front aisle
+      assert.ok(s.via && s.via.length);
+    }
+    for (const [, s] of slots) assert.ok(s.x > L.wallL, 'a desk inside the meeting room');
+    assert.ok(L.spots['meet-board'].x > L.meet.x0 && L.spots['meet-board'].x < L.meet.x1);
+    assert.ok(L.chess && L.chess.x > L.xL && L.chess.x < L.room.x1 && L.chess.seats.length === 2);
+    assert.ok(Math.abs(L.chess.seats[0].z - L.chess.seats[1].z) > 1); // the two stools face each other across the board
+  }
+});

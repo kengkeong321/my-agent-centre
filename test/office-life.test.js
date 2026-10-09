@@ -219,3 +219,214 @@ test('a group at the coffee chats: one speaker at a time, each with its own line
   }
   assert.equal(speakers.size, 2);
 });
+
+// ───── The meeting, drama and chess (office-life.js env) ─────
+const runEnv = (m, list, seconds, env, people = new Map(), t0 = 0, trail = []) => {
+  const { slots, L } = m.floor(typeof list === 'function' ? list(0) : list);
+  for (let i = 1; i <= seconds * 20; i++) {
+    m.tick(people, typeof list === 'function' ? list(t0 + i / 20) : list, slots, L, 0.05, t0 + i / 20, env);
+    for (const p of people.values()) trail.push({ id: p.id, x: p.x, z: p.z, at: p.at, pose: p.pose, say: p.say, fx: p.fx, t: t0 + i / 20 });
+  }
+  return { people, slots, L, trail };
+};
+// Nobody walks through the meeting-room glass except at its door, nor through its table.
+function assertMeetClear(L, trail) {
+  const last = new Map();
+  const T = L.meet.table;
+  for (const p of trail) {
+    const q = last.get(p.id);
+    if (q && (q.x - L.wallL) * (p.x - L.wallL) < 0) assert.ok(Math.abs(p.z - L.meet.door) < 0.6, `${p.id} walked through the meeting glass at z ${p.z.toFixed(2)}`);
+    if (p.at === 'walking') assert.ok(!(Math.abs(p.x - T.x) < T.w / 2 && Math.abs(p.z - T.z) < T.d / 2), `${p.id} walked through the meeting table`);
+    last.set(p.id, p);
+  }
+}
+
+test('in plan mode everyone who runs meets in the meeting room, the lead at the head, and leaves after', async () => {
+  const m = await load();
+  const defs = [{ type: 'qa', badge: 'qa', body: '#111', color: '#888' }];
+  const list = m.seat([agent('main', null, 'planning', { type: 'main' }), agent('a', 'main', 'reading', { type: 'api' }), agent('b', 'main', 'fixing', { type: 'web' }), agent('c', 'main', 'needs-you', { type: 'db' })], defs);
+  const env = { meeting: true };
+  const { people, slots, L, trail } = runEnv(m, list, 40, env);
+  for (const id of ['main', 'desk:api', 'desk:web', 'desk:db']) {
+    const p = people.get(id);
+    assert.equal(p.at, 'meet', `${id} is at ${p.at}`);
+    assert.ok(p.x < L.wallL, `${id} is not inside the meeting room`);
+  }
+  assert.equal(people.get('main').seat, 0);
+  const seats = new Set(['desk:api', 'desk:web', 'desk:db'].map((id) => people.get(id).seat));
+  assert.equal(seats.size, 3);
+  assert.equal(people.get('desk:qa').at, 'sleep'); // a desk nobody runs stays out
+  assert.equal(people.get('desk:db').pose, 'wave');
+  assert.ok(trail.some((p) => p.id === 'main' && p.say.startsWith('ok team')));
+  assertMeetClear(L, trail);
+  assertClear(slots, L, trail);
+  // Over a longer meeting people do different things, and at most one presents at a time.
+  const long = runEnv(m, list, 120, env, people, 40);
+  const poses = new Set(long.trail.filter((p) => p.id === 'desk:api' && p.at === 'meet').map((p) => p.pose));
+  assert.ok(poses.size >= 2, `only ${[...poses]}`);
+  const byT = new Map();
+  for (const p of long.trail) if (p.at === 'meet-board') byT.set(p.t, (byT.get(p.t) || 0) + 1);
+  assert.ok([...byT.values()].every((n) => n === 1));
+  assertMeetClear(L, long.trail);
+  // The plan is approved: back to work, and the planning agent to the whiteboard.
+  env.meeting = false;
+  const after = runEnv(m, list, 25, env, people, 160);
+  assert.equal(after.people.get('desk:api').at, 'shelf');
+  assert.equal(after.people.get('main').at, 'board');
+  assert.ok(![...after.people.values()].some((p) => p.at === 'meet'));
+  assertMeetClear(L, after.trail);
+});
+
+test('two idle desks have a bit of drama now and then, never while working or meeting', async () => {
+  const m = await load();
+  const list = [agent('main', null, 'fixing'), idleDesk('desk:x', m.PERSONAS[3]), idleDesk('desk:y', m.PERSONAS[10]), { ...agent('w', 'main', 'fixing'), persona: m.PERSONAS[0] }];
+  const env = {};
+  const { slots, L, trail } = runEnv(m, list, 320, env);
+  const drama = trail.filter((p) => p.at === 'drama');
+  assert.ok(drama.length, 'no drama in five minutes');
+  assert.ok(!drama.some((p) => p.id === 'w' || p.id === 'main'), 'a working agent was pulled in');
+  assert.ok(trail.some((p) => ['argue', 'fight', 'highfive', 'dance', 'tap'].includes(p.pose) && p.at === 'drama'));
+  assertClear(slots, L, trail);
+  // Not during a meeting.
+  const meet = runEnv(m, list, 160, { meeting: true });
+  assert.ok(!meet.trail.some((p) => p.at === 'drama'));
+});
+
+test('two idle agents play a real game of chess', async () => {
+  const m = await load();
+  const gamer = m.PERSONAS.find((p) => p.name === 'Gamer');
+  const list = [agent('main', null, 'fixing'), idleDesk('desk:x', gamer), idleDesk('desk:y', gamer), idleDesk('desk:z', m.PERSONAS[8])];
+  const env = {};
+  const { slots, L } = m.floor(list);
+  const people = new Map();
+  const trail = [];
+  let plies = 0;
+  let started = false;
+  for (let i = 1; i <= 400 * 20; i++) {
+    m.tick(people, list, slots, L, 0.05, i / 20, env);
+    if (env.game) { started = true; plies = Math.max(plies, env.game.ply); assert.ok(!env.game.human); }
+    for (const p of people.values()) trail.push({ id: p.id, at: p.at, pose: p.pose, say: p.say });
+  }
+  assert.ok(started, 'no game started in 400 s');
+  assert.ok(plies >= 3, `only ${plies} plies`);
+  assert.ok(trail.some((p) => p.at === 'chess' && p.pose === 'sit-chess'));
+  assert.ok(trail.some((p) => p.at === 'chess' && p.pose === 'reach'));
+});
+
+test('you can play against an agent: it takes the far stool and answers your moves without you', async () => {
+  const m = await load();
+  const list = [agent('main', null, 'fixing'), idleDesk('desk:x', m.PERSONAS[1]), idleDesk('desk:y', m.PERSONAS[0])];
+  const env = {};
+  const { people, L } = runEnv(m, list, 2, env);
+  assert.equal(m.playChess(people, list, env, 2), true);
+  assert.ok(env.game && env.game.human && env.game.white === 'you');
+  const black = env.game.black;
+  runEnv(m, list, 30, env, people, 2);
+  const pb = people.get(black);
+  assert.equal(pb.at, 'chess');
+  assert.equal(pb.seat, 1);
+  assert.ok(Math.hypot(pb.x - L.chess.seats[1].x, pb.z - L.chess.seats[1].z) < 0.1);
+  assert.ok(![...people.values()].some((p) => p.id !== black && p.at === 'chess' && p.seat === 0), 'your stool was taken');
+  const before = env.game.board;
+  runEnv(m, list, 10, env, people, 32);
+  assert.equal(env.game.board, before); // white is yours: nothing moves until you do
+  assert.equal(m.humanMove(env, 52, 36, 42), true); // e2e4
+  assert.equal(m.humanMove(env, 52, 36, 42), false); // not your turn now
+  runEnv(m, list, 3, env, people, 42);
+  assert.equal(env.game.ply, 2); // black answered
+  assert.equal(env.game.side, 'w');
+  // When its agent is called back to work, the other idle person takes over.
+  const other = black === 'desk:x' ? 'desk:y' : 'desk:x';
+  const busy = [agent('main', null, 'fixing'), { ...agent(black, 'main', 'fixing'), persona: m.PERSONAS[1] }, idleDesk(other, m.PERSONAS[0])];
+  runEnv(m, busy, 30, env, people, 45);
+  assert.ok(env.game, 'the game ended');
+  assert.equal(env.game.black, other);
+  assert.equal(people.get(other).at, 'chess');
+  m.resignChess(env);
+  assert.equal(env.game, null);
+});
+
+test('every agent type has a steady chess rank that moves with a three-game streak', async () => {
+  const m = await load();
+  const gamer = m.PERSONAS.find((p) => p.name === 'Gamer');
+  const a = m.rankFor('bantu-db', 1, {}, m.PERSONAS[0]);
+  assert.deepEqual(a, m.rankFor('bantu-db', 1, {}, m.PERSONAS[0]));
+  assert.ok(m.RANKS.some((r) => r.key === a.tier && r.name === a.name));
+  assert.equal(m.rankFor('main', 0, {}, null), null);
+  const idx = (r) => m.RANKS.findIndex((x) => x.key === r.tier);
+  // A persona that loves chess starts a tier up (unless already at the top).
+  const plain = m.rankFor('x', 2, {}, m.PERSONAS[0]);
+  const keen = m.rankFor('x', 2, {}, gamer);
+  assert.equal(idx(keen), Math.min(m.RANKS.length - 1, idx(plain) + 1));
+  // Three wins in a row against you: up a tier; three losses: down.
+  const up = m.rankFor('x', 2, { x: { w: 3, l: 0, streak: 3 } }, m.PERSONAS[0]);
+  const down = m.rankFor('x', 2, { x: { w: 0, l: 3, streak: -3 } }, m.PERSONAS[0]);
+  assert.equal(idx(up), Math.min(m.RANKS.length - 1, idx(plain) + 1));
+  assert.equal(idx(down), Math.max(0, idx(plain) - 1));
+  assert.equal(up.wins, 3);
+  assert.equal(down.losses, 3);
+  const two = m.rankFor('x', 2, { x: { w: 2, l: 0, streak: 2 } }, m.PERSONAS[0]);
+  assert.equal(idx(two), idx(plain));
+  assert.ok(two.rating > plain.rating);
+});
+
+test('you can challenge a chosen agent, which thinks a slice per tick at its tier and never stalls one', async () => {
+  const m = await load();
+  const { TIERS, THINK_SLICE } = await import('../renderer/chess.js');
+  const list = [agent('main', null, 'fixing'), idleDesk('desk:x', m.PERSONAS[1]), idleDesk('desk:y', m.PERSONAS[0]), { ...agent('w', 'main', 'fixing'), persona: m.PERSONAS[2] }];
+  const env = { tiers: { 'desk:x': 'master', 'desk:y': 'rookie' } };
+  const { people } = runEnv(m, list, 2, env);
+  assert.equal(m.playChess(people, list, env, 2, 'w'), false); // busy
+  assert.equal(m.playChess(people, list, env, 2, 'desk:y'), true);
+  assert.equal(env.game.black, 'desk:y');
+  assert.equal(env.game.tier, 'rookie');
+  m.resignChess(env);
+  assert.equal(m.playChess(people, list, env, 2, 'desk:x'), true);
+  assert.equal(env.game.tier, 'master');
+  runEnv(m, list, 30, env, people, 2);
+  assert.equal(people.get('desk:x').at, 'chess');
+  assert.equal(m.humanMove(env, 52, 36, 32), true); // e2e4: the Master now thinks
+  assert.ok(env.game.nextAt - 32 >= m.CHESS_REPLY && env.game.nextAt - 32 <= TIERS.master.pause[1]);
+  // One tick advances the search by at most the per-tick budget, so a frame never waits for depth 4.
+  let steps = 0;
+  const { slots, L } = m.floor(list);
+  for (let i = 1; i <= 160; i++) {
+    const before = env.game.thinker ? env.game.thinker.steps : 0;
+    m.tick(people, list, slots, L, 0.05, 32 + i / 20, env);
+    if (!env.game || env.game.ply > 1) break;
+    const after = env.game.thinker ? env.game.thinker.steps : 0;
+    assert.ok(after - before <= m.CHESS_NODES / THINK_SLICE + 1, `${after - before} slices in one tick`);
+    steps += after - before;
+  }
+  assert.ok(steps > 1, 'the Master answered in a single slice');
+  assert.equal(env.game.ply, 2, 'the Master did not answer within 8 s');
+  assert.equal(env.game.side, 'w');
+  assert.equal(env.game.thinker, null);
+  // Resigning mid-game drops the search and counts as a loss for you.
+  m.humanMove(env, 51, 35, 41);
+  m.tick(people, list, slots, L, 0.05, 41.05, env);
+  assert.ok(env.game.thinker, 'no thinker after your move');
+  m.resignChess(env);
+  assert.equal(env.game, null);
+  assert.deepEqual(env.result, { agent: 'desk:x', outcome: 'loss', resigned: true });
+});
+
+test('a game against you reports its result once, from your side', async () => {
+  const m = await load();
+  const list = [agent('main', null, 'fixing'), idleDesk('desk:x', m.PERSONAS[1])];
+  const env = { tiers: { 'desk:x': 'casual' }, thinkBudget: Infinity };
+  const { people, slots, L } = runEnv(m, list, 2, env);
+  assert.equal(m.playChess(people, list, env, 2, 'desk:x'), true);
+  runEnv(m, list, 30, env, people, 2);
+  // White to move and mate in one: Kg1 Re1 vs kh8 pg7 ph7 (index 0 = a8).
+  const board = '.......k' + '......pp' + '........'.repeat(5) + '....R.K.';
+  Object.assign(env.game, { board, castle: '-', side: 'w', ply: 10, status: 'play' });
+  assert.equal(m.humanMove(env, 60, 4, 40), true); // e1e8#
+  assert.equal(env.game.status, 'mate');
+  m.tick(people, list, slots, L, 0.05, 40.05, env);
+  assert.deepEqual(env.result, { agent: 'desk:x', outcome: 'win' });
+  env.result = null;
+  m.tick(people, list, slots, L, 0.05, 40.1, env);
+  assert.equal(env.result, null); // once
+  assert.equal(people.get('desk:x').say, 'gg, well played');
+});

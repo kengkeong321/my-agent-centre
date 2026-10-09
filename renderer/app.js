@@ -376,6 +376,17 @@
     return { id: `ask:${ask.reqId}`, text: ask.plan, title: planTitleOf(ask.plan), ts: ask.ts || null, kind: 'plan', status: 'Awaiting approval' };
   }
   const planTitleOf = (text) => ((/^#\s+(.+)$/m.exec(text || '') || [])[1] || 'Plan').trim();
+  // True while the session plans: its chat here is in plan mode, a plan of its is still being written or
+  // awaits approval, or its main agent is planning. The office then holds a meeting (office.js).
+  function sessionPlanning(s, now) {
+    if (!s) return false;
+    const c = liveChat({ key: s.key, sessionId: s.sessionId });
+    if (c && c.mode === 'plan') return true;
+    const p = visiblePlan();
+    if (p && (p.status === 'Awaiting approval' || p.status === 'Draft') && !planAnswered(p)) return true;
+    const main = s.agents.get('main');
+    return !!main && display(s, main, now).state === 'planning';
+  }
   const curSql = () => { const s = curSession(); return s && S.activity.key === s.key ? S.activity.sql : []; };
 
   const PANELS = {
@@ -842,7 +853,7 @@
     if (O.loading) return;
     O.loading = true;
     import('./office.js')
-      .then((m) => { O.view = m.mount(O.host); dirty(); })
+      .then((m) => { O.view = m.mount(O.host); O.view.onRoster(() => paintPov()); O.view.onFollow(() => paintPov()); O.view.onGameOver(onChessResult); paintPov(); dirty(); })
       .catch((e) => O.host.replaceChildren(el('div', { class: 'empty', text: `The 3D office could not start: ${e.message}` })));
   }
 
@@ -851,8 +862,77 @@
     O.view.zoom(dir);
   }
 
+  // ───── Chess record ─────
+  // What each agent type did against you: { w, l, streak } by type, kept in localStorage. Three wins
+  // in a row move its rank up a tier, three losses down (office-life.js rankFor).
+  const chessRecord = () => store.get('chessRecord', {});
+  function onChessResult(r) {
+    if (!r || !r.type) return;
+    const rec = chessRecord();
+    const e = rec[r.type] || { w: 0, l: 0, streak: 0 };
+    const before = O.view.state().ranks[r.agent];
+    if (r.outcome === 'win') { e.l++; e.streak = e.streak < 0 ? e.streak - 1 : -1; } // your win is its loss
+    else if (r.outcome === 'loss') { e.w++; e.streak = e.streak > 0 ? e.streak + 1 : 1; }
+    else e.streak = 0;
+    rec[r.type] = e;
+    store.set('chessRecord', rec);
+    dirty();
+    render();
+    const after = O.view.state().ranks[r.agent];
+    const who = r.badge || r.type;
+    const cap = (k) => k[0].toUpperCase() + k.slice(1);
+    const line = r.outcome === 'win' ? 'You won' : r.outcome === 'loss' ? `${who} wins` : 'Draw';
+    const moved = before && after && before.tier !== after.tier ? (after.rating > before.rating ? ` — ${who} is up to ${cap(after.tier)}` : ` — ${who} drops to ${cap(after.tier)}`) : '';
+    O.view.chess.note(line + moved);
+  }
+  // "Club 1420 · W2 L1", for the challenge list.
+  const rankText = (a) => (a.rank ? `${a.rank.name} ${a.rank.rating}${a.rank.wins || a.rank.losses ? `  ·  W${a.rank.wins} L${a.rank.losses}` : ''}` : '');
+  function openChallengeMenu(r) {
+    const st = O.view.state();
+    const busy = st.game && st.game.human ? st.game.black : null;
+    ghMenu({ clientX: r.left, clientY: r.bottom + 4 }, [
+      { section: 'Play chess vs…' },
+      ...O.view.roster().filter((a) => a.rank).map((a) => ({
+        label: `${a.id === busy ? '✓ ' : ''}♟ ${a.badge || a.id}  ·  ${rankText(a)}${a.free || a.id === busy ? '' : '  ·  busy'}`,
+        disabled: !a.free || a.id === busy,
+        run: () => { if (O.view.chess.play(a.id)) paintPov(); else { setText($('#povLabel'), `${a.badge || a.id} is busy`); setTimeout(paintPov, 2500); } },
+      })),
+    ], 'pov-menu');
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // The POV pill: whose shoulder the camera looks over, or the free camera; the chess table too.
+  function paintPov() {
+    const b = $('#btnPov');
+    if (!b || !O.view) return;
+    const st = O.view.state();
+    const who = st.follow ? (O.view.roster().find((a) => a.id === st.follow) || {}) : null;
+    const label = who ? `${who.badge || who.name || who.id}` : st.focus === 'chess' ? 'Chess table' : 'Free camera';
+    setText($('#povLabel'), label);
+    b.title = who ? `Following ${who.name || who.badge}. Drag to look round it, Esc or Fit for the free camera` : 'Pick an agent to see the office from behind it';
+  }
+  function openPovMenu() {
+    if (!O.view) return;
+    const b = $('#btnPov');
+    const r = b.getBoundingClientRect();
+    const st = O.view.state();
+    const tick = (on) => (on ? '✓ ' : '');
+    const playing = O.view.chess.playing();
+    ghMenu({ clientX: r.left, clientY: r.bottom + 4 }, [
+      { label: `${tick(!st.follow && !st.focus)}Free camera`, run: () => { O.view.fit(); paintPov(); } },
+      '-',
+      ...O.view.roster().map((a) => ({ label: `${tick(st.follow === a.id)}${a.badge || a.id}${a.name && a.name !== a.badge ? `  ·  ${a.name}` : ''}${a.idle ? '  ·  idle' : ''}`, run: () => { O.view.follow(a.id); paintPov(); } })),
+      '-',
+      { label: `${tick(st.focus === 'chess')}Chess table`, run: () => { O.view.focus('chess'); paintPov(); } },
+      { label: 'Play chess vs…', run: () => openChallengeMenu(r) },
+      playing ? { label: 'Resign the chess game', run: () => { O.view.chess.resign(); paintPov(); } } : null,
+    ], 'pov-menu');
+  }
+
   function wireZoom() {
     $('#stageTools').replaceChildren(
+      el('button', { id: 'btnPov', class: 'btn sm pov', 'aria-haspopup': 'true', title: 'Pick an agent to see the office from behind it', onclick: openPovMenu },
+        el('span', { 'aria-hidden': 'true', text: '👁' }), ' ', el('span', { id: 'povLabel', text: 'Free camera' }), ' ', el('span', { class: 'chev', 'aria-hidden': 'true', text: '▾' })),
       el('div', { class: 'zoom', role: 'group', 'aria-label': 'Zoom' },
         el('button', { class: 'btn sm', title: 'Zoom out (Ctrl + −, or scroll down)', 'aria-label': 'Zoom out', onclick: () => onZoomKey('out') }, '−'),
         el('button', { class: 'btn sm', title: 'Zoom in (Ctrl + +, or scroll up)', 'aria-label': 'Zoom in', onclick: () => onZoomKey('in') }, '+'),
@@ -1207,7 +1287,7 @@
     const types = O.defs.includes('Explore') ? O.defs : [...O.defs, 'Explore'];
     const defs = types.map((type) => ({ type, badge: badgeOf({ agentType: type }), body: bodyColor(type), color: idle }));
     O.host.dataset.empty = list.length || defs.length ? '' : '1';
-    O.view.update(list, defs);
+    O.view.update(list, defs, { meeting: sessionPlanning(s, now), record: chessRecord() });
     if (O.key !== s.key) { O.key = s.key; O.view.fit(); }
   }
 
@@ -6729,6 +6809,9 @@
   // Dev hook used by CAS_SCRIPT screenshots.
   window.__cas = {
     office: () => (O.view ? O.view.state() : null),
+    // The office's POV and chess, for the headless check: pov(id|null), chess('play'|'resign'|[from, to]).
+    pov: (id) => { if (O.view) { if (id === 'chess') O.view.focus('chess'); else O.view.follow(id); paintPov(); } },
+    chess: (what, id) => (O.view ? (what === 'play' ? O.view.chess.play(id) : what === 'resign' ? O.view.chess.resign() : O.view.chess.move(what[0], what[1])) : null),
     usage: renderUsage,
     select, setProject, activate, setSideOpen, setDockOpen, closeDockTab, openPopup: (kind) => openPopup(kind),
     ui: () => ({ ...S.ui }), curSession, onChatEvent, onPermission, onBridgeStatus,

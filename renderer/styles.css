@@ -1200,3 +1200,35 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-sumrow input { flex: 1; min-width: 0; }
 .gh-me-small { display: inline-grid; }
 .gh-me-small[hidden] { display: none; }
+
+/* The POV pill in the stage head: whose shoulder the camera looks over. */
+.stage-head .pov { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* What the followed agent is doing, bottom-left of the office (office.js follow()). */
+.ohud {
+  position: absolute; left: 10px; bottom: 10px; z-index: 1000000; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 20px);
+  padding: 6px 10px; font-size: 12px; line-height: 1.3; background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; box-shadow: var(--shadow); pointer-events: none;
+}
+.ohud[hidden] { display: none; }
+.ohud .badge { font-size: 11px; font-weight: 650; padding: 1px 7px; border-radius: 99px; color: #fff; background: var(--body); }
+.ohud .st { font-weight: 650; color: var(--accent); }
+.ohud .do { color: var(--muted); }
+.ohud .do:empty, .ohud .say:empty { display: none; }
+.ohud .say { font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The chess board while you play against an agent, bottom-right of the office (office.js chessPanel()). */
+.ochess {
+  position: absolute; right: 10px; bottom: 10px; z-index: 1000000; width: 248px; padding: 8px; display: flex; flex-direction: column; gap: 6px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); font-size: 12px;
+}
+.ochess[hidden] { display: none; }
+.ochess .ch { display: flex; align-items: center; gap: 6px; }
+.ochess .ch .cn { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ochess .ch .grow { flex: 1; }
+.ochess .cg { display: grid; grid-template-columns: repeat(8, 1fr); aspect-ratio: 1; border: 2px solid #3b2f24; border-radius: 4px; overflow: hidden; }
+.ochess .cq { border: 0; padding: 0; margin: 0; background: #e8dcc4; color: #1d1d1f; font-size: 20px; line-height: 1; cursor: pointer; display: grid; place-items: center; }
+.ochess .cq.dark { background: #8c6a4d; }
+.ochess .cq.white { color: #fff; text-shadow: 0 0 2px #000, 0 0 1px #000; }
+.ochess .cq.last { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent); }
+.ochess .cq.lit { background: #ffd166; }
+.ochess .cq.lit.dark { background: #e0ad3a; }
+.ochess .cq:hover { filter: brightness(1.08); }

@@ -191,6 +191,143 @@ function coffee(parent) {
   return g;
 }
 
+// An office chair standing at its origin, its seat facing +z (the person sits at the origin).
+function chair(parent, m = M.chair) {
+  const g = group(parent);
+  box(g, m, 0.46, 0.06, 0.46, 0, 0.4, 0);
+  box(g, m, 0.46, 0.5, 0.05, 0, 0.72, -0.25);
+  cyl(g, M.metal, 0.06, 0.34, 0.06, 0, 0.2, 0);
+  cyl(g, M.dark, 0.5, 0.04, 0.5, 0, 0.03, 0);
+  return g;
+}
+
+// A glass wall along x = x from za to zb on trim posts, open where the door is (door ± 0.55).
+function glassWall(parent, x, za, zb, door) {
+  const pane = (z0, z1) => {
+    if (z1 - z0 < 0.05) return;
+    const p = box(parent, M.pane, 0.04, 2.3, z1 - z0, x, 1.2, (z0 + z1) / 2);
+    p.castShadow = false;
+    p.receiveShadow = false;
+    box(parent, M.trim, 0.08, 0.06, z1 - z0, x, 0.03, (z0 + z1) / 2);
+    box(parent, M.trim, 0.08, 0.06, z1 - z0, x, 2.37, (z0 + z1) / 2);
+    const n = Math.max(1, Math.round((z1 - z0) / 1.3));
+    for (let k = 0; k <= n; k++) box(parent, M.trim, 0.07, 2.4, 0.07, x, 1.2, z0 + ((z1 - z0) * k) / n);
+  };
+  pane(za, door - 0.55);
+  pane(door + 0.55, zb);
+  box(parent, M.trim, 0.08, 0.3, 1.1, x, 2.25, door); // over the door
+}
+
+// ───── Chess ─────
+// A low table with the board on top and a stool on each side; the pieces are placed by set(board)
+// from chess.js's 64-char board (index 0 = a8). White sits on the +z side (stool 0, yours when you
+// play), so rank 1 is nearest it and file a is on its left (+x).
+const SQ = 0.085;
+const PIECE = {
+  p: (g, m) => { cyl(g, m, 0.05, 0.05, 0.05, 0, 0.025, 0); ball(g, m, 0.045, 0.045, 0.045, 0, 0.07, 0); },
+  r: (g, m) => { cyl(g, m, 0.055, 0.04, 0.055, 0, 0.02, 0); box(g, m, 0.05, 0.1, 0.05, 0, 0.09, 0); },
+  n: (g, m) => { cyl(g, m, 0.055, 0.04, 0.055, 0, 0.02, 0); box(g, m, 0.04, 0.1, 0.04, 0, 0.09, 0); box(g, m, 0.04, 0.04, 0.07, 0, 0.13, 0.02); },
+  b: (g, m) => { cyl(g, m, 0.055, 0.04, 0.055, 0, 0.02, 0); cyl(g, m, 0.035, 0.1, 0.035, 0, 0.09, 0); ball(g, m, 0.04, 0.05, 0.04, 0, 0.16, 0); },
+  q: (g, m) => { cyl(g, m, 0.06, 0.04, 0.06, 0, 0.02, 0); cyl(g, m, 0.04, 0.13, 0.04, 0, 0.105, 0); ball(g, m, 0.05, 0.05, 0.05, 0, 0.19, 0); },
+  k: (g, m) => { cyl(g, m, 0.06, 0.04, 0.06, 0, 0.02, 0); cyl(g, m, 0.04, 0.14, 0.04, 0, 0.11, 0); box(g, m, 0.015, 0.06, 0.015, 0, 0.21, 0); box(g, m, 0.045, 0.015, 0.015, 0, 0.21, 0); },
+};
+const squareAt = (i) => ({ x: ((i % 8) - 3.5) * SQ, z: (Math.floor(i / 8) - 3.5) * SQ }); // file a on white's left
+function makeChess(parent) {
+  const g = group(parent);
+  box(g, M.woodDark, 0.9, 0.05, 0.9, 0, 0.5, 0);
+  for (const [x, z] of [[-0.38, -0.38], [0.38, -0.38], [-0.38, 0.38], [0.38, 0.38]]) box(g, M.woodDark, 0.05, 0.48, 0.05, x, 0.24, z);
+  for (const z of [0.6, -0.6]) { // two stools
+    cyl(g, M.chair, 0.36, 0.05, 0.36, 0, 0.4, z);
+    cyl(g, M.metal, 0.05, 0.38, 0.05, 0, 0.19, z);
+    cyl(g, M.dark, 0.34, 0.03, 0.34, 0, 0.015, z);
+  }
+  const light = mat('#e8dcc4');
+  const darkSq = mat('#5b4634');
+  const glow = lit('#ffd166', 0.8);
+  const tiles = [];
+  for (let i = 0; i < 64; i++) {
+    const { x, z } = squareAt(i);
+    const even = ((i % 8) + Math.floor(i / 8)) % 2 === 0;
+    const t = box(g, even ? light : darkSq, SQ, 0.012, SQ, x, 0.531, z);
+    t.userData.sq = i;
+    t.userData.mat = t.material;
+    tiles.push(t);
+  }
+  const pools = new Map(); // piece char → its meshes, made as needed (promotions add queens)
+  const take = (ch, k) => {
+    const pool = pools.get(ch) || [];
+    pools.set(ch, pool);
+    while (pool.length <= k) {
+      const p = group(g, 0, 0.537, 0);
+      PIECE[ch.toLowerCase()](p, ch === ch.toUpperCase() ? M.white : M.dark);
+      p.traverse((o) => { o.userData.sq = -1; });
+      pool.push(p);
+    }
+    return pool[k];
+  };
+  let shown = '';
+  return {
+    group: g,
+    tiles,
+    // Puts the pieces where the board says; hides the rest. Cheap when the board has not changed.
+    set(board) {
+      if (board === shown) return;
+      shown = board;
+      const used = new Map();
+      for (const pool of pools.values()) for (const p of pool) p.visible = false;
+      for (let i = 0; i < 64; i++) {
+        const ch = board ? board[i] : '.';
+        if (!ch || ch === '.') continue;
+        const k = used.get(ch) || 0;
+        used.set(ch, k + 1);
+        const p = take(ch, k);
+        const { x, z } = squareAt(i);
+        p.position.set(x, 0.537, z);
+        p.visible = true;
+        p.traverse((o) => { o.userData.sq = i; });
+      }
+    },
+    // Lights the given squares (yours: the picked piece and where it may go).
+    highlight(sqs) {
+      const on = new Set(sqs || []);
+      for (const t of tiles) t.material = on.has(t.userData.sq) ? glow : t.userData.mat;
+    },
+  };
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Effects ─────
+// A cartoon dust cloud over a scuffle and stars round a pranked head; one of each, since only one
+// drama happens at a time.
+function makeFx(parent) {
+  const cloud = group(parent);
+  const puff = mat('#b9b4a8');
+  const balls = [];
+  for (let i = 0; i < 7; i++) balls.push(ball(cloud, puff, 0.45, 0.4, 0.45, Math.sin(i * 0.9) * 0.4, 0.5 + Math.cos(i * 1.3) * 0.25, Math.cos(i * 0.9) * 0.4));
+  for (const b of balls) b.castShadow = false;
+  cloud.visible = false;
+  const stars = group(parent);
+  const star = lit('#ffd166', 0.9);
+  const pts = [0, 1, 2].map((i) => ball(stars, star, 0.07, 0.07, 0.07, 0, 0, 0));
+  stars.visible = false;
+  return {
+    dust(x, z, on, t) {
+      cloud.visible = !!on;
+      if (!on) return;
+      cloud.position.set(x, 0, z);
+      cloud.rotation.y = t * 3;
+      balls.forEach((b, i) => { const s = 0.85 + 0.25 * Math.sin(t * 9 + i * 1.7); b.scale.set(0.45 * s, 0.4 * s, 0.45 * s); });
+    },
+    stars(v, on, t) {
+      stars.visible = !!on;
+      if (!on) return;
+      stars.position.copy(v);
+      pts.forEach((p, i) => { const a = t * 4 + (i * 2 * Math.PI) / 3; p.position.set(Math.cos(a) * 0.3, 0.3 + Math.sin(t * 6 + i) * 0.03, Math.sin(a) * 0.3); });
+    },
+  };
+}
+// ─────────────────────────────────────────────────────────
+
 // The room: floor, rug, the back and left walls (the front and right stay open for the camera),
 // windows, and the amenities at the spots office-life.js's layout() gives. resize(L) follows the team.
 export function makeRoom(scene) {
@@ -237,6 +374,24 @@ export function makeRoom(scene) {
   const ceoSofa = sofa(ceo, 1.8, M.leather);
   const ceoPlant = plant(ceo, 0, 0, 1.1);
 
+  // The meeting room, left of the floor: carpet, a glass wall with its door, a long table with its
+  // chairs (one per seat office-life.js lays out), a whiteboard on the back wall, a plant.
+  const meet = group(g);
+  const mcarpet = box(meet, M.carpet, 1, 0.02, 1, 0, 0.012, 0);
+  mcarpet.castShadow = false;
+  const mglass = group(meet);
+  const mtable = group(meet);
+  box(mtable, M.wood, 1.2, 0.06, 3.2, 0, 0.75, 0);
+  for (const [x, z] of [[-0.5, -1.4], [0.5, -1.4], [-0.5, 1.4], [0.5, 1.4]]) box(mtable, M.woodDark, 0.08, 0.72, 0.08, x, 0.36, z);
+  box(mtable, M.dark, 0.3, 0.02, 0.2, 0, 0.79, -0.6); // laptops and papers on the table
+  box(mtable, M.dark, 0.3, 0.02, 0.2, 0, 0.79, 0.6);
+  box(mtable, M.paper, 0.22, 0.01, 0.3, 0.3, 0.785, 0);
+  const mchairs = [];
+  const mboard = whiteboard(meet);
+  const mplant = plant(meet, 0, 0, 0.9);
+  const chess = makeChess(g);
+  const fx = makeFx(g);
+
   function resize(L) {
     const r = L.room;
     const w = r.x1 - r.x0;
@@ -266,23 +421,45 @@ export function makeRoom(scene) {
       box(dyn, M.glass, 1.4, 0.4, 0.03, x + 0.65, 2.22, r.z0 + 0.03);
     }
     const s = L.spots;
+    const wl = L.wallL != null ? L.wallL : r.x0; // the floor's left edge: the meeting-room glass, or the wall
     things.board.position.set(s.board.x, 0, r.z0);
     things.shelf.position.set(s.shelf.x, 0, r.z0);
-    things.files.position.set(r.x0, 0, s.files.z);
-    things.rack.position.set(r.x0, 0, s.rack.z);
+    things.files.position.set(wl, 0, s.files.z);
+    things.rack.position.set(wl, 0, s.rack.z);
     things.coffee.position.set(L.xR + 1.9, 0, s.coffee.z + 0.3);
     const doorZ = (s.files.z + s.rack.z) / 2 + 0.1;
-    const roomy = s.rack.z - s.files.z > 3.2;                 // a short wall has no room for a door
+    const roomy = s.rack.z - s.files.z > 3.2 && !L.meet;      // a short wall, or a glass one, has no door
     door.visible = roomy;
     knob.visible = roomy;
-    door.position.set(r.x0 + 0.03, 1.025, doorZ);
-    knob.position.set(r.x0 + 0.09, 1.0, doorZ + 0.34);
+    door.position.set(wl + 0.03, 1.025, doorZ);
+    knob.position.set(wl + 0.09, 1.0, doorZ + 0.34);
     clock.position.set((s.board.x + s.shelf.x) / 2 + 0.25, 2.25, r.z0 + 0.03);
     clock.visible = s.shelf.x - s.board.x > 2.6;
-    plants[0].position.set(r.x0 + 0.5, 0, r.z0 + 0.5);
+    plants[0].position.set(wl + 0.5, 0, r.z0 + 0.5);
     plants[1].position.set(r.x1 - 0.5, 0, r.z0 + 0.5);
-    plants[2].position.set(r.x0 + 0.55, 0, r.z1 - 0.55);
+    plants[2].position.set(wl + 0.55, 0, r.z1 - 0.55);
     lounge.position.set(L.lounge.x, 0, L.lounge.z);
+    if (L.chess) chess.group.position.set(L.chess.x, 0, L.chess.z);
+    chess.group.visible = !!L.chess;
+
+    // The meeting room.
+    meet.visible = !!L.meet;
+    mglass.clear();
+    if (L.meet) {
+      const m = L.meet;
+      mcarpet.scale.set(m.x1 - m.x0 - 0.1, 0.02, d - 0.1);
+      mcarpet.position.set((m.x0 + m.x1) / 2 - 0.05, 0.012, cz);
+      glassWall(mglass, m.x1, r.z0, r.z1, m.door);
+      mtable.position.set(m.table.x, 0, m.table.z);
+      while (mchairs.length < m.seats.length) mchairs.push(chair(meet));
+      mchairs.forEach((c, i) => {
+        const seat = m.seats[i];
+        c.visible = !!seat;
+        if (seat) { c.position.set(seat.x, 0, seat.z); c.rotation.y = seat.h; }
+      });
+      mboard.position.set(s['meet-board'].x, 0, r.z0);
+      mplant.position.set(m.x0 + 0.5, 0, r.z1 - 0.55);
+    }
 
     ceo.visible = !!L.ceo;
     glass.clear();
@@ -291,21 +468,7 @@ export function makeRoom(scene) {
     const cw = c.x1 - c.x0;
     carpet.scale.set(cw - 0.1, 0.02, d - 0.1);
     carpet.position.set((c.x0 + c.x1) / 2 + 0.05, 0.012, cz);
-    // Glass panes on trim posts along x = c.x0, from the back wall to the front, leaving the door open.
-    const gap = [c.door - 0.55, c.door + 0.55];
-    const pane = (za, zb) => {
-      if (zb - za < 0.05) return;
-      const p = box(glass, M.pane, 0.04, 2.3, zb - za, c.x0, 1.2, (za + zb) / 2);
-      p.castShadow = false;
-      p.receiveShadow = false;
-      box(glass, M.trim, 0.08, 0.06, zb - za, c.x0, 0.03, (za + zb) / 2);
-      box(glass, M.trim, 0.08, 0.06, zb - za, c.x0, 2.37, (za + zb) / 2);
-      const n = Math.max(1, Math.round((zb - za) / 1.3));
-      for (let k = 0; k <= n; k++) box(glass, M.trim, 0.07, 2.4, 0.07, c.x0, 1.2, za + ((zb - za) * k) / n);
-    };
-    pane(r.z0, gap[0]);
-    pane(gap[1], r.z1);
-    box(glass, M.trim, 0.08, 0.3, 1.1, c.x0, 2.25, c.door);   // over the door
+    glassWall(glass, c.x0, r.z0, r.z1, c.door); // from the back wall to the front, leaving the door open
     ceoShelf.position.set(c.x0 + 1.3, 0, r.z0);
     ceoSofa.position.set(c.x0 + 3.4, 0, r.z0 + 0.15);
     ceoPlant.position.set(c.x1 - 0.5, 0, r.z1 - 0.6);
@@ -313,6 +476,8 @@ export function makeRoom(scene) {
 
   return {
     resize,
+    chess,
+    fx,
     // The server rack's lights blink.
     animate(t) {
       M.ledA.emissiveIntensity = 0.5 + 0.5 * Math.round(0.5 + 0.5 * Math.sin(t * 7));
@@ -324,8 +489,10 @@ export function makeRoom(scene) {
 // ───── People ─────
 const SIT = 0.52;   // hip height on a chair
 const SOFA = 0.46;  // and on a sofa
+const STOOL = 0.42; // and on a chess stool
 const UP = 0.78;    // and standing
 const BENT = [-1.57, 1.57]; // a sitting leg: thigh forward, shin down
+const KNEE = [-1.25, 1.45]; // on a low stool: knees up a little
 const DOWN = [0, 0];
 const REST = [0.05, 0, -0.15]; // an arm: upper x, upper z, forearm x
 const HOLD = (t, ph) => [-0.75 + Math.sin(t * 5 + ph) * 0.03, 0.12, -1.25]; // both hands on a phone or book
@@ -359,6 +526,23 @@ const POSES = {
   gaze: (t, ph) => ({ y: UP, torso: Math.sin(t * 0.5 + ph) * 0.02, head: -0.12 + Math.sin(t * 0.4 + ph) * 0.05, a0: [0.35, 0.08, -0.25], a1: [0.35, 0.08, -0.25] }),
   water: (t, ph) => ({ y: UP, torso: 0.12, head: 0.25, a0: [-1.0, 0, -0.35 - Math.max(0, Math.sin(t * 1.2 + ph)) * 0.25], can: true }),
   call: (t, ph) => ({ y: UP, torso: Math.sin(t * 0.8 + ph) * 0.03, head: Math.sin(t * 1.5 + ph) * 0.06, tilt: 0.15, a0: [-0.35, 0.35, -2.5], a1: [-0.2 + Math.sin(t * 2 + ph) * 0.2, 0, -0.8], call: true }),
+  // At the meeting table.
+  'sit-note': (t, ph) => ({ y: SIT, torso: 0.22, head: 0.38, a0: [-0.95 + Math.sin(t * 7 + ph) * 0.08, 0.12, -1.15], a1: [-0.8, 0, -1.0], l0: BENT, l1: BENT }),
+  'sit-nod': (t, ph) => ({ y: SIT, head: 0.08 + Math.sin(t * 2.6 + ph) * 0.12, a0: [-0.35, 0, -0.9], a1: [-0.35, 0, -0.9], l0: BENT, l1: BENT }),
+  'phone-sneak': (t, ph) => ({ y: SIT, torso: 0.32, head: 0.58, a0: [-0.4 + Math.sin(t * 5 + ph) * 0.02, 0.12, -1.7], a1: [-0.4, 0.12, -1.7], l0: BENT, l1: BENT, phone: true }),
+  whisper: (t, ph) => ({ y: SIT, torso: 0.15, head: 0.1, tilt: 0.3 + Math.sin(t * 1.5 + ph) * 0.05, a0: [-1.35, 0.3, -2.3], a1: [-0.35, 0, -0.9], l0: BENT, l1: BENT }),
+  point: (t, ph) => ({ y: UP, head: -0.1 + Math.sin(t * 1.2 + ph) * 0.05, a0: [-1.65 + Math.sin(t * 2 + ph) * 0.08, 0.25, -0.1], a1: [-0.1, 0, -0.35] }),
+  // Drama.
+  argue: (t, ph) => ({ y: UP + Math.max(0, Math.sin(t * 6 + ph)) * 0.02, torso: 0.14, head: 0.15, a0: [-0.9 + Math.sin(t * 6 + ph) * 0.35, 0.4, -1.4], a1: [0.3, -0.55, -0.5] }),
+  fight: (t, ph) => ({ y: UP + Math.abs(Math.sin(t * 14 + ph)) * 0.05, torso: 0.22, head: 0.1, a0: [-1.2 + Math.sin(t * 16 + ph) * 0.9, 0.2, -1.4], a1: [-1.2 - Math.sin(t * 16 + ph) * 0.9, 0.2, -1.4], l0: [Math.sin(t * 8 + ph) * 0.3, 0.2], l1: [-Math.sin(t * 8 + ph) * 0.3, 0.2] }),
+  highfive: (t, ph) => ({ y: UP + Math.max(0, Math.sin(t * 3 + ph)) * 0.03, head: -0.12, a0: [-2.6, 0.35, -0.3], a1: [0.05, 0, -0.15] }),
+  dance: (t, ph) => {
+    const s = Math.sin(t * 4 + ph);
+    return { y: UP + Math.abs(s) * 0.04, torso: s * 0.08, head: Math.sin(t * 2 + ph) * 0.1, tilt: Math.sin(t * 2 + ph) * 0.2, a0: [-2.4 + s * 0.5, 0.6, -0.8], a1: [-2.4 - s * 0.5, 0.6, -0.8], l0: [s * 0.25, 0], l1: [-s * 0.25, 0] };
+  },
+  // At the chess table (a low stool).
+  'sit-chess': (t, ph) => ({ y: STOOL, torso: 0.18, head: 0.35 + Math.sin(t * 0.7 + ph) * 0.04, a0: [-0.6, 0, -1.9], a1: [-0.5, 0, -0.9], l0: KNEE, l1: KNEE }),
+  reach: (t, ph) => ({ y: STOOL, torso: 0.38, head: 0.3, a0: [-1.55 + Math.sin(t * 4 + ph) * 0.05, 0.1, -0.35], a1: [-0.5, 0, -0.9], l0: KNEE, l1: KNEE }),
 };
 
 // Every look is hand-made so no two defined agents look alike: skin, hair colour and style (SKIN / HAIR

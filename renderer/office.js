@@ -4,8 +4,9 @@
 // with import() the first time the Agents view shows a session, and hands it plain data (see update()).
 // The furniture and the people are built in office-room.js; what the people do is office-life.js.
 import * as THREE from '../node_modules/three/build/three.module.js';
-import { layout, tick, personaFor, pick } from './office-life.js';
+import { layout, tick, personaFor, pick, playChess, humanMove, resignChess, rankFor } from './office-life.js';
 import { makeRoom, makeDesk, makeCeoDesk, makePerson, applyPose, LOOKS, CEO_LOOK } from './office-room.js';
+import { start as chessStart, moves as chessMoves, sqName } from './chess.js';
 
 const GAP_X = 3.2; // desk to desk, side by side
 const GAP_Z = 3.8; // row to row, front to back
@@ -130,7 +131,13 @@ export function mount(host) {
   const pop = document.createElement('div'); // the card a click on an agent opens (see openPop())
   pop.className = 'opop';
   pop.hidden = true;
-  host.replaceChildren(canvas, labels, pop);
+  const hud = document.createElement('div'); // what the followed agent is doing (see follow())
+  hud.className = 'ohud';
+  hud.hidden = true;
+  const boardEl = document.createElement('div'); // the 2D chess board while you play (see chessPanel())
+  boardEl.className = 'ochess';
+  boardEl.hidden = true;
+  host.replaceChildren(canvas, labels, pop, hud, boardEl);
   host.tabIndex = -1; // a click on the office takes the keyboard from the chat box, so W A S D steer
 
   // Any CSS colour (the app's hsl(…) hashes included) as #rrggbb, which is all THREE.Color parses.
@@ -185,6 +192,7 @@ export function mount(host) {
 
   function dropStation(s) {
     if (popS === s) closePop();
+    if (cam.follow === s) follow(null);
     scene.remove(s.desk.group, s.rig.group);
     s.tag.remove();
     s.desk.glow.dispose();
@@ -194,11 +202,15 @@ export function mount(host) {
 
   const stations = new Map();
   const people = new Map(); // office-life.js keeps each person's position and goal here
+  const env = { meeting: false, drama: null, game: null, tiers: {} }; // and the office-wide goings-on (meeting, drama, chess)
+  let onGameOverFn = null;
   const text = (n, v) => { v = v == null ? '' : String(v); if (n.textContent !== v) n.textContent = v; };
   let list = [];
   let slots = new Map();
   let plan = layout(slots);
   let layoutSig = null;
+  let rosterSig = null;
+  let onRosterFn = null;
 
   // live: [{ id, parentId, type, kind, badge, name, state, detail, elapsed, color, body, active, dim, asking, hint, open, prompt, msg }]
   // kind = the state's key (where the person goes), state = its label, color = the state's colour,
@@ -206,12 +218,18 @@ export function mount(host) {
   // prompt = what the agent was asked; msg = { to, text } while a message to a teammate is fresh.
   // defs = the defined agent types, each of which keeps a desk even while nothing runs (see seat()).
   // Looks and personalities follow the type's place in defs, so no two defined agents share one.
-  function update(live, defs = []) {
+  // opts.meeting: the session is in plan mode, so everybody meets in the meeting room.
+  // opts.record: chess results by agent type ({ w, l, streak }), which set each agent's rank.
+  function update(live, defs = [], opts = {}) {
+    env.meeting = !!opts.meeting;
     const order = new Map(defs.map((d, i) => [d.type, i]));
+    env.tiers = {};
     const all = seat(live, defs).map((a) => {
       const persona = personaFor(a.type || a.id, order.get(a.type), a.id === 'main');
+      const rank = rankFor(a.id === 'main' ? null : a.type || a.id, order.get(a.type), opts.record, persona);
+      if (rank) env.tiers[a.id] = rank.tier;
       // A free desk's pop-up says whose desk it is: the personality, since nothing runs there.
-      return { ...a, persona, detail: a.idle && !a.detail ? `${persona.name} · ${persona.blurb}` : a.detail };
+      return { ...a, persona, rank, detail: a.idle && !a.detail ? `${persona.name} · ${persona.blurb}` : a.detail };
     });
     // A fresh message sends its sender over to the receiver (office-life.js, talkTo).
     list = all.map((a) => (a.msg ? { ...a, talkTo: talkTarget(all, a.id, a.msg.to) } : a));
@@ -260,7 +278,13 @@ export function mount(host) {
     const sig = list.map((a) => `${a.id}>${a.parentId}`).join('|');
     if (sig !== layoutSig) { layoutSig = sig; relayout(); }
     if (popS) { if (stations.get(popS.id) === popS) fillPop(); else closePop(); }
+    if (cam.follow && stations.get(cam.follow.id) !== cam.follow) follow(null); // whoever the camera followed is gone
+    const rs = list.map((a) => `${a.id}|${a.badge}|${a.name}`).join('\n');
+    if (rs !== rosterSig) { rosterSig = rs; if (onRosterFn) onRosterFn(roster()); }
   }
+  // Who is on the floor, for the POV menu: the lead first, then the desks in order. rank: its chess
+  // rank; free: it has free time right now, so it can be challenged.
+  const roster = () => list.map((a) => ({ id: a.id, badge: a.badge, name: a.name, state: a.state, idle: !!a.idle, rank: a.rank || null, free: !!(people.get(a.id) || {}).rest }));
 
   // ───── Pop-up: a click on a person or its tag shows what it was asked and what it is doing ─────
   // One card at a time, anchored next to that person (the frame loop moves it). Esc, ×, or a click on
@@ -282,8 +306,11 @@ export function mount(host) {
     P.promptH = add('div', 'pl', pop, 'Prompt');
     P.prompt = add('pre', 'pp', pop);
     P.runs = add('div', 'pr', pop);
-    P.act = add('button', 'btn sm pa', pop, 'Open session');
+    const acts = add('div', 'pacts', pop);
+    P.act = add('button', 'btn sm pa', acts, 'Open session');
     P.act.addEventListener('click', () => { if (popS && popS.a.open) popS.a.open(); });
+    P.play = add('button', 'btn sm pa', acts, 'Challenge to chess');
+    P.play.addEventListener('click', () => { if (popS) { const id = popS.id; closePop(); api.chess.play(id); } });
   }
   function fillPop() {
     const a = popS.a;
@@ -294,7 +321,8 @@ export function mount(host) {
     text(P.name, a.idle ? '' : a.name);
     text(P.detail, a.detail);
     const persona = a.persona && a.persona.name && !a.idle ? `${a.persona.name} · ${a.persona.blurb}` : '';
-    text(P.meta, [a.elapsed && `for ${a.elapsed}`, persona].filter(Boolean).join('  ·  '));
+    const rank = a.rank ? `Chess: ${rankLabel(a.rank)}` : '';
+    text(P.meta, [a.elapsed && `for ${a.elapsed}`, persona, rank].filter(Boolean).join('  ·  '));
     const runs = a.runs && a.runs.length > 1 ? a.runs : null;
     P.promptH.hidden = !!runs;
     P.prompt.hidden = !!runs;
@@ -320,7 +348,11 @@ export function mount(host) {
       }
     }
     P.act.hidden = !a.open;
+    const p = people.get(popS.id);
+    P.play.hidden = !a.rank || !p || !p.rest || !!(env.game && env.game.human && env.game.black === popS.id);
   }
+  // "Club 1420 · W2 L1"
+  const rankLabel = (r) => `${r.name} ${r.rating}${r.wins || r.losses ? ` · W${r.wins} L${r.losses}` : ''}`;
   function openPop(s) {
     if (popS === s) { closePop(); return; }
     if (!P.badge) buildPop();
@@ -353,8 +385,36 @@ export function mount(host) {
   }
 
   // ───── Camera: drag turns, Shift+drag (or right / middle drag) moves, wheel zooms ─────
-  const cam = { theta: THETA, phi: PHI, radius: 9, target: new THREE.Vector3(0, 0.9, 0), touched: false };
+  // follow: the station the camera rides behind (its POV), orbit: how far a drag turned it round that
+  // person. focus: 'chess' while the camera looks down at the chess table.
+  const cam = { theta: THETA, phi: PHI, radius: 9, target: new THREE.Vector3(0, 0.9, 0), touched: false, follow: null, orbit: 0, focus: null };
+  let onFollowFn = null;
+  function follow(id) {
+    const s = id ? stations.get(id) || null : null;
+    cam.follow = s;
+    cam.orbit = 0;
+    cam.focus = null;
+    if (s) { cam.phi = 1.15; cam.radius = 3; cam.touched = true; }
+    hud.hidden = !s;
+    if (onFollowFn) onFollowFn(s ? s.id : null);
+  }
+  // Looks down at the chess table from the near (your) side.
+  function focus(what) {
+    if (what !== 'chess' || !plan.chess) { follow(null); return; }
+    follow(null);
+    cam.focus = 'chess';
+    cam.target.set(plan.chess.x, 0.55, plan.chess.z);
+    cam.theta = 0;
+    cam.phi = 0.55;
+    cam.radius = 2.6;
+    cam.touched = true;
+  }
   function fit() {
+    cam.follow = null;
+    cam.orbit = 0;
+    cam.focus = null;
+    hud.hidden = true;
+    if (onFollowFn) onFollowFn(null);
     cam.theta = THETA;
     cam.phi = PHI;
     cam.target.set(view.cx, 0.9, view.cz);
@@ -410,11 +470,14 @@ export function mount(host) {
     drag.y = e.clientY;
     cam.touched = true;
     if (drag.pan) {
+      if (cam.follow) follow(null); // moving the camera by hand lets go of the person it followed
+      cam.focus = null;
       const k = cam.radius * 0.0016;
       cam.target.x += (-Math.cos(cam.theta) * dx - Math.sin(cam.theta) * dy) * k;
       cam.target.z += (Math.sin(cam.theta) * dx - Math.cos(cam.theta) * dy) * k;
     } else {
-      cam.theta -= dx * 0.006;
+      if (cam.follow) cam.orbit -= dx * 0.006; // turning while following looks round that person
+      else cam.theta -= dx * 0.006;
       cam.phi = clamp(cam.phi - dy * 0.005, 0.2, 1.48);
     }
   };
@@ -425,9 +488,20 @@ export function mount(host) {
     host.classList.remove('panning');
     if (d.moved || e.type !== 'pointerup' || e.button !== 0) return;
     const s = agentAt(e); // a press that did not move is a click on whoever is under it
-    if (s) openPop(s);
-    else closePop();
+    if (s) { openPop(s); return; }
+    const sq = squareAt(e);
+    if (sq != null) { if (env.game && env.game.human) pickSquare(sq); else focus('chess'); return; }
+    closePop();
   };
+  // The chess square under the pointer (a tile or a piece), or null.
+  function squareAt(e) {
+    const r = canvas.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+    const hit = ray.intersectObject(room.chess.group, true)[0];
+    if (!hit) return null;
+    for (let o = hit.object; o; o = o.parent) if (o.userData.sq != null && o.userData.sq >= 0) return o.userData.sq;
+    return -1; // the table itself
+  }
   const onWheel = (e) => {
     if (e.target.closest('.opop')) return; // the pop-up's prompt scrolls
     e.preventDefault();
@@ -445,7 +519,10 @@ export function mount(host) {
   const onKey = (e) => {
     fast = e.shiftKey;
     const k = String(e.key || '').toLowerCase();
-    if (k === 'escape' && e.type === 'keydown' && popS && host.isConnected && host.clientWidth && !typing(document.activeElement)) { closePop(); return; }
+    if (k === 'escape' && e.type === 'keydown' && host.isConnected && host.clientWidth && !typing(document.activeElement)) {
+      if (popS) { closePop(); return; }
+      if (cam.follow || cam.focus) { fit(); return; }
+    }
     if (!MOVE_KEYS.has(k)) return;
     if (e.type === 'keyup') { keys.delete(k); return; }
     if (e.ctrlKey || e.altKey || e.metaKey || typing(document.activeElement) || !host.isConnected || !host.clientWidth) return;
@@ -455,6 +532,8 @@ export function mount(host) {
   const onBlur = () => keys.clear();
   function steer(dt) {
     if (!keys.size) return;
+    if (cam.follow) follow(null); // walking the camera by hand lets go of the person it followed
+    cam.focus = null;
     const on = (k) => (keys.has(k) ? 1 : 0);
     const f = on('w') - on('s');
     const r = on('d') - on('a');
@@ -478,12 +557,73 @@ export function mount(host) {
   host.addEventListener('wheel', onWheel, { passive: false });
   host.addEventListener('contextmenu', onMenu);
 
+  // ───── Chess against an agent ─────
+  // play() calls an agent with free time to the far stool; you are white. Moves come from a click on
+  // a piece then a square, on the 2D board in the corner or on the table itself. The opponent is
+  // chess.js's player, run right here: no Claude call is ever made for it.
+  const B = { from: null, sig: '', cells: [], head: null, note: null };
+  const GLYPH = { K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙', k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+  function buildBoard() {
+    B.head = add('div', 'ch', boardEl);
+    B.note = add('span', 'cn', B.head, 'You are white');
+    add('span', 'grow', B.head);
+    const quit = add('button', 'btn sm', B.head, 'Resign');
+    quit.addEventListener('click', () => { api.chess.resign(); if (onFollowFn) onFollowFn(cam.follow ? cam.follow.id : null); });
+    const grid = add('div', 'cg', boardEl);
+    for (let i = 0; i < 64; i++) {
+      const c = add('button', ((i % 8) + Math.floor(i / 8)) % 2 ? 'cq dark' : 'cq', grid);
+      c.title = sqName(i);
+      c.addEventListener('click', () => pickSquare(i));
+      B.cells.push(c);
+    }
+  }
+  function legalFrom(sq) {
+    const g = env.game;
+    if (!g || !g.human || g.side !== 'w' || g.status !== 'play') return [];
+    return chessMoves(g.board, 'w', g.castle).filter((m) => m.from === sq).map((m) => m.to);
+  }
+  function pickSquare(sq) {
+    const g = env.game;
+    if (!g || !g.human || sq < 0) return;
+    if (B.from != null && humanMove(env, B.from, sq, last)) { B.from = null; }
+    else if (g.board[sq] !== '.' && g.board[sq] === g.board[sq].toUpperCase() && legalFrom(sq).length) B.from = sq;
+    else B.from = null;
+    B.sig = '';
+  }
+  function chessPanel() {
+    const g = env.game;
+    const show = !!(g && g.human);
+    if (boardEl.hidden === show) boardEl.hidden = !show;
+    if (!show) { if (B.sig) { B.sig = ''; room.chess.highlight([]); } return; }
+    if (!B.head) buildBoard();
+    const sig = `${g.board}|${B.from}|${g.side}|${g.status}|${g.black}`;
+    if (sig === B.sig) return;
+    B.sig = sig;
+    const lit = new Set(B.from != null ? [B.from, ...legalFrom(B.from)] : []);
+    const lastMv = g.last ? new Set([g.last.from, g.last.to]) : new Set();
+    B.cells.forEach((c, i) => {
+      text(c, GLYPH[g.board[i]] || '');
+      c.classList.toggle('lit', lit.has(i));
+      c.classList.toggle('last', lastMv.has(i));
+      c.classList.toggle('white', g.board[i] !== '.' && g.board[i] === g.board[i].toUpperCase());
+    });
+    room.chess.highlight([...lit]);
+    const vs = stations.get(g.black);
+    const who = vs ? vs.a.badge || vs.a.name || 'an agent' : 'an agent';
+    const tier = vs && vs.a.rank ? ` (${vs.a.rank.name})` : '';
+    const st = g.status === 'mate' ? (g.side === 'w' ? `Checkmate — ${who} wins` : 'Checkmate — you win!') : g.status === 'stale' ? 'Stalemate' : g.status === 'draw' ? 'Draw' : g.side === 'w' ? `Your move · vs ${who}${tier}` : `${who}${tier} is thinking…`;
+    text(B.note, B.over || st);
+  }
+  // ─────────────────────────────────────────────────────────
+
   // ───── Frame loop ─────
   let size = '';
   let frames = 0;
   let raf = 0;
   let last = 0;
   const v = new THREE.Vector3();
+  const v2 = new THREE.Vector3();
+  let hudSig = '';
   function frame(ms) {
     raf = requestAnimationFrame(frame);
     const w = host.clientWidth;
@@ -499,10 +639,46 @@ export function mount(host) {
     const dt = clamp(t - last, 0, 0.1); // a window that was hidden does not make people jump
     last = t;
     steer(dt);
+    if (cam.follow) {
+      // Over the shoulder of the followed person: behind where it faces (its rig already turned that
+      // way last frame), looking a little ahead of it. A drag turns round it (cam.orbit).
+      const f = cam.follow;
+      const p = people.get(f.id);
+      if (p) {
+        const g = f.rig.group;
+        cam.theta = g.rotation.y + Math.PI + cam.orbit;
+        v2.set(p.x + Math.sin(p.h) * 0.9, 1.1, p.z + Math.cos(p.h) * 0.9);
+        cam.target.lerp(v2, 1 - Math.exp(-dt * 6));
+        cam.touched = true;
+      }
+    }
     placeCamera();
     camera.updateMatrixWorld();
-    tick(people, list, slots, plan, dt, t);
+    tick(people, list, slots, plan, dt, t, env);
     room.animate(t);
+    room.chess.set(env.game ? env.game.board : chessStart());
+    if (env.result) { const r = env.result; env.result = null; if (onGameOverFn) onGameOverFn({ ...r, type: (stations.get(r.agent) || { type: null }).type, badge: ((stations.get(r.agent) || {}).a || {}).badge || '' }); }
+    chessPanel();
+    // Drama effects: the dust cloud between two who scuffle, stars round a pranked head.
+    const d = env.drama;
+    const dust = d && [d.a, d.b].map((id) => people.get(id)).filter((p) => p && p.fx === 'dust');
+    room.fx.dust(dust && dust.length ? (dust[0].x + dust[dust.length - 1].x) / 2 : 0, dust && dust.length ? (dust[0].z + dust[dust.length - 1].z) / 2 : 0, dust && dust.length, t);
+    const starred = d && [d.a, d.b].map((id) => stations.get(id)).find((s) => s && (people.get(s.id) || {}).fx === 'stars');
+    if (starred) { starred.rig.group.updateMatrixWorld(true); starred.rig.head.getWorldPosition(v2); v2.y += 0.25; }
+    room.fx.stars(v2, !!starred, t);
+    if (cam.follow) {
+      const p = people.get(cam.follow.id) || {};
+      const a = cam.follow.a;
+      const sig = `${a.badge}|${a.state}|${p.at}|${p.pose}|${p.say}`;
+      if (sig !== hudSig) {
+        hudSig = sig;
+        const thinking = env.game && env.game.human && env.game.black === cam.follow.id && env.game.side === 'b' && env.game.status === 'play';
+        const doing = thinking ? `thinking (${(a.rank || {}).name || 'chess'})` : p.at === 'walking' ? 'walking' : p.at === 'desk' ? (p.pose || '').replace('sit-', '') : (p.at || '').replace('-', ' ');
+        hud.replaceChildren(...[['b', 'badge', a.badge], ['span', 'st', a.state], ['span', 'do', doing], ['span', 'say', p.say ? `“${p.say}”` : '']].map(([el, cls, txt]) => { const n = document.createElement(el); n.className = cls; n.textContent = txt || ''; return n; }));
+        hud.style.setProperty('--body', a.body || '');
+        hud.style.setProperty('--accent', a.color || '');
+      }
+    }
     for (const s of stations.values()) {
       const p = people.get(s.id);
       if (!p) continue;
@@ -532,7 +708,7 @@ export function mount(host) {
       v.y += 0.5;
       const far = clamp(11 / camera.position.distanceTo(v), 0.6, 1);
       v.project(camera);
-      const on = v.z < 1 && Math.abs(v.x) < 1.3 && Math.abs(v.y) < 1.3;
+      const on = v.z < 1 && Math.abs(v.x) < 1.3 && Math.abs(v.y) < 1.3 && s !== cam.follow; // the followed person's own tag would block its view
       s.tag.hidden = !on;
       if (on) {
         const sx = (v.x + 1) / 2 * w;
@@ -555,20 +731,42 @@ export function mount(host) {
   }
   raf = requestAnimationFrame(frame);
 
-  return {
+  const api = {
     update,
     zoom,
     fit,
+    follow,
+    focus,
+    roster,
+    onRoster: (fn) => { onRosterFn = fn; },
+    onFollow: (fn) => { onFollowFn = fn; },
+    // Chess against an agent (see chessPanel()). play() returns false when nobody has free time.
+    chess: {
+      // play(id): challenge that agent (it must have free time); play(): whoever is free and likes chess.
+      play: (id) => { const ok = playChess(people, list, env, last, id || null); if (ok) { B.from = null; B.sig = ''; B.over = ''; focus('chess'); } return ok; },
+      move: (from, to) => humanMove(env, from, to, last),
+      resign: () => { resignChess(env); boardEl.hidden = true; room.chess.highlight([]); },
+      playing: () => !!(env.game && env.game.human),
+      // A line the panel shows instead of its status for a while (the app says what the result did to the rank).
+      note: (s) => { B.over = s || ''; B.sig = ''; if (s) setTimeout(() => { if (B.over === s) { B.over = ''; B.sig = ''; } }, 6000); },
+    },
+    onGameOver: (fn) => { onGameOverFn = fn; },
     // For the headless check (window.__cas.office()).
     state: () => ({
       desks: stations.size, labels: labels.childElementCount, frames, size,
       agents: [...stations.values()].map((s) => {
         const p = people.get(s.id) || {};
         const d = s.desk.group.position;
-        return { id: s.id, type: s.type, look: s.look, persona: s.a.persona && s.a.persona.name, name: s.a.name, badge: s.a.badge, n: s.a.n || 1, x: d.x, z: d.z, state: s.a.state, at: p.at, pose: p.pose, say: p.say, to: p.to || '', talkTo: s.a.talkTo || null, prompt: (s.a.prompt || '').length, px: p.x, pz: p.z };
+        return { id: s.id, type: s.type, look: s.look, persona: s.a.persona && s.a.persona.name, name: s.a.name, badge: s.a.badge, n: s.a.n || 1, x: d.x, z: d.z, state: s.a.state, at: p.at, pose: p.pose, say: p.say, to: p.to || '', talkTo: s.a.talkTo || null, prompt: (s.a.prompt || '').length, px: p.x, pz: p.z, fx: p.fx || '', seat: p.seat == null ? null : p.seat };
       }),
       pop: popS ? popS.id : null,
       spots: plan.spots,
+      meeting: env.meeting,
+      drama: env.drama ? { a: env.drama.a, b: env.drama.b, kind: env.drama.kind, phase: env.drama.phases[env.drama.phase].name } : null,
+      game: env.game ? { white: env.game.white, black: env.game.black, human: env.game.human, tier: env.game.tier, ply: env.game.ply, side: env.game.side, status: env.game.status, board: env.game.board, thinking: !!(env.game.thinker && !env.game.thinker.done), steps: env.game.thinker ? env.game.thinker.steps : 0 } : null,
+      ranks: Object.fromEntries(list.filter((a) => a.rank).map((a) => [a.id, { tier: a.rank.tier, rating: a.rank.rating }])),
+      follow: cam.follow ? cam.follow.id : null,
+      focus: cam.focus,
       camera: { theta: cam.theta, phi: cam.phi, radius: cam.radius, target: { x: cam.target.x, z: cam.target.z } },
     }),
     dispose() {
@@ -584,4 +782,5 @@ export function mount(host) {
       host.replaceChildren();
     },
   };
+  return api;
 }
