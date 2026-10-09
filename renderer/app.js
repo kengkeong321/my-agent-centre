@@ -931,7 +931,9 @@
 
   function wireZoom() {
     $('#stageTools').replaceChildren(
-      el('button', { id: 'btnPov', class: 'btn sm pov', 'aria-haspopup': 'true', title: 'Pick an agent to see the office from behind it', onclick: openPovMenu },
+      // stopPropagation: the document click handler closes every .menu.ctx, which would remove this menu
+      // the moment it opens. A second press closes it, like the folder picker.
+      el('button', { id: 'btnPov', class: 'btn sm pov', 'aria-haspopup': 'true', title: 'Pick an agent to see the office from behind it', onclick: (e) => { e.stopPropagation(); if (document.querySelector('.pov-menu')) closeCtx(); else openPovMenu(); } },
         el('span', { 'aria-hidden': 'true', text: '👁' }), ' ', el('span', { id: 'povLabel', text: 'Free camera' }), ' ', el('span', { class: 'chev', 'aria-hidden': 'true', text: '▾' })),
       el('div', { class: 'zoom', role: 'group', 'aria-label': 'Zoom' },
         el('button', { class: 'btn sm', title: 'Zoom out (Ctrl + −, or scroll down)', 'aria-label': 'Zoom out', onclick: () => onZoomKey('out') }, '−'),

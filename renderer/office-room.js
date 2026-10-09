@@ -2,6 +2,7 @@
 // Plain colours only (no textures), so the page's CSP needs nothing new. office.js places these;
 // office-life.js decides where the people go and which pose they hold.
 import * as THREE from '../node_modules/three/build/three.module.js';
+import { diffBoards } from './chess.js';
 
 const BOX = new THREE.BoxGeometry(1, 1, 1);
 const CYL = new THREE.CylinderGeometry(0.5, 0.5, 1, 18);
@@ -253,44 +254,118 @@ function makeChess(parent) {
     t.userData.mat = t.material;
     tiles.push(t);
   }
-  const pools = new Map(); // piece char → its meshes, made as needed (promotions add queens)
-  const take = (ch, k) => {
+  const lastLight = mat('#e6dc7a'); // the last move's two squares, faintly tinted
+  const lastDark = mat('#9a8a3a');
+  for (const t of tiles) t.userData.last = ((t.userData.sq % 8) + Math.floor(t.userData.sq / 8)) % 2 === 0 ? lastLight : lastDark;
+  // Pieces keep their identity: onSq says which mesh stands where, so a move slides that mesh
+  // (tweens) and a capture sinks the taken one (outs). Spare meshes wait hidden in pools.
+  const pools = new Map(); // piece char → hidden spare meshes (promotions add queens)
+  const onSq = new Map(); // square → { p, ch }
+  let tweens = []; // { p, x0, z0, x1, z1, t0, hop }
+  let outs = []; // { p, ch, t0 }
+  const MOVE_S = 0.45;
+  const OUT_S = 0.25;
+  const BASE_Y = 0.537;
+  const markSq = (p, sq) => p.traverse((o) => { o.userData.sq = sq; });
+  const take = (ch) => {
     const pool = pools.get(ch) || [];
     pools.set(ch, pool);
-    while (pool.length <= k) {
-      const p = group(g, 0, 0.537, 0);
+    let p = pool.pop();
+    if (!p) {
+      p = group(g, 0, BASE_Y, 0);
       PIECE[ch.toLowerCase()](p, ch === ch.toUpperCase() ? M.white : M.dark);
-      p.traverse((o) => { o.userData.sq = -1; });
-      pool.push(p);
     }
-    return pool[k];
+    p.scale.setScalar(1);
+    p.visible = true;
+    return p;
+  };
+  const release = (ch, p) => {
+    p.visible = false;
+    p.scale.setScalar(1);
+    markSq(p, -1);
+    tweens = tweens.filter((w) => w.p !== p);
+    pools.get(ch).push(p);
+  };
+  const put = (ch, sq) => {
+    const p = take(ch);
+    const { x, z } = squareAt(sq);
+    p.position.set(x, BASE_Y, z);
+    markSq(p, sq);
+    onSq.set(sq, { p, ch });
+    return p;
   };
   let shown = '';
+  let lastSqs = new Set();
+  let litSqs = new Set();
+  const paintTiles = () => { for (const t of tiles) t.material = litSqs.has(t.userData.sq) ? glow : lastSqs.has(t.userData.sq) ? t.userData.last : t.userData.mat; };
   return {
     group: g,
     tiles,
-    // Puts the pieces where the board says; hides the rest. Cheap when the board has not changed.
-    set(board) {
+    // Brings the pieces to `board`. One move (diffBoards) slides the piece over MOVE_S with a small
+    // hop and sinks what it took; anything bigger (a new game) is placed at once. hint: the game's
+    // last move ({ from, to }), which also tints its two squares. Cheap when the board has not changed.
+    set(board, t = 0, hint = null) {
       if (board === shown) return;
+      const d = shown && board ? diffBoards(shown, board, hint) : null;
       shown = board;
-      const used = new Map();
-      for (const pool of pools.values()) for (const p of pool) p.visible = false;
-      for (let i = 0; i < 64; i++) {
-        const ch = board ? board[i] : '.';
-        if (!ch || ch === '.') continue;
-        const k = used.get(ch) || 0;
-        used.set(ch, k + 1);
-        const p = take(ch, k);
-        const { x, z } = squareAt(i);
-        p.position.set(x, 0.537, z);
-        p.visible = true;
-        p.traverse((o) => { o.userData.sq = i; });
+      lastSqs = d && hint ? new Set([hint.from, hint.to]) : new Set();
+      paintTiles();
+      if (!d) {
+        for (const o of outs) release(o.ch, o.p);
+        outs = [];
+        for (const o of onSq.values()) release(o.ch, o.p);
+        onSq.clear();
+        tweens = [];
+        for (let i = 0; i < 64; i++) if (board && board[i] && board[i] !== '.') put(board[i], i);
+        return;
+      }
+      for (const sq of d.gone) {
+        const o = onSq.get(sq);
+        if (!o) continue;
+        onSq.delete(sq);
+        markSq(o.p, -1);
+        outs.push({ ...o, t0: t });
+      }
+      const moving = d.moves.map((m) => ({ m, o: onSq.get(m.from) }));
+      for (const { m } of moving) onSq.delete(m.from);
+      for (const { m, o } of moving) {
+        let p = o && o.p;
+        if (o && m.promo) { const at = p.position.clone(); release(o.ch, p); p = take(m.ch); p.position.copy(at); }
+        if (!p) { put(m.ch, m.to); continue; }
+        const { x, z } = squareAt(m.to);
+        tweens = tweens.filter((w) => w.p !== p);
+        tweens.push({ p, x0: p.position.x, z0: p.position.z, x1: x, z1: z, t0: t, hop: m.ch.toLowerCase() === 'n' ? 0.12 : 0.06 });
+        markSq(p, m.to);
+        onSq.set(m.to, { p, ch: m.ch });
+      }
+      for (const b of d.born) put(b.ch, b.sq);
+    },
+    // Runs every frame (room.animate): the slides and the captured pieces sinking away.
+    tick(t) {
+      if (tweens.length) {
+        tweens = tweens.filter((w) => {
+          const k = Math.min(1, Math.max(0, (t - w.t0) / MOVE_S));
+          const e = k < 0.5 ? 2 * k * k : 1 - 2 * (1 - k) * (1 - k);
+          w.p.position.set(w.x0 + (w.x1 - w.x0) * e, BASE_Y + Math.sin(Math.PI * k) * w.hop, w.z0 + (w.z1 - w.z0) * e);
+          return k < 1;
+        });
+      }
+      if (outs.length) {
+        outs = outs.filter((o) => {
+          const k = Math.min(1, Math.max(0, (t - o.t0) / OUT_S));
+          o.p.scale.setScalar(Math.max(0.001, 1 - k));
+          o.p.position.y = BASE_Y - 0.03 * k;
+          if (k >= 1) { release(o.ch, o.p); return false; }
+          return true;
+        });
       }
     },
+    // How many pieces are sliding or sinking right now (for the headless check).
+    moving: () => tweens.length + outs.length,
     // Lights the given squares (yours: the picked piece and where it may go).
     highlight(sqs) {
-      const on = new Set(sqs || []);
-      for (const t of tiles) t.material = on.has(t.userData.sq) ? glow : t.userData.mat;
+      litSqs = new Set(sqs || []);
+      paintTiles();
     },
   };
 }
@@ -478,8 +553,9 @@ export function makeRoom(scene) {
     resize,
     chess,
     fx,
-    // The server rack's lights blink.
+    // The server rack's lights blink, and the chess pieces slide (chess.tick).
     animate(t) {
+      chess.tick(t);
       M.ledA.emissiveIntensity = 0.5 + 0.5 * Math.round(0.5 + 0.5 * Math.sin(t * 7));
       M.ledB.emissiveIntensity = 0.5 + 0.5 * Math.round(0.5 + 0.5 * Math.sin(t * 3.1 + 1));
     },

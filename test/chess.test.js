@@ -240,3 +240,38 @@ test('pauseFor sits inside the tier range and think returns null with no moves',
   const mated = place('ka8', 'Kb6', 'Qa7');
   assert.equal(c.bestMove(mated, 'b', '', c.TIERS.club, 0.5), null);
 });
+
+test('diffBoards turns one move into slides, captures and promotions', async () => {
+  const c = await load();
+  const s = c.start();
+  // A plain move.
+  const e4 = c.apply(s, { from: sq('e2'), to: sq('e4') });
+  assert.deepEqual(c.diffBoards(s, e4), { moves: [{ from: sq('e2'), to: sq('e4'), ch: 'P', promo: false }], gone: [], born: [] });
+  // A capture: the taken piece (on the target square) is gone, the taker slides.
+  const before = place('Ke1', 'ke8', 'Nd4', 'pe6');
+  const after = c.apply(before, { from: sq('d4'), to: sq('e6') });
+  assert.deepEqual(c.diffBoards(before, after), { moves: [{ from: sq('d4'), to: sq('e6'), ch: 'N', promo: false }], gone: [sq('e6')], born: [] });
+  // Castling: king and rook both slide.
+  const pre = place('Ke1', 'Rh1', 'ke8');
+  const post = c.apply(pre, { from: sq('e1'), to: sq('g1'), castle: 'K' });
+  const d = c.diffBoards(pre, post, { from: sq('e1'), to: sq('g1') });
+  assert.deepEqual(d.moves.map((m) => [m.from, m.to]), [[sq('e1'), sq('g1')], [sq('h1'), sq('f1')]]);
+  assert.deepEqual(d.gone, []);
+  // En passant shape: the passed pawn is gone, not on the target square.
+  const ep0 = place('Ke1', 'ke8', 'Pe5', 'pd5');
+  const ep1 = place('Ke1', 'ke8', 'Pd6');
+  assert.deepEqual(c.diffBoards(ep0, ep1), { moves: [{ from: sq('e5'), to: sq('d6'), ch: 'P', promo: false }], gone: [sq('d5')], born: [] });
+  // Promotion, with a capture on the promotion square.
+  const pr0 = place('Ke1', 'ke8', 'Pb7', 'ra8');
+  const pr1 = c.apply(pr0, { from: sq('b7'), to: sq('a8'), promo: true });
+  assert.deepEqual(c.diffBoards(pr0, pr1), { moves: [{ from: sq('b7'), to: sq('a8'), ch: 'Q', promo: true }], gone: [sq('a8')], born: [] });
+  // The hint picks the right twin when two rooks could have made the move.
+  const tw0 = place('Ke2', 'ke8', 'Ra1', 'Rh1');
+  const tw1 = place('Ke2', 'ke8', 'Rd1', 'Rh1');
+  assert.equal(c.diffBoards(tw0, tw1, { from: sq('a1'), to: sq('d1') }).moves[0].from, sq('a1'));
+  // No change, and a reset (too many squares) gives null.
+  assert.deepEqual(c.diffBoards(s, s), { moves: [], gone: [], born: [] });
+  const mid = c.apply(c.apply(c.apply(e4, { from: sq('e7'), to: sq('e5') }), { from: sq('g1'), to: sq('f3') }), { from: sq('b8'), to: sq('c6') });
+  assert.equal(c.diffBoards(mid, s), null);
+  assert.equal(c.diffBoards(null, s), null);
+});

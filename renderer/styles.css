@@ -1215,20 +1215,54 @@ body.github-window .editor { grid-column: 1 / -1; }
 .ohud .do { color: var(--muted); }
 .ohud .do:empty, .ohud .say:empty { display: none; }
 .ohud .say { font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The chess board while you play against an agent, bottom-right of the office (office.js chessPanel()). */
+/* The chess board while you play against an agent, bottom-right of the office (office.js chessPanel()).
+   Fixed size: the squares hold no text and the pieces sit on their own layer, so nothing moves the panel. */
 .ochess {
-  position: absolute; right: 10px; bottom: 10px; z-index: 1000000; width: 248px; padding: 8px; display: flex; flex-direction: column; gap: 6px;
-  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); font-size: 12px;
+  position: absolute; right: 12px; bottom: 12px; z-index: 1000000; width: 300px; box-sizing: border-box; padding: 6px; display: flex; flex-direction: column; gap: 6px;
+  background: #262522; border: 1px solid rgba(255, 255, 255, .08); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .45); font-size: 12px; color: #e8e6e3;
 }
 .ochess[hidden] { display: none; }
-.ochess .ch { display: flex; align-items: center; gap: 6px; }
-.ochess .ch .cn { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ochess .ch .grow { flex: 1; }
-.ochess .cg { display: grid; grid-template-columns: repeat(8, 1fr); aspect-ratio: 1; border: 2px solid #3b2f24; border-radius: 4px; overflow: hidden; }
-.ochess .cq { border: 0; padding: 0; margin: 0; background: #e8dcc4; color: #1d1d1f; font-size: 20px; line-height: 1; cursor: pointer; display: grid; place-items: center; }
-.ochess .cq.dark { background: #8c6a4d; }
-.ochess .cq.white { color: #fff; text-shadow: 0 0 2px #000, 0 0 1px #000; }
-.ochess .cq.last { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent); }
-.ochess .cq.lit { background: #ffd166; }
-.ochess .cq.lit.dark { background: #e0ad3a; }
-.ochess .cq:hover { filter: brightness(1.08); }
+.ochess .cbar { --pc: #9d9d9d; display: flex; align-items: center; gap: 7px; height: 34px; flex: none; box-sizing: border-box; padding: 0 8px; border-radius: 8px; background: #312e2b; border: 1px solid transparent; transition: background .2s, border-color .2s; min-width: 0; }
+.ochess .cbar .grow { flex: 1; min-width: 0; }
+.ochess .cbar .cdot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--pc); box-shadow: 0 0 0 2px rgba(0, 0, 0, .35); }
+.ochess .cbar.me .cdot { background: #f4f4f4; }
+.ochess .cbar .cname { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 120px; }
+.ochess .cbar .csub { color: #9d9a96; white-space: nowrap; flex: none; }
+.ochess .cbar .csub:empty { display: none; }
+.ochess .cbar .cstate { color: #9d9a96; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; max-width: 150px; }
+.ochess .cbar .btn { flex: none; }
+.ochess .cbar.on { background: #3c3a36; border-color: #81b64c; }
+.ochess .cbar.on .cdot { animation: ochess-pulse 1.1s ease-in-out infinite; }
+.ochess .cbar.on .cstate { color: #fff; font-weight: 650; }
+.ochess .cbar.me.on .cstate { background: #81b64c; color: #fff; padding: 2px 8px; border-radius: 999px; font-size: 11px; letter-spacing: .03em; text-transform: uppercase; }
+.ochess.over .cbar.them .cstate { color: #ffd166; font-weight: 650; max-width: 190px; }
+@keyframes ochess-pulse { 0%, 100% { box-shadow: 0 0 0 2px rgba(129, 182, 76, .9); } 50% { box-shadow: 0 0 0 5px rgba(129, 182, 76, .15); } }
+.ochess .cbd { position: relative; width: 100%; aspect-ratio: 1; flex: none; border-radius: 6px; overflow: hidden; }
+.ochess .cg { position: absolute; inset: 0; display: grid; grid-template: repeat(8, minmax(0, 1fr)) / repeat(8, minmax(0, 1fr)); }
+.ochess .cq { position: relative; border: 0; padding: 0; margin: 0; min-width: 0; min-height: 0; background: #ebecd0; cursor: pointer; font: inherit; }
+.ochess .cq.dark { background: #739552; }
+.ochess .cq.last { background: #f5f682; }
+.ochess .cq.dark.last { background: #b9ca43; }
+.ochess .cq.sel { background: #f5f682; }
+.ochess .cq.dark.sel { background: #b9ca43; }
+.ochess .cq.chk { background: radial-gradient(circle, #ff4d4d 0%, rgba(231, 76, 60, .55) 45%, transparent 75%), #ebecd0; }
+.ochess .cq.dark.chk { background: radial-gradient(circle, #ff4d4d 0%, rgba(231, 76, 60, .55) 45%, transparent 75%), #739552; }
+.ochess .cq.mv::after { content: ""; position: absolute; left: 50%; top: 50%; width: 30%; height: 30%; transform: translate(-50%, -50%); border-radius: 50%; background: rgba(0, 0, 0, .16); }
+.ochess .cq.cap::after { content: ""; position: absolute; inset: 4%; border-radius: 50%; border: 4px solid rgba(0, 0, 0, .16); box-sizing: border-box; }
+.ochess .cq:hover { filter: brightness(1.06); }
+.ochess .cq .crk, .ochess .cq .cfl { position: absolute; font-size: 9px; font-weight: 700; line-height: 1; pointer-events: none; color: #739552; }
+.ochess .cq.dark .crk, .ochess .cq.dark .cfl { color: #ebecd0; }
+.ochess .cq .crk { left: 2px; top: 2px; }
+.ochess .cq .cfl { right: 2px; bottom: 2px; }
+.ochess .cp { position: absolute; inset: 0; pointer-events: none; }
+.ochess .cpc {
+  position: absolute; left: 0; top: 0; width: 12.5%; height: 12.5%; display: grid; place-items: center;
+  font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans", serif; font-size: 29px; line-height: 1;
+  transition: transform .26s cubic-bezier(.3, .7, .3, 1), opacity .24s; will-change: transform;
+}
+.ochess .cpc.b { color: #2b2926; text-shadow: 0 1px 0 rgba(255, 255, 255, .25); }
+.ochess .cpc.w { color: #fafafa; text-shadow: 0 0 1px #2b2926, 0 0 1px #2b2926, 0 1px 2px rgba(0, 0, 0, .6); }
+.ochess .cpc.moving { z-index: 2; filter: drop-shadow(0 6px 5px rgba(0, 0, 0, .35)); }
+.ochess .cpc.in { opacity: 0; }
+.ochess .cpc.out { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .ochess .cpc { transition: none; } .ochess .cbar.on .cdot { animation: none; } }

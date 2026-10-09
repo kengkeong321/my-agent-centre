@@ -6,7 +6,7 @@
 import * as THREE from '../node_modules/three/build/three.module.js';
 import { layout, tick, personaFor, pick, playChess, humanMove, resignChess, rankFor } from './office-life.js';
 import { makeRoom, makeDesk, makeCeoDesk, makePerson, applyPose, LOOKS, CEO_LOOK } from './office-room.js';
-import { start as chessStart, moves as chessMoves, sqName } from './chess.js';
+import { start as chessStart, moves as chessMoves, sqName, diffBoards } from './chess.js';
 
 const GAP_X = 3.2; // desk to desk, side by side
 const GAP_Z = 3.8; // row to row, front to back
@@ -561,21 +561,73 @@ export function mount(host) {
   // play() calls an agent with free time to the far stool; you are white. Moves come from a click on
   // a piece then a square, on the 2D board in the corner or on the table itself. The opponent is
   // chess.js's player, run right here: no Claude call is ever made for it.
-  const B = { from: null, sig: '', cells: [], head: null, note: null };
-  const GLYPH = { K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙', k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+  // The panel: the agent's bar on top, the board, your bar below; the bar whose turn it is glows.
+  // Squares hold no text (their size never depends on the position), and the pieces sit on their own
+  // layer, each placed by a transform, so a move slides instead of jumping (diffBoards in chess.js).
+  const B = { from: null, sig: '', cells: [], pieces: new Map(), shown: '', layer: null, top: null, me: null };
+  // Solid glyphs for both colours (the white ones are filled white by CSS). U+FE0E keeps the pawn text, not emoji.
+  const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟︎' };
+  function bar(cls, name) {
+    const b = add('div', `cbar ${cls}`, boardEl);
+    const r = { el: b, dot: add('span', 'cdot', b), name: add('span', 'cname', b, name), sub: add('span', 'csub', b) };
+    add('span', 'grow', b);
+    r.state = add('span', 'cstate', b);
+    return r;
+  }
   function buildBoard() {
-    B.head = add('div', 'ch', boardEl);
-    B.note = add('span', 'cn', B.head, 'You are white');
-    add('span', 'grow', B.head);
-    const quit = add('button', 'btn sm', B.head, 'Resign');
-    quit.addEventListener('click', () => { api.chess.resign(); if (onFollowFn) onFollowFn(cam.follow ? cam.follow.id : null); });
-    const grid = add('div', 'cg', boardEl);
+    B.top = bar('them', '');
+    const bd = add('div', 'cbd', boardEl);
+    const grid = add('div', 'cg', bd);
     for (let i = 0; i < 64; i++) {
       const c = add('button', ((i % 8) + Math.floor(i / 8)) % 2 ? 'cq dark' : 'cq', grid);
       c.title = sqName(i);
+      c.setAttribute('aria-label', sqName(i));
+      if (i % 8 === 0) add('span', 'crk', c, String(8 - Math.floor(i / 8)));
+      if (i >= 56) add('span', 'cfl', c, 'abcdefgh'[i % 8]);
       c.addEventListener('click', () => pickSquare(i));
       B.cells.push(c);
     }
+    B.layer = add('div', 'cp', bd);
+    B.me = bar('me', 'You');
+    B.quit = add('button', 'btn sm', B.me.el, 'Resign');
+    B.quit.addEventListener('click', () => { api.chess.resign(); if (onFollowFn) onFollowFn(cam.follow ? cam.follow.id : null); });
+  }
+  const placeAt = (el, sq) => { el.style.transform = `translate(${(sq % 8) * 100}%, ${Math.floor(sq / 8) * 100}%)`; };
+  function makePiece(ch, sq, fadeIn) {
+    const el = add('span', `cpc ${ch === ch.toUpperCase() ? 'w' : 'b'}${fadeIn ? ' in' : ''}`, B.layer, GLYPH[ch.toLowerCase()]);
+    placeAt(el, sq);
+    if (fadeIn) requestAnimationFrame(() => el.classList.remove('in'));
+    B.pieces.set(sq, el);
+    return el;
+  }
+  // Brings the pieces layer to `board`: one move slides (and fades out what it took); anything
+  // bigger (a new game) is drawn as it stands.
+  function renderPieces(board, hint) {
+    if (board === B.shown) return;
+    const d = B.shown ? diffBoards(B.shown, board, hint) : null;
+    B.shown = board;
+    if (!d) {
+      B.layer.replaceChildren();
+      B.pieces.clear();
+      for (let i = 0; i < 64; i++) if (board[i] !== '.') makePiece(board[i], i, false);
+      return;
+    }
+    for (const sq of d.gone) {
+      const el = B.pieces.get(sq);
+      B.pieces.delete(sq);
+      if (el) { el.classList.add('out'); setTimeout(() => el.remove(), 260); }
+    }
+    const moving = d.moves.map((m) => ({ m, el: B.pieces.get(m.from) }));
+    for (const { m } of moving) B.pieces.delete(m.from);
+    for (const { m, el } of moving) {
+      if (!el) { makePiece(m.ch, m.to, true); continue; }
+      el.classList.add('moving');
+      placeAt(el, m.to);
+      if (m.promo) el.textContent = GLYPH[m.ch.toLowerCase()];
+      el.addEventListener('transitionend', () => el.classList.remove('moving'), { once: true });
+      B.pieces.set(m.to, el);
+    }
+    for (const b of d.born) makePiece(b.ch, b.sq, true);
   }
   function legalFrom(sq) {
     const g = env.game;
@@ -594,25 +646,40 @@ export function mount(host) {
     const g = env.game;
     const show = !!(g && g.human);
     if (boardEl.hidden === show) boardEl.hidden = !show;
-    if (!show) { if (B.sig) { B.sig = ''; room.chess.highlight([]); } return; }
-    if (!B.head) buildBoard();
-    const sig = `${g.board}|${B.from}|${g.side}|${g.status}|${g.black}`;
+    if (!show) { if (B.sig) { B.sig = ''; B.shown = ''; room.chess.highlight([]); } return; }
+    if (!B.head) { buildBoard(); B.head = true; }
+    renderPieces(g.board, g.last);
+    const sig = `${g.board}|${B.from}|${g.side}|${g.status}|${g.black}|${env.wantPlayer || ''}|${B.over || ''}`;
     if (sig === B.sig) return;
     B.sig = sig;
-    const lit = new Set(B.from != null ? [B.from, ...legalFrom(B.from)] : []);
+    const targets = B.from != null ? new Set(legalFrom(B.from)) : new Set();
     const lastMv = g.last ? new Set([g.last.from, g.last.to]) : new Set();
+    const checked = g.status === 'play' && g.last && g.last.check ? g.board.indexOf(g.side === 'w' ? 'K' : 'k') : -1;
     B.cells.forEach((c, i) => {
-      text(c, GLYPH[g.board[i]] || '');
-      c.classList.toggle('lit', lit.has(i));
+      c.classList.toggle('sel', i === B.from);
+      c.classList.toggle('mv', targets.has(i) && g.board[i] === '.');
+      c.classList.toggle('cap', targets.has(i) && g.board[i] !== '.');
       c.classList.toggle('last', lastMv.has(i));
-      c.classList.toggle('white', g.board[i] !== '.' && g.board[i] === g.board[i].toUpperCase());
+      c.classList.toggle('chk', i === checked);
     });
-    room.chess.highlight([...lit]);
+    room.chess.highlight(B.from != null ? [B.from, ...targets] : []);
+    // The bars: whose turn it is, or how the game ended.
     const vs = stations.get(g.black);
-    const who = vs ? vs.a.badge || vs.a.name || 'an agent' : 'an agent';
-    const tier = vs && vs.a.rank ? ` (${vs.a.rank.name})` : '';
-    const st = g.status === 'mate' ? (g.side === 'w' ? `Checkmate — ${who} wins` : 'Checkmate — you win!') : g.status === 'stale' ? 'Stalemate' : g.status === 'draw' ? 'Draw' : g.side === 'w' ? `Your move · vs ${who}${tier}` : `${who}${tier} is thinking…`;
-    text(B.note, B.over || st);
+    const who = vs ? vs.a.badge || vs.a.name || 'Agent' : 'Agent';
+    const rank = vs && vs.a.rank;
+    const playing = g.status === 'play';
+    const theirs = playing && g.side === 'b';
+    const mine = playing && g.side === 'w';
+    B.top.el.style.setProperty('--pc', (vs && vs.a.color) || '');
+    text(B.top.name, who);
+    text(B.top.sub, rank ? `${rank.name} ${rank.rating}` : '');
+    B.top.el.classList.toggle('on', theirs);
+    B.me.el.classList.toggle('on', mine);
+    boardEl.classList.toggle('over', !playing);
+    const result = g.status === 'mate' ? (g.side === 'w' ? `Checkmate — ${who} wins` : 'Checkmate — you win!') : g.status === 'stale' ? 'Stalemate' : g.status === 'draw' ? 'Draw' : '';
+    text(B.top.state, !playing ? B.over || result : env.wantPlayer ? 'Coming over…' : theirs ? 'Thinking…' : '');
+    text(B.me.state, mine ? (checked >= 0 ? 'Check · your turn' : 'Your turn') : '');
+    text(B.quit, playing ? 'Resign' : 'Close');
   }
   // ─────────────────────────────────────────────────────────
 
@@ -656,7 +723,7 @@ export function mount(host) {
     camera.updateMatrixWorld();
     tick(people, list, slots, plan, dt, t, env);
     room.animate(t);
-    room.chess.set(env.game ? env.game.board : chessStart());
+    room.chess.set(env.game ? env.game.board : chessStart(), t, env.game && env.game.last);
     if (env.result) { const r = env.result; env.result = null; if (onGameOverFn) onGameOverFn({ ...r, type: (stations.get(r.agent) || { type: null }).type, badge: ((stations.get(r.agent) || {}).a || {}).badge || '' }); }
     chessPanel();
     // Drama effects: the dust cloud between two who scuffle, stars round a pranked head.
@@ -753,7 +820,7 @@ export function mount(host) {
     onGameOver: (fn) => { onGameOverFn = fn; },
     // For the headless check (window.__cas.office()).
     state: () => ({
-      desks: stations.size, labels: labels.childElementCount, frames, size,
+      desks: stations.size, labels: labels.childElementCount, frames, size, chessMoving: room.chess.moving(),
       agents: [...stations.values()].map((s) => {
         const p = people.get(s.id) || {};
         const d = s.desk.group.position;

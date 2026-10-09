@@ -348,6 +348,40 @@ export function bestMove(board, side, castle = 'KQkq', tier = TIERS.club, rnd = 
   return r.value;
 }
 
+// What changed between two boards, so a view can slide pieces instead of redrawing them:
+// moves (a piece that went from one square to another; promo when a pawn became another piece),
+// gone (pieces taken off: captures) and born (pieces that appeared with no source).
+// hint ({ from, to }, the game's last move) is matched first, so the right twin slides.
+// Returns null when the boards are too different to be one move (a new game, a reset).
+export function diffBoards(before, after, hint) {
+  if (typeof before !== 'string' || typeof after !== 'string' || before.length !== 64 || after.length !== 64) return null;
+  const changed = [];
+  for (let i = 0; i < 64; i++) if (before[i] !== after[i]) changed.push(i);
+  if (changed.length > 4) return null;
+  const sources = changed.filter((i) => before[i] !== '.');
+  const targets = changed.filter((i) => after[i] !== '.');
+  if (hint && targets.includes(hint.to)) targets.sort((a, b) => (b === hint.to) - (a === hint.to));
+  const used = new Set();
+  const moves = [];
+  const born = [];
+  const prefer = (list, t) => (hint && t === hint.to && list.includes(hint.from) ? hint.from : list[0]);
+  for (const t of targets) {
+    const ch = after[t];
+    const same = sources.filter((s) => !used.has(s) && before[s] === ch);
+    let from = same.length ? prefer(same, t) : null;
+    let promo = false;
+    if (from == null && (t < 8 || t >= 56) && ch.toLowerCase() !== 'p') {
+      const pawn = piece('p', sideOf(ch));
+      const pawns = sources.filter((s) => !used.has(s) && before[s] === pawn);
+      if (pawns.length) { from = prefer(pawns, t); promo = true; }
+    }
+    if (from == null) { born.push({ sq: t, ch }); continue; }
+    used.add(from);
+    moves.push({ from, to: t, ch, promo });
+  }
+  return { moves, gone: sources.filter((s) => !used.has(s)), born };
+}
+
 // Seconds a player of this tier sits before moving, somewhere in the tier's range.
 export function pauseFor(tier, rnd) {
   return tier.pause[0] + rnd * (tier.pause[1] - tier.pause[0]);
