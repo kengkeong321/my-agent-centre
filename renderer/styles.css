@@ -709,6 +709,14 @@ body.github-window .editor { grid-column: 1 / -1; }
 .ask-card .qopts { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
 .ask-card .qopts .btn.on { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
 .ask-card .qs input { width: 100%; }
+/* Question cards fold to the title row; the chevron points down while open. */
+.ask-card.collapsible .ask-title { cursor: pointer; user-select: none; }
+.ask-card .ask-toggle { background: none; border: 0; padding: 0; color: var(--muted); display: grid; place-items: center; align-self: center; cursor: pointer; }
+.ask-card .ask-toggle:hover { color: var(--text); }
+.ask-card .ask-toggle .ex-chev::before { transform: rotate(90deg); }
+.ask-card.collapsed .ask-toggle .ex-chev::before { transform: none; }
+.ask-card.collapsed > :not(.ask-title) { display: none; }
+.ask-card .ask-count { margin-left: auto; font-size: 11.5px; font-weight: 400; color: var(--faint); white-space: nowrap; }
 .slash-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 4px); max-height: 280px; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); padding: 4px; z-index: 30; display: flex; flex-direction: column; }
 .slash-item { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 8px; align-items: baseline; text-align: left; border: 0; background: transparent; border-radius: 6px; padding: 5px 8px; }
 .slash-item.on, .slash-item:hover { background: var(--surface-2); }

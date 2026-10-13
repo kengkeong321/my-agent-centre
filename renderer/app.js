@@ -3013,7 +3013,9 @@
     };
     let body;
     let buttons;
+    let collapsible = false;
     if (p.tool === 'AskUserQuestion' && Array.isArray(p.questions)) {
+      collapsible = true;
       const picks = p.questions.map(() => new Set());
       const others = [];
       body = el('div', { class: 'qs' }, p.questions.map((q, qi) => {
@@ -3075,11 +3077,29 @@
       ];
     }
     // .tool gives the card the same input previews (diffs, plan markdown) as the transcript rows.
-    card = el('div', { class: 'ask-card tool', style: '--accent:var(--ask, var(--warn))' },
-      el('div', { class: 'ask-title' }, el('span', { class: 'nm', text: p.tool }), hostChip(p), el('span', { text: p.title })),
+    // A question card folds to its title row: a click on the header hides the questions and the answers.
+    let toggleBtn = null;
+    let count = null;
+    if (collapsible) {
+      const n = p.questions.length;
+      toggleBtn = el('button', { class: 'ask-toggle', title: 'Collapse', 'aria-label': 'Collapse questions', 'aria-expanded': 'true' },
+        el('span', { class: 'ex-chev', 'aria-hidden': 'true' }));
+      count = el('span', { class: 'ask-count', text: `${n} question${n === 1 ? '' : 's'}` });
+    }
+    const head = el('div', { class: 'ask-title' }, toggleBtn, el('span', { class: 'nm', text: p.tool }), hostChip(p), el('span', { text: p.title }), count);
+    card = el('div', { class: `ask-card tool${collapsible ? ' collapsible' : ''}`, style: '--accent:var(--ask, var(--warn))' },
+      head,
       p.description ? el('div', { class: 'small muted', text: p.description }) : null,
       body,
       el('div', { class: 'ask-actions' }, buttons));
+    if (collapsible) {
+      head.addEventListener('click', () => {
+        const shut = card.classList.toggle('collapsed');
+        toggleBtn.setAttribute('aria-expanded', String(!shut));
+        toggleBtn.title = shut ? 'Expand' : 'Collapse';
+        toggleBtn.setAttribute('aria-label', shut ? 'Expand questions' : 'Collapse questions');
+      });
+    }
     p._node = card;
     return card;
   }
@@ -6369,10 +6389,11 @@
   // A folder chosen in the title-bar picker: a window on "All projects" takes it; a window that already
   // shows a folder opens the new one in its own window; a window already on it comes to the front.
   async function chooseFolder(p) {
-    if (S.project && normPath(S.project) === normPath(p)) { closeProjectMenu(); return; }
+    if (S.project && normPath(S.project) === normPath(p)) { closeMenus(); return; }
     const r = await window.stage.window.openFolder(p, { inPlace: !S.project });
     if (!r || !r.ok) { showBanner((r && r.error) || 'Could not open the folder.'); return; }
-    if (r.inPlace) setProject(r.path); else closeProjectMenu();
+    if (r.inPlace) setProject(r.path);
+    closeMenus(); // a chosen folder closes the whole sessions pop-up, not only the folder list
   }
 
   async function openProjectMenu(hint) {
@@ -6508,7 +6529,7 @@
       $('#pathInput').value = '';
       chooseFolder(r.path);
     });
-    $('#projectMenu').querySelector('[data-project=""]').addEventListener('click', () => setProject(null));
+    $('#projectMenu').querySelector('[data-project=""]').addEventListener('click', () => { setProject(null); closeMenus(); });
     $('#btnOpenVs').addEventListener('click', () => {
       if (S.ui && editorTab() === 'editor' && S.ui.file) { openVsPath(S.ui.file); return; }
       const s = S.selected && S.sessions.get(S.selected);
