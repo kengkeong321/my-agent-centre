@@ -18,10 +18,12 @@ const FORWARDED = [
   // so main.js registers those by hand.
   {
     ns: 'git', target: 'git', safe: true,
-    methods: ['top', 'info', 'aheadBehind', 'diff', 'log', 'commitFiles', 'branches', 'stashList', 'stashFiles',
+    methods: ['top', 'info', 'aheadBehind', 'diff', 'fileAt', 'log', 'commitFiles', 'branches', 'stashList', 'stashFiles',
       'commit', 'discard', 'ignore', 'markResolved', 'abort', 'checkout', 'createBranch', 'renameBranch',
       'deleteBranch', 'merge', 'stash', 'stashPop', 'stashDrop', 'undo', 'revert', 'init', 'cancel',
-      'fetchMany', 'pullMany', 'cancelMany'],
+      'fetchMany', 'pullMany', 'cancelMany', 'resetTo', 'createTag', 'deleteTag', 'squash', 'reorder', 'cherryPick',
+      'continueOp', 'undoRewrite', 'defaultBranch', 'compare', 'mergePreview', 'squashMerge', 'rebase', 'prPreview',
+      'checkoutPR', 'settings', 'saveSettings', 'globalIdentity', 'setGlobalIdentity'],
     as: { undo: { method: 'undoLastCommit' } },
   },
   // Commit authors' pictures for the same tab (main/avatars.js).
@@ -38,8 +40,9 @@ const FORWARDED = [
   },
   // The file-tree watcher belongs to the window that asked.
   { ns: 'explorer', target: 'explorerFor', perSender: true, safe: true, methods: ['watch', 'unwatch'] },
-  // The repository menu's GitHub sections (main/github-repos.js).
-  { ns: 'github', target: 'githubRepos', safe: true, methods: ['accounts', 'repos', 'localMap'] },
+  // The repository menu's GitHub sections, the branch menu's pull requests, the CI checks and the Publish
+  // dialog's organizations (main/github-repos.js). Publish itself streams push progress: main.js registers it.
+  { ns: 'github', target: 'githubRepos', safe: true, methods: ['accounts', 'repos', 'localMap', 'user', 'pulls', 'checks', 'orgs'] },
   // Integrated terminal (main/terminal.js): shells belong to the window that asked for them.
   {
     ns: 'term', target: 'terminals', safe: true,

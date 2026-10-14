@@ -1130,6 +1130,16 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-c-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; min-width: 0; }
 .gh-up { font-weight: 700; color: var(--info); }
 .gh-ref { font-size: 10.5px; border: 1px solid var(--line); border-radius: 99px; padding: 0 6px; color: var(--text); white-space: nowrap; max-width: 140px; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
+.gh-ref.gh-tag { border-color: color-mix(in srgb, var(--info) 55%, var(--line)); color: var(--info); }
+.gh-hist-head { padding: 0 6px; }
+.gh-hist-head .gh-drop-filter { height: 24px; font-size: 12.5px; }
+/* History drag and drop (GitHub Desktop): onto a commit squashes, between two reorders, onto a branch cherry-picks. */
+.gh-crow.dragging { opacity: 0.5; }
+.gh-crow.drop-before { box-shadow: inset 0 2px 0 var(--brand); }
+.gh-crow.drop-after { box-shadow: inset 0 -2px 0 var(--brand); }
+.gh-crow.drop-onto, .gh-br.drop-onto { background: color-mix(in srgb, var(--brand) 22%, transparent); outline: 1px dashed var(--brand); outline-offset: -2px; }
+.gh-more-row { display: flex; justify-content: center; padding: 8px; }
+.gh-sheet textarea.gh-ask { resize: vertical; min-height: 90px; max-height: 40vh; font: 13px var(--font); }
 
 .gh-right { flex: 1; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); }
 .gh-info { flex-shrink: 0; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--surface); max-height: 34vh; overflow: auto; }
@@ -1175,10 +1185,63 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-docked .gh-repo { gap: 8px; }
 .gh-docked .gh-repo .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gh-repo .gh-counts { flex-shrink: 0; font-size: 11px; }
+.gh-repo .gh-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: #2f81f7; margin: 0 2px; }
 .gh-br .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gh-br .sub { flex-shrink: 0; }
 .gh-br-ic { width: 14px; color: var(--ok); flex-shrink: 0; }
 .gh-ab { font: 11px var(--mono); color: var(--muted); flex-shrink: 0; }
+/* Branch work (chunk 3): the merge / rebase previews, Branches / Pull requests tabs, pull request rows,
+   CI checks, History's Compare to branch and Preview pull request. Same tokens as the rest of the tab. */
+.gh-drop-foot .gh-drop-more { flex: 0 0 auto; padding: 0 10px; }
+.gh-op-foot { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.gh-op-foot .row { display: flex; gap: 6px; }
+.gh-op-prev { color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+.gh-op-prev b { color: var(--text); font-weight: 600; }
+.gh-op-prev.warn { color: var(--warn); }
+.gh-op-prev.warn::before { content: "\26A0  "; }
+.gh-br.picked, .gh-br.picked:hover { background: var(--list-active, #04395e); }
+.gh-drop-tabs { margin: 0; }
+.gh-drop-tabs .gh-vtab { height: 32px; }
+.gh-pr { align-items: flex-start; }
+.gh-pr-ic { width: 16px; height: 16px; flex-shrink: 0; margin-top: 1px; color: var(--ok); }
+.gh-pr-ic.draft { color: var(--muted); }
+.gh-pr-ic svg, .gh-ci-ic svg { width: 100%; height: 100%; display: block; }
+.gh-pr-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.gh-pr-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-pr-s { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 11.5px; }
+.gh-pr-s > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-pr-none { padding: 18px 14px; text-align: center; }
+.gh-pr-none .gh-dm-t { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+.gh-pr-none p { margin: 4px 0; }
+.gh-link { border: 0; padding: 0; background: none; color: var(--info); cursor: pointer; font: inherit; text-decoration: underline; }
+.gh-ci { display: inline-grid; place-items: center; width: 30px; flex-shrink: 0; padding: 0; border: 0; border-right: 1px solid var(--border); background: transparent; cursor: pointer; }
+.gh-ci[hidden] { display: none; }
+.gh-ci:hover { background: var(--surface-2); }
+.gh-ci-ic { display: inline-block; width: 14px; height: 14px; flex-shrink: 0; }
+.gh-ci-ic.success { color: var(--ok); }
+.gh-ci-ic.failure { color: var(--danger); }
+.gh-ci-ic.pending { color: var(--warn); }
+.gh-ci-ic.neutral { color: var(--muted); }
+.menu.ctx.gh-drop.gh-ci-pop { width: 360px; }
+.gh-ci-head { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border-bottom: 1px solid var(--border); }
+.gh-ci-head > .gh-ci-ic { width: 18px; height: 18px; margin-top: 1px; }
+.gh-ci-row { align-items: flex-start; }
+.gh-ci-row > .gh-ci-ic { margin-top: 2px; }
+.gh-hist-head { gap: 6px; }
+.gh-hist-head .btn { flex-shrink: 0; height: 24px; }
+.gh-cmp { flex-shrink: 0; border-bottom: 1px solid var(--border); }
+.gh-cmp[hidden], .gh-cmp-foot[hidden] { display: none; }
+.gh-cmp-top { display: flex; align-items: center; gap: 6px; padding: 6px 6px 4px 10px; font-size: 12.5px; color: var(--muted); }
+.gh-cmp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-cmp-name b { color: var(--text); }
+.gh-cmp-tabs { border-bottom: 0; }
+.gh-cmp-tabs .gh-vtab { height: 30px; font-size: 12.5px; }
+.gh-cmp-foot { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px; border-top: 1px solid var(--border); background: var(--surface); }
+.gh-pr-merge { align-items: center; }
+.gh-pr-merge b { color: var(--text); }
+.gh-pr-base { height: 24px; padding: 0 6px; font-size: 12px; max-width: 220px; }
+.gh-pr-add { color: var(--ok); }
+.gh-pr-del { color: var(--danger); }
 .gh-repo .gh-x { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; color: var(--faint); visibility: hidden; flex-shrink: 0; }
 .gh-repo:hover .gh-x { visibility: visible; }
 .gh-repo .gh-x:hover { color: var(--danger); background: var(--surface-3); }
@@ -1192,6 +1255,20 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-clone-row { display: flex; align-items: center; gap: 8px; }
 .gh-clone-where { font: 12px var(--mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 .gh-sheet .form-error { margin: 0 0 10px; }
+/* Repository settings, Options and Publish repository (app.js ghSettings / ghIdentity / ghPublish). */
+.gh-drop-btns { display: flex; gap: 6px; flex-shrink: 0; }
+.gh-check { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.gh-set-radios { display: flex; flex-direction: column; gap: 2px; margin-bottom: 4px; }
+.gh-set-radios .gh-check { margin-bottom: 4px; }
+.gh-set-tabs { margin: 0 0 12px; }
+.gh-set-pane { min-height: 220px; }
+.gh-set-pane p { margin: 0 0 10px; line-height: 1.45; }
+.gh-set-cta { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.gh-set-pane .gh-set-cta p { margin: 0; }
+.gh-set-pane a { color: var(--brand); }
+.gh-sheet textarea.gh-ignore { min-height: 180px; font: 12.5px var(--mono); }
+.gh-sheet .gh-field select { width: 100%; }
+.gh-sheet .gh-op-prev.warn { margin: -4px 0 10px; }
 
 /* Profile pictures (app.js ghAv): a picture, or initials on a colour until one arrives. */
 .gh-av { display: inline-grid; place-items: center; flex-shrink: 0; border-radius: 50%; overflow: hidden; color: #fff; font-weight: 700; line-height: 1; letter-spacing: .02em; user-select: none; background: var(--surface-3); }
@@ -1208,6 +1285,60 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-sumrow input { flex: 1; min-width: 0; }
 .gh-me-small { display: inline-grid; }
 .gh-me-small[hidden] { display: none; }
+
+/* Commit box: the amend row and the co-authors field (Add co-authors toggle). */
+.gh-cbrow { display: flex; align-items: center; gap: 6px; }
+.gh-cbrow .grow { flex: 1; }
+.gh-cobtn.on { color: var(--brand); background: var(--surface-2); }
+.gh-cobtn:disabled { opacity: .45; cursor: default; }
+.gh-coauthors[hidden] { display: none; }
+/* Diff head: whitespace and Split / Unified hide while File shows the whole file. */
+.gh-ws[hidden], .gh-seg[hidden] { display: none; }
+
+/* The Changes diff with line selection (app.js ghLinesDraw). Unified: hunk bar | old + new numbers | code;
+   split: hunk bar | old number | old code | new number | new code. An included change line has a strong gutter. */
+.gh-pane { flex: 1; min-height: 0; overflow: auto; background: var(--bg); }
+.gh-pane[hidden] { display: none; }
+.gh-dtable { font: 13px/20px var(--mono); color: var(--text); }
+.gh-dl { display: grid; grid-template-columns: 8px calc(var(--gh-nw) * 2 + 20px) minmax(0, 1fr); }
+.gh-dtable.split .gh-dl { grid-template-columns: 8px calc(var(--gh-nw) + 10px) minmax(0, 1fr) calc(var(--gh-nw) + 10px) minmax(0, 1fr); }
+.gh-dtable .gh-dl.gh-dhead { grid-template-columns: 8px minmax(0, 1fr); }
+.gh-dc { min-height: 20px; padding: 0 10px; white-space: pre-wrap; word-break: break-all; tab-size: 4; }
+.gh-dc.hdr { color: var(--muted); font-size: 12px; background: color-mix(in srgb, var(--info) 9%, var(--bg)); }
+.gh-dc.add { background: color-mix(in srgb, var(--git-added) 13%, var(--bg)); }
+.gh-dc.del { background: color-mix(in srgb, var(--git-deleted) 17%, var(--bg)); }
+.gh-dc.none { background: var(--surface); }
+.gh-dtable.split .gh-dl > .gh-dg:nth-of-type(4) { border-left: 1px solid var(--border); }
+.gh-dg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; color: var(--faint); font-size: 12px; user-select: none; border-right: 1px solid var(--border); }
+.gh-dn { text-align: right; padding: 0 5px; }
+.gh-dg.add { background: color-mix(in srgb, var(--git-added) 8%, var(--bg)); }
+.gh-dg.del { background: color-mix(in srgb, var(--git-deleted) 9%, var(--bg)); }
+.gh-dg.none { background: var(--surface); }
+.gh-dg[data-k] { cursor: pointer; }
+.gh-dg[data-k]:hover { box-shadow: inset 0 0 0 1px var(--list-focus, #0078d4); }
+.gh-dg.add.on, .gh-dtable.ro .gh-dg.add { background: color-mix(in srgb, var(--git-added) 42%, var(--bg)); color: #fff; }
+.gh-dg.del.on, .gh-dtable.ro .gh-dg.del { background: color-mix(in srgb, var(--git-deleted) 50%, var(--bg)); color: #fff; }
+.gh-dhh { background: transparent; }
+.gh-dtable:not(.ro) .gh-dhh { cursor: pointer; }
+.gh-dhh.on { background: color-mix(in srgb, var(--info) 55%, var(--bg)); }
+.gh-dhh.some { background: repeating-linear-gradient(180deg, color-mix(in srgb, var(--info) 55%, var(--bg)) 0 4px, transparent 4px 8px); }
+.gh-dl.hov > .gh-dhh { background: var(--info); }
+.gh-dl.hov > .gh-dg { filter: brightness(1.3); }
+.gh-noeol { margin-left: 6px; color: var(--git-deleted); font-size: 11px; }
+.gh-dnote { position: sticky; top: 0; z-index: 1; padding: 6px 12px; font-size: 12px; color: var(--muted); background: var(--surface); border-bottom: 1px solid var(--border); }
+
+/* Pictures: GitHub Desktop's 2-up image diff, and View file on a picture. */
+.gh-img2 { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 24px; padding: 24px; }
+.gh-imgside { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; max-width: calc(50% - 12px); }
+.gh-imgside:only-child { max-width: 100%; }
+.gh-imglbl { font-size: 12.5px; font-weight: 600; }
+.gh-imgside.del .gh-imglbl { color: var(--git-deleted); }
+.gh-imgside.add .gh-imglbl { color: var(--git-added); }
+.gh-imgbox { padding: 6px; border: 2px solid var(--line); border-radius: 6px; background-color: #fff; background-image: conic-gradient(#d0d0d0 25%, #fff 0 50%, #d0d0d0 0 75%, #fff 0); background-size: 16px 16px; max-width: 100%; }
+.gh-imgside.del .gh-imgbox { border-color: var(--git-deleted); }
+.gh-imgside.add .gh-imgbox { border-color: var(--git-added); }
+.gh-imgbox img { display: block; max-width: 100%; max-height: 60vh; }
+.gh-imgmeta { font: 12px var(--mono); color: var(--muted); text-align: center; }
 
 /* The POV pill in the stage head: whose shoulder the camera looks over. */
 .stage-head .pov { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -12,12 +12,14 @@ const on = (ch) => (cb) => {
 // window.stage.<namespace>.<name> calling '<prefix>:<name>'. The sandboxed preload cannot require
 // ipc.js, so its FORWARDED is repeated here; test/ipc.test.js fails when the two lists differ.
 const FORWARDED = {
-  git: ['top', 'info', 'aheadBehind', 'diff', 'log', 'commitFiles', 'branches', 'stashList', 'stashFiles',
+  git: ['top', 'info', 'aheadBehind', 'diff', 'fileAt', 'log', 'commitFiles', 'branches', 'stashList', 'stashFiles',
     'commit', 'discard', 'ignore', 'markResolved', 'abort', 'checkout', 'createBranch', 'renameBranch',
     'deleteBranch', 'merge', 'stash', 'stashPop', 'stashDrop', 'undo', 'revert', 'init', 'cancel',
-    'fetchMany', 'pullMany', 'cancelMany', 'avatars'],
+    'fetchMany', 'pullMany', 'cancelMany', 'resetTo', 'createTag', 'deleteTag', 'squash', 'reorder', 'cherryPick',
+    'continueOp', 'undoRewrite', 'defaultBranch', 'compare', 'mergePreview', 'squashMerge', 'rebase', 'prPreview',
+    'checkoutPR', 'settings', 'saveSettings', 'globalIdentity', 'setGlobalIdentity', 'avatars'],
   explorer: ['list', 'create', 'rename', 'trash', 'read', 'stat', 'write', 'gitStatus', 'openVs', 'reveal', 'watch', 'unwatch'],
-  github: ['accounts', 'repos', 'localMap'],
+  github: ['accounts', 'repos', 'localMap', 'user', 'pulls', 'checks', 'orgs'],
   term: ['create', 'write', 'resize', 'kill'],
   flutter: ['detect', 'devices', 'track', 'cleanGet', 'run', 'input', 'stop', 'logs'],
   mirror: ['start', 'stop', 'running'],
@@ -53,7 +55,8 @@ contextBridge.exposeInMainWorld('stage', {
   // The GitHub window, and the repository menu's account / repository lists (main/github-repos.js).
   github: {
     open: call('github:open'),
-    ...calls('github'), // accounts, repos, localMap
+    ...calls('github'), // accounts, repos, localMap, user, pulls, checks, orgs
+    publish: call('github:publish'), // streams push progress as git:progress, so main.js registers it by hand
     onShow: on('github:show'),
   },
   folders: {

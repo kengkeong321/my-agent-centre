@@ -229,9 +229,11 @@
         </button>
         <button id="ghBranchBtn" class="gh-tb" aria-haspopup="true">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 2.5-2 3-5.5 4"/></svg>
-          <span class="gh-tb-txt"><span class="gh-tb-k">Current branch</span><span id="ghBranchName" class="gh-tb-v">&mdash;</span></span>
+          <span class="gh-tb-txt"><span id="ghBranchK" class="gh-tb-k">Current branch</span><span id="ghBranchName" class="gh-tb-v">&mdash;</span></span>
           <span class="chev" aria-hidden="true">&#9662;</span>
         </button>
+        <!-- The current commit's CI checks (GitHub Desktop's status beside the branch); click for each check. -->
+        <button id="ghCi" class="gh-ci" aria-haspopup="true" hidden></button>
         <button id="ghSyncBtn" class="gh-tb gh-sync">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v2.5H11"/></svg>
           <span class="gh-tb-txt"><span id="ghSyncLabel" class="gh-tb-v">Fetch origin</span><span id="ghSyncSub" class="gh-tb-k"></span></span>
@@ -264,13 +266,22 @@
             <div class="gh-commitbox">
               <div class="gh-sumrow"><span id="ghMeSmall" class="gh-me-small" hidden></span><input id="ghSummary" type="text" placeholder="Summary (required)" aria-label="Commit summary" spellcheck="true"></div>
               <textarea id="ghDesc" placeholder="Description" aria-label="Commit description" rows="4" spellcheck="true"></textarea>
-              <label class="gh-amend small"><input id="ghAmend" type="checkbox"> Amend last commit</label>
+              <input id="ghCoAuthors" type="text" class="gh-coauthors" placeholder="@username or Name &lt;email&gt;, comma-separated" aria-label="Co-authors" spellcheck="false" hidden>
+              <div class="gh-cbrow">
+                <label class="gh-amend small"><input id="ghAmend" type="checkbox"> Amend last commit</label>
+                <span class="grow"></span>
+                <button id="ghCoBtn" class="icon-sm gh-cobtn" type="button" title="Add co-authors" aria-label="Add co-authors" aria-pressed="false"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="6" cy="5" r="2.5"/><path d="M1.5 14c0-2.6 2-4.5 4.5-4.5s4.5 1.9 4.5 4.5M12.5 5.5v4M10.5 7.5h4"/></svg></button>
+              </div>
               <button id="ghCommit" class="btn primary gh-commit-btn" disabled>Commit</button>
               <div id="ghUndo" class="gh-undo small" hidden></div>
             </div>
           </div>
           <div id="ghHistory" class="gh-history" hidden>
+            <div class="gh-list-head gh-hist-head"><input id="ghHistFilter" type="search" class="gh-drop-filter" placeholder="Filter by summary, author or SHA" aria-label="Filter commits" spellcheck="false"><button id="ghCompareBtn" class="btn sm" title="Compare to branch: the commits ahead of and behind another branch" aria-haspopup="true">Compare &#9662;</button></div>
+            <!-- Compare to branch: the branch with its Behind / Ahead tabs; under the list, Merge into the current branch. -->
+            <div id="ghCmp" class="gh-cmp" hidden></div>
             <div id="ghCommits" class="gh-commits" role="listbox" tabindex="0" aria-label="Commits"></div>
+            <div id="ghCmpFoot" class="gh-cmp-foot" hidden></div>
           </div>
         </div>
         <div id="ghResizer" class="gh-resizer" role="separator" aria-label="Resize the changes list" title="Drag to resize · double-click to reset"></div>
@@ -278,13 +289,18 @@
           <div id="ghInfo" class="gh-info" hidden></div>
           <div class="gh-diffhead">
             <span id="ghDiffPath" class="gh-diffpath grow"></span>
-            <label class="small muted gh-ws"><input id="ghWs" type="checkbox"> Hide whitespace</label>
-            <span class="seg gh-seg"><button id="ghSplit" type="button">Split</button><button id="ghUnified" type="button">Unified</button></span>
+            <label id="ghWsWrap" class="small muted gh-ws"><input id="ghWs" type="checkbox"> Hide whitespace</label>
+            <span id="ghSplitSeg" class="seg gh-seg"><button id="ghSplit" type="button">Split</button><button id="ghUnified" type="button">Unified</button></span>
+            <span class="seg gh-seg" title="The changes, or the whole file at this version"><button id="ghShowDiff" type="button">Diff</button><button id="ghShowFile" type="button">File</button></span>
           </div>
           <div class="gh-diffwrap">
             <div id="ghCFiles" class="gh-files gh-cfiles" role="listbox" tabindex="0" aria-label="Files in this commit" hidden></div>
             <div class="gh-diffcol">
               <div id="ghDiffHost" class="gh-diffhost" hidden></div>
+              <!-- The Changes view's own diff (line selection for partial commits), image diffs and pictures. -->
+              <div id="ghPane" class="gh-pane" hidden></div>
+              <!-- View file: the whole file at that version, read-only. -->
+              <div id="ghFileHost" class="gh-diffhost" hidden></div>
               <div id="ghDiffMsg" class="gh-diffmsg"></div>
             </div>
           </div>

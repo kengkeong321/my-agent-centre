@@ -169,7 +169,29 @@ const explorer = new Explorer(() => config, (p) => folders.validate(p), { git })
 // Commit authors' GitHub profile pictures for that tab, as data: URLs (main/avatars.js).
 const avatars = new Avatars({ dir: path.join(USER_DIR, 'avatars'), fetch: (url, opts) => net.fetch(url, opts) });
 // Every repository the GitHub account can reach, for the GitHub window's repository menu (main/github-repos.js).
-const githubRepos = new GithubRepos({ fetch: (url, opts) => net.fetch(url, opts), git });
+// Dev aid: CAS_PUBLISH_STUB=<bare repository folder> stands in for GitHub during headless checks of Publish
+// repository: a fake signed-in account, and every call answered here (a create answers with that folder as
+// the clone URL), so nothing reaches GitHub and no real repository is ever made.
+function githubStub(bare) {
+  const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, headers: { get: () => null }, json: async () => body });
+  return {
+    listAccounts: async () => ({ accounts: ['stub-user'], preferred: 'stub-user' }),
+    getToken: async () => 'stub-token',
+    fetch: async (url, opts) => {
+      const u = String(url);
+      if (opts && opts.method === 'POST') {
+        const b = JSON.parse(opts.body || '{}');
+        const owner = (/\/orgs\/([^/]+)\/repos$/.exec(u) || [null, 'stub-user'])[1];
+        return reply(201, { full_name: `${owner}/${b.name}`, html_url: `https://github.com/${owner}/${b.name}`, clone_url: bare, private: !!b.private });
+      }
+      if (/\/user\/orgs/.test(u)) return reply(200, [{ login: 'stub-org' }]);
+      if (/\/user$/.test(u)) return reply(200, { login: 'stub-user' });
+      if (/\/user\/repos/.test(u)) return reply(200, []);
+      return reply(404, { message: 'Not Found' });
+    },
+  };
+}
+const githubRepos = new GithubRepos(process.env.CAS_PUBLISH_STUB ? { ...githubStub(process.env.CAS_PUBLISH_STUB), git } : { fetch: (url, opts) => net.fetch(url, opts), git });
 // ───── Lifecycle (main/lifecycle.js) ────────────────────────────────────────────────────
 // Every long-lived module is registered here or where it is built: its page events (module event ->
 // channel, sent to every window) and how it stops at quit (before-quit). An entry added after wire() is
@@ -404,11 +426,19 @@ function registerIpc() {
   // The rest of the tab forwards through ipc.js. Fetch / pull / push / clone stream git's progress lines
   // to the window that asked, as git:progress { repo, op, line }.
   const progressTo = (wc, repo, op) => (line) => { if (!wc.isDestroyed()) wc.send('git:progress', { repo, op, line }); };
+  // push also takes { tags, force }: the tags made here and not pushed yet, force-with-lease after a rewrite.
   for (const op of ['fetch', 'pull', 'push']) {
-    ipcMain.handle(`git:${op}`, async (e, repo) => { try { return await git[op](repo, { onProgress: progressTo(e.sender, repo, op) }); } catch (err) { return { ok: false, error: err.message }; } });
+    ipcMain.handle(`git:${op}`, async (e, repo, opts) => {
+      const o = op === 'push' && opts ? { tags: Array.isArray(opts.tags) ? opts.tags.map(String) : [], force: !!opts.force } : {};
+      try { return await git[op](repo, { ...o, onProgress: progressTo(e.sender, repo, op) }); } catch (err) { return { ok: false, error: err.message }; }
+    });
   }
   ipcMain.handle('git:clone', async (e, { url, parent, name } = {}) => {
     try { return await git.clone(url, parent, name, { onProgress: progressTo(e.sender, null, 'clone') }); } catch (err) { return { ok: false, error: err.message }; }
+  });
+  // Publish repository (main/github-repos.js): creates it on GitHub, then the push streams as git:progress.
+  ipcMain.handle('github:publish', async (e, req) => {
+    try { return await githubRepos.publish(req, { onProgress: progressTo(e.sender, req && req.repo, 'push') }); } catch (err) { return { ok: false, error: err.message }; }
   });
   // ─────────────────────────────────────────────────────────
 
