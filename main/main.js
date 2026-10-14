@@ -16,6 +16,7 @@ const { VsCode, openSession } = require('./vscode');
 const { Attachments } = require('./attachments');
 const { Notifier } = require('./notify');
 const { Explorer } = require('./explorer');
+const { Search } = require('./search');
 const { Bridge } = require('./bridge');
 const { Terminals } = require('./terminal');
 const { Git } = require('./git');
@@ -252,6 +253,17 @@ function explorerFor(wc) {
   wc.once('destroyed', () => { x.unwatch(); explorerWatchers.delete(id); });
   return x;
 }
+// The Search side view, one engine per window: a new search cancels only that window's previous one.
+const searches = new Map(); // webContents id -> Search
+function searchFor(wc) {
+  let x = searches.get(wc.id);
+  if (x) return x;
+  x = new Search({ explorer, git });
+  searches.set(wc.id, x);
+  const id = wc.id;
+  wc.once('destroyed', () => { x.cancel(); searches.delete(id); });
+  return x;
+}
 // Title-bar usage meter: polled every minute, and re-read soon after a turn ends or limits move.
 const usage = new Usage(chats);
 life.add('usage', usage, { stop: (x) => x.stop(), events: { update: 'usage:update' } });
@@ -419,7 +431,7 @@ function registerIpc() {
   // ───── Forwarded channels (main/ipc.js) ────────────────────────────────────────────────────
   // git, explorer, github (accounts / repos / localMap), term, flutter and mirror calls that only hand
   // the page's arguments to one module method. The allowlist and its per-channel notes live in ipc.js.
-  forward(ipcMain, { git, avatars, explorer, explorerFor, githubRepos, terminals, flutter, mirror });
+  forward(ipcMain, { git, avatars, explorer, explorerFor, searchFor, githubRepos, terminals, flutter, mirror });
   // ─────────────────────────────────────────────────────────
 
   // ───── GitHub tab (main/git.js) ────────────────────────────────────────────────────

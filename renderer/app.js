@@ -398,6 +398,8 @@
     plan: { label: () => (visiblePlan() || {}).title || 'Plan', icon: 'doc', where: 'popup', visible: () => !!visiblePlan() },
     sql: { label: () => 'SQL written in this chat', icon: 'db', where: 'popup', visible: () => curSql().length > 0 },
     explorer: { label: () => 'Explorer', icon: 'files', where: 'side' },
+    // Find and replace across the folder's files (see Search).
+    search: { label: () => 'Search', icon: 'search', where: 'side' },
     // Activity and Flutter open in the bottom panel under the editor; the Flutter icon is always there
     // and its panel says so when the selected folder is not a Flutter project.
     activity: { label: () => 'Activity', icon: 'pulse', where: 'dock' },
@@ -579,6 +581,7 @@
     renderTitleRow();
     syncExplorerRoot();
     renderExplorer();
+    renderSearch();
     renderEditor();
     ghSync();
     flutterSync();
@@ -4203,6 +4206,345 @@
   }
   // ─────────────────────────────────────────────────────────
 
+  // ───── Search: find and replace across the folder's files ────────────────────────────────────
+  // The Search side view (Ctrl+Shift+F, Ctrl+Shift+H with Replace open), as VS Code's: a query with
+  // Match Case / Whole Word / Regex, files to include / exclude, and results grouped by file. The
+  // search runs in the main process (main/search.js) over the Explorer's folder; a newer search cancels
+  // the older one there, and an answer to an older request is dropped here. Matching and replacing
+  // share renderer/lib/search-query.js with main, so the preview shows exactly what Replace writes.
+  const Q = {
+    query: '', replace: '', include: '', exclude: '', matchCase: false, wholeWord: false, regex: false,
+    showReplace: false, showDetails: false,
+    res: null, // the last answer: { root, files, fileCount, matchCount, limitHit, opts (the query it ran) }
+    error: null, // a bad expression, or why the search failed
+    busy: false,
+    seq: 0, // bumps per request; an answer to an older one is dropped
+    timer: null,
+    root: null, // the folder the results (or the running search) belong to
+    collapsed: new Set(), // file paths folded shut
+    dismissed: new Set(), // file paths and "path|offset" rows the user removed from the list
+    sel: null, // the highlighted row's key
+    rows: [], // the rows as drawn: { kind: 'file' | 'match', key, f, m }
+    ver: 0,
+  };
+  const SR_SAVED = ['query', 'replace', 'include', 'exclude', 'matchCase', 'wholeWord', 'regex', 'showReplace', 'showDetails'];
+  const srSave = () => store.set('search', Object.fromEntries(SR_SAVED.map((k) => [k, Q[k]])));
+  const srOpts = () => ({ query: Q.query, regex: Q.regex, matchCase: Q.matchCase, wholeWord: Q.wholeWord, include: Q.include, exclude: Q.exclude });
+  const srChanged = () => { Q.ver++; dirty(); };
+
+  // Typing searches after a pause; Enter, a toggle or the include / exclude boxes search at once.
+  function searchSoon(ms = 300) {
+    clearTimeout(Q.timer);
+    Q.timer = setTimeout(runSearch, ms);
+  }
+  async function runSearch() {
+    clearTimeout(Q.timer);
+    const my = ++Q.seq;
+    const root = X.root;
+    const opts = srOpts();
+    Q.root = root;
+    Q.dismissed.clear();
+    if (!opts.query || !root) {
+      if (Q.busy) window.stage.search.cancel();
+      Q.busy = false; Q.res = null; Q.error = null;
+      srChanged();
+      return;
+    }
+    // A bad expression is reported here, without a round trip.
+    const pre = SearchQuery.buildRegex(opts);
+    if (!pre.ok) { if (Q.busy) window.stage.search.cancel(); Q.busy = false; Q.res = null; Q.error = pre.error; srChanged(); return; }
+    Q.busy = true;
+    Q.error = null;
+    srChanged();
+    const r = await window.stage.search.find({ root, ...opts });
+    if (my !== Q.seq) return; // a newer search owns the panel now
+    Q.busy = false;
+    if (r.canceled) return;
+    if (!r.ok) { Q.res = null; Q.error = r.error || 'The search failed.'; } else { Q.res = { ...r, opts }; Q.error = null; }
+    srChanged();
+    return Q.res;
+  }
+  function srClear() {
+    clearTimeout(Q.timer);
+    Q.seq++;
+    if (Q.busy) window.stage.search.cancel();
+    Q.busy = false; Q.res = null; Q.error = null; Q.query = ''; Q.sel = null;
+    $('#srQuery').value = '';
+    srSave();
+    srChanged();
+    $('#srQuery').focus();
+  }
+
+  // Ctrl+Shift+F / Ctrl+Shift+H: the view opens with the editor's one-line selection as the query.
+  function openSearch(withReplace) {
+    if (A.solo || !S.ui) return;
+    const sel = editorSelection();
+    if (sel) { Q.query = sel; $('#srQuery').value = sel; srSave(); runSearch(); }
+    if (withReplace && !Q.showReplace) { Q.showReplace = true; srSave(); Q.ver++; }
+    activate('search');
+    const box = withReplace && sel ? $('#srReplace') : $('#srQuery');
+    requestAnimationFrame(() => { box.focus(); box.select(); });
+  }
+  function editorSelection() {
+    if (editorTab() !== 'editor' || !E.editor) return null;
+    const model = E.editor.getModel();
+    const range = E.editor.getSelection();
+    if (!model || !range || range.isEmpty()) return null;
+    const t = model.getValueInRange(range);
+    return t && !/[\r\n]/.test(t) ? t : null;
+  }
+
+  // The rows to draw, in order: each file, then its matches unless it is folded.
+  function srRows() {
+    const rows = [];
+    if (!Q.res) return rows;
+    for (const f of Q.res.files) {
+      if (Q.dismissed.has(f.path)) continue;
+      const ms = f.matches.filter((m) => !Q.dismissed.has(`${f.path}|${m.offset}`));
+      if (!ms.length) continue;
+      rows.push({ kind: 'file', key: f.path, f, ms });
+      if (!Q.collapsed.has(f.path)) for (const m of ms) rows.push({ kind: 'match', key: `${f.path}|${m.offset}`, f, m });
+    }
+    return rows;
+  }
+  const srReplacing = () => Q.showReplace && !!Q.res;
+
+  function renderSearch() {
+    if (A.mode) return;
+    const panel = panelEl('search');
+    if (!panel || panel.hidden) return;
+    // The folder changed under the results: search it instead.
+    if (Q.root !== X.root && X.root && Q.query) runSearch();
+    const showRepl = Q.showReplace;
+    const rr = $('#srReplaceRow');
+    if (rr.hidden !== !showRepl) rr.hidden = !showRepl;
+    $('#srToggleReplace').setAttribute('aria-expanded', String(showRepl));
+    const det = $('#srDetails');
+    if (det.hidden !== !Q.showDetails) det.hidden = !Q.showDetails;
+    $('#srToggleDetails').setAttribute('aria-expanded', String(Q.showDetails));
+    for (const [id, on] of [['#srCase', Q.matchCase], ['#srWord', Q.wholeWord], ['#srRegex', Q.regex]]) { toggle($(id), 'on', on); $(id).setAttribute('aria-pressed', String(on)); }
+    toggle($('#srQuery').parentElement, 'bad', !!Q.error && !Q.res);
+    const results = $('#srResults');
+    const sig = `${Q.ver}|${X.root}|${X.raw}|${showRepl}|${Q.replace}`;
+    if (results.dataset.sig === sig) return;
+    results.dataset.sig = sig;
+    Q.rows = srRows();
+    const fileRows = Q.rows.filter((r) => r.kind === 'file');
+    const total = fileRows.reduce((k, r) => k + r.ms.length, 0);
+    const files = fileRows.length;
+    const sum = $('#srSummary');
+    let text = '';
+    let cls = '';
+    if (!X.root) text = X.raw ? 'Opening the folder…' : 'Open a folder to search its files.';
+    else if (Q.error) { text = Q.error; cls = 'err'; }
+    else if (Q.busy) text = 'Searching…';
+    else if (Q.res && !files) text = Q.res.matchCount ? 'Every result was dismissed.' : 'No results found. Review the files to include / exclude and your .gitignore files.';
+    else if (Q.res) {
+      text = `${total} result${total === 1 ? '' : 's'} in ${files} file${files === 1 ? '' : 's'}`;
+      if (Q.res.limitHit) { text += ' — only the first results are shown; narrow the search.'; cls = 'warn'; }
+    }
+    sum.className = `sr-summary${cls ? ` ${cls}` : ''}`;
+    setText(sum, text);
+    $('#srReplaceAll').disabled = !(srReplacing() && files);
+    for (const id of ['#srRefresh', '#srClear', '#srCollapse']) $(id).disabled = !Q.query && !Q.res;
+    if (Q.sel && !Q.rows.some((r) => r.key === Q.sel)) Q.sel = null;
+    results.replaceChildren(...Q.rows.map((r, i) => (r.kind === 'file' ? srFileRow(r, i) : srMatchRow(r, i))));
+  }
+
+  const SR_REPLACE_IC = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h5M2 6.5h3.5"/><rect x="8.5" y="2" width="5.5" height="5.5" rx=".8"/><path d="M4 9.5v2.5h4.5M7 10.5l1.5 1.5L7 13.5"/></svg>';
+  const SR_X_IC = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+  const srAct = (title, icon, fn) => el('button', { class: 'icon-sm', title, 'aria-label': title, html: icon, onclick: (e) => { e.stopPropagation(); fn(); } });
+  function srFileRow(r, i) {
+    const name = baseName(r.f.path);
+    const dir = r.f.rel.includes('/') ? r.f.rel.slice(0, r.f.rel.lastIndexOf('/')) : '';
+    const kind = fileKind(name);
+    const acts = [];
+    if (srReplacing()) acts.push(srAct('Replace All in This File', SR_REPLACE_IC, () => srReplace([{ f: r.f, ms: r.ms }], false)));
+    acts.push(srAct('Dismiss', SR_X_IC, () => srDismiss(r.key)));
+    return el('div', { class: `sr-row file${Q.collapsed.has(r.key) ? '' : ' open'}${Q.sel === r.key ? ' sel' : ''}`, role: 'treeitem', 'aria-expanded': String(!Q.collapsed.has(r.key)), 'data-i': String(i), title: r.f.path },
+      el('span', { class: 'ex-chev' }),
+      el('span', { class: 'ex-ic', 'data-kind': kind, 'data-glyph': GLYPH[kind] || '', 'aria-hidden': 'true' }),
+      el('span', { class: 'sr-name', text: name }),
+      el('span', { class: 'sr-dir', text: dir }),
+      el('span', { class: 'sr-count', text: String(r.ms.length) }),
+      el('span', { class: 'sr-acts' }, ...acts));
+  }
+  function srMatchRow(r, i) {
+    const m = r.m;
+    const pre = m.preview.slice(0, m.pcol);
+    const hit = m.preview.slice(m.pcol, m.pcol + m.len);
+    const post = m.preview.slice(m.pcol + m.len);
+    const repl = srReplacing() && Q.replace !== '';
+    const mid = repl
+      ? [el('del', { text: hit }), el('ins', { text: SearchQuery.replacementFor(m, Q.replace, Q.res.opts.regex) })]
+      : [el('mark', { text: hit })];
+    const acts = [];
+    if (srReplacing()) acts.push(srAct('Replace', SR_REPLACE_IC, () => srReplace([{ f: r.f, ms: [m] }], false)));
+    acts.push(srAct('Dismiss', SR_X_IC, () => srDismiss(r.key)));
+    return el('div', { class: `sr-row match${Q.sel === r.key ? ' sel' : ''}`, role: 'treeitem', 'data-i': String(i), title: `${m.line}: ${m.preview}` },
+      el('span', { class: 'sr-line' }, m.clipped ? '…' : '', pre, ...mid, post),
+      el('span', { class: 'sr-acts' }, ...acts));
+  }
+
+  function srDismiss(key) {
+    const i = Q.rows.findIndex((r) => r.key === key);
+    Q.dismissed.add(key);
+    if (Q.sel === key) { const next = Q.rows[i + 1] || Q.rows[i - 1]; Q.sel = next ? next.key : null; }
+    srChanged();
+  }
+  function srSelect(key) {
+    if (Q.sel === key) return;
+    Q.sel = key;
+    for (const row of $('#srResults').children) toggle(row, 'sel', Q.rows[Number(row.dataset.i)].key === key);
+    const cur = $('#srResults .sr-row.sel');
+    if (cur) cur.scrollIntoView({ block: 'nearest' });
+  }
+  // A match opens its file with the match selected: single click as the preview tab, focus kept in the
+  // list; double click (or Enter) pins the tab and moves focus to the editor. A file row folds.
+  function srOpen(r, pin) {
+    if (r.kind === 'file') { if (Q.collapsed.has(r.key)) Q.collapsed.delete(r.key); else Q.collapsed.add(r.key); srChanged(); return; }
+    openAt(r.f.path, r.m, pin);
+  }
+  function srKeydown(e) {
+    const i = Q.rows.findIndex((r) => r.key === Q.sel);
+    const r = Q.rows[i];
+    const go = (j) => { const t = Q.rows[Math.max(0, Math.min(Q.rows.length - 1, j))]; if (t) srSelect(t.key); };
+    if (e.key === 'ArrowDown') { e.preventDefault(); go(i + 1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (i <= 0) $('#srQuery').focus(); else go(i - 1); }
+    else if (e.key === 'Home') { e.preventDefault(); go(0); }
+    else if (e.key === 'End') { e.preventDefault(); go(Q.rows.length - 1); }
+    else if (!r) return;
+    else if (e.key === 'Enter') { e.preventDefault(); if (r.kind === 'match') openAt(r.f.path, r.m, true); else srOpen(r); }
+    else if (e.key === ' ') { e.preventDefault(); if (r.kind === 'match') openAt(r.f.path, r.m, false); else srOpen(r); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); if (r.kind === 'match') srSelect(r.f.path); else if (!Q.collapsed.has(r.key)) { Q.collapsed.add(r.key); srChanged(); } }
+    else if (e.key === 'ArrowRight' && r.kind === 'file' && Q.collapsed.has(r.key)) { e.preventDefault(); Q.collapsed.delete(r.key); srChanged(); }
+    else if (e.key === 'Delete') { e.preventDefault(); srDismiss(r.key); }
+  }
+
+  // ── Replace. Open files change in their editor (Ctrl+Z undoes it) and a file that had no unsaved
+  // changes is saved after; a file with unsaved changes keeps them unsaved. Every other file is
+  // rewritten by main, which leaves alone any file changed on disk since the search.
+  // targets: [{ f (a result file), ms (its matches to replace) }]. Answers how many were replaced.
+  async function srReplace(targets, ask) {
+    const res = Q.res;
+    if (!res || !targets.length) return 0;
+    const replacement = Q.replace;
+    const opts = res.opts;
+    const n = targets.reduce((k, t) => k + t.ms.length, 0);
+    if (ask) {
+      const ok = await confirmSheet({
+        title: 'Replace All',
+        text: `Replace ${n} occurrence${n === 1 ? '' : 's'} across ${targets.length} file${targets.length === 1 ? '' : 's'} with "${replacement}"?`,
+        buttons: [{ label: 'Replace', value: 'yes', cls: 'primary' }, { label: 'Cancel', value: null }],
+      });
+      if (!ok || Q.res !== res) return 0;
+    }
+    const q = SearchQuery.buildRegex(opts);
+    if (!q.ok) return 0;
+    const disk = [];
+    const problems = [];
+    let done = 0;
+    for (const t of targets) {
+      const d = E.docs.get(exKey(t.f.path));
+      if (d && d.kind === 'text' && d.model) {
+        const wasDirty = d.dirty;
+        const k = replaceInModel(d, q.re, opts.regex, replacement, t.ms);
+        done += k;
+        if (k && !wasDirty && !(await saveDoc(d.path))) problems.push(`${baseName(d.path)}: changed in the editor, not saved`);
+        continue;
+      }
+      // Every match left in the file goes by offset, so dismissed rows stay as they are.
+      const all = t.f.matches.length === t.ms.length && !t.f.more;
+      disk.push({ path: t.f.path, mtimeMs: t.f.mtimeMs, offsets: all ? undefined : t.ms.map((m) => m.offset) });
+    }
+    if (disk.length) {
+      const r = await window.stage.search.replace({ root: res.root, ...opts, replacement, files: disk });
+      if (!r.ok) problems.push(r.error);
+      else {
+        done += r.count;
+        for (const x of r.results) if (!x.ok) problems.push(`${baseName(x.path || '')}: ${x.error}`);
+      }
+    }
+    showBanner(problems.length ? `Replaced ${done}. Not replaced: ${problems.slice(0, 3).join(' · ')}${problems.length > 3 ? ` (+${problems.length - 3} more)` : ''}` : '');
+    scheduleGit(150);
+    await runSearch();
+    return done;
+  }
+  // Replaces the chosen matches in an open document's model, found again in the model's current text
+  // by line and column (the search read the file from disk). Answers how many it replaced.
+  function replaceInModel(d, re, regex, replacement, ms) {
+    const model = d.model;
+    const want = new Set(ms.map((m) => `${m.line}:${m.col}`));
+    const found = SearchQuery.findInText(model.getValue(), re, 100000).matches.filter((m) => want.has(`${m.line}:${m.col}`));
+    if (!found.length) return 0;
+    const M = E.monaco;
+    const edits = found.map((x) => {
+      const a = model.getPositionAt(x.offset);
+      const b = model.getPositionAt(x.offset + x.len);
+      return { range: new M.Range(a.lineNumber, a.column, b.lineNumber, b.column), text: SearchQuery.replacementFor(x, replacement, regex) };
+    });
+    model.pushStackElement();
+    model.pushEditOperations([], edits, () => null);
+    model.pushStackElement();
+    return found.length;
+  }
+
+  function wireSearch() {
+    const saved = store.get('search', {});
+    for (const k of SR_SAVED) if (saved && typeof saved[k] === typeof Q[k]) Q[k] = saved[k];
+    const q = $('#srQuery');
+    const rp = $('#srReplace');
+    q.value = Q.query;
+    rp.value = Q.replace;
+    $('#srInclude').value = Q.include;
+    $('#srExclude').value = Q.exclude;
+    q.addEventListener('input', () => { Q.query = q.value; srSave(); searchSoon(); });
+    rp.addEventListener('input', () => { Q.replace = rp.value; srSave(); dirty(); });
+    for (const [id, k] of [['#srInclude', 'include'], ['#srExclude', 'exclude']]) {
+      const box = $(id);
+      box.addEventListener('input', () => { Q[k] = box.value; srSave(); searchSoon(500); });
+    }
+    const flip = (k) => { Q[k] = !Q[k]; srSave(); runSearch(); };
+    $('#srCase').addEventListener('click', () => flip('matchCase'));
+    $('#srWord').addEventListener('click', () => flip('wholeWord'));
+    $('#srRegex').addEventListener('click', () => flip('regex'));
+    $('#srToggleReplace').addEventListener('click', () => { Q.showReplace = !Q.showReplace; srSave(); srChanged(); if (Q.showReplace) requestAnimationFrame(() => rp.focus()); });
+    $('#srToggleDetails').addEventListener('click', () => { Q.showDetails = !Q.showDetails; srSave(); srChanged(); if (Q.showDetails) requestAnimationFrame(() => $('#srInclude').focus()); });
+    $('#srReplaceAll').addEventListener('click', () => srReplaceAll(true));
+    $('#srRefresh').addEventListener('click', runSearch);
+    $('#srClear').addEventListener('click', srClear);
+    $('#srCollapse').addEventListener('click', () => {
+      const files = srRows().filter((r) => r.kind === 'file').map((r) => r.key);
+      if (files.every((p) => Q.collapsed.has(p))) Q.collapsed.clear(); else for (const p of files) Q.collapsed.add(p);
+      srChanged();
+    });
+    // Keys inside the form: Enter searches now, Down goes to the results, Alt+C / W / R flip the
+    // toggles, Ctrl+Alt+Enter replaces all.
+    $('.sr-panel').addEventListener('keydown', (e) => {
+      if (!(e.target instanceof HTMLInputElement)) return;
+      if (e.altKey && !e.ctrlKey && !e.shiftKey) {
+        const k = { c: 'matchCase', w: 'wholeWord', r: 'regex' }[e.key.toLowerCase()];
+        if (k) { e.preventDefault(); flip(k); return; }
+      }
+      if (e.key === 'Enter' && e.ctrlKey && e.altKey) { e.preventDefault(); if (!$('#srReplaceAll').disabled) srReplaceAll(true); return; }
+      if (e.key === 'Enter') { e.preventDefault(); runSearch(); return; }
+      if (e.key === 'ArrowDown' && (e.target === q || e.target === rp) && Q.rows.length) {
+        e.preventDefault();
+        if (!Q.sel) Q.sel = Q.rows[0].key;
+        Q.ver++;
+        renderSearch();
+        $('#srResults').focus();
+      }
+    });
+    const results = $('#srResults');
+    const rowOf = (e) => { const row = e.target.closest('.sr-row'); return row ? Q.rows[Number(row.dataset.i)] : null; };
+    results.addEventListener('click', (e) => { const r = rowOf(e); if (!r) return; srSelect(r.key); srOpen(r, false); });
+    results.addEventListener('dblclick', (e) => { const r = rowOf(e); if (r && r.kind === 'match') openAt(r.f.path, r.m, true); });
+    results.addEventListener('keydown', srKeydown);
+  }
+  const srReplaceAll = (ask) => srReplace(srRows().filter((r) => r.kind === 'file').map((r) => ({ f: r.f, ms: r.ms })), ask);
+  // ─────────────────────────────────────────────────────────
+
   // ───── Editor: file tabs with Monaco ────────────────────────────────────
   // Files open as tabs beside the session tabs ("file:<path>" entries in S.ui.tabs; S.ui.file is the
   // active one, S.ui.preview the single-click preview). One Monaco editor (the editor VS Code is built
@@ -4212,7 +4554,8 @@
   const FILE = 'file:';
   const isFileTab = (k) => typeof k === 'string' && k.startsWith(FILE);
   const fileTabs = () => (S.ui ? S.ui.tabs.filter(isFileTab) : []);
-  const E = { monaco: null, loading: null, editor: null, docs: new Map(), focusNext: false };
+  // revealNext: { key, line, col, len } — the match a Search result opened, selected once its model is shown.
+  const E = { monaco: null, loading: null, editor: null, docs: new Map(), focusNext: false, revealNext: null };
   const MONACO_BASE = new URL('../node_modules/monaco-editor/min/', location.href).href;
   const LANG_EXT = {
     '.jsonc': 'json', '.jsonl': 'json', '.arb': 'json', '.webmanifest': 'json', '.yml': 'yaml', '.gradle': 'kotlin', '.kts': 'kotlin', '.nuspec': 'xml', '.plist': 'xml',
@@ -4292,6 +4635,8 @@
     E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyJ, () => setDockOpen(!S.ui.dockOpen));
     E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.Backquote, () => termToggle());
     E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.KeyE, () => { activate('explorer'); $('#exTree').focus(); });
+    E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.KeyF, () => openSearch(false));
+    E.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.KeyH, () => openSearch(true));
     return E.editor;
   }
 
@@ -4314,6 +4659,13 @@
     }
     if (pin) { if (S.ui.preview === p) S.ui.preview = null; } else if (!exists) S.ui.preview = p;
     showFileTab(p, opts.focus);
+  }
+  // Opens a file with one Search match selected and scrolled to the middle (renderEditor applies it once
+  // the file's model is on screen). pin: a kept tab and the focus in the editor, as a double click.
+  function openAt(p, m, pin) {
+    E.revealNext = { key: exKey(p), line: m.line, col: m.col, len: m.len };
+    openFile(p, { pin: !!pin, focus: !!pin });
+    renderEditor(); // already on screen: select it now
   }
   function showFileTab(p, focus) {
     S.ui.file = p;
@@ -4577,6 +4929,16 @@
       for (const o of E.docs.values()) if (o.model && o.model === ed.getModel()) o.view = ed.saveViewState();
       ed.setModel(d.model);
       if (d.view) ed.restoreViewState(d.view);
+    }
+    if (E.revealNext && E.revealNext.key === d.key) {
+      const r = E.revealNext;
+      E.revealNext = null;
+      const model = d.model;
+      const start = model.validatePosition({ lineNumber: r.line, column: r.col });
+      const end = model.getPositionAt(model.getOffsetAt(start) + r.len);
+      const range = new E.monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column);
+      ed.setSelection(range);
+      ed.revealRangeInCenterIfOutsideViewport(range);
     }
     if (E.focusNext) { E.focusNext = false; ed.focus(); }
   }
@@ -8234,6 +8596,12 @@
         $('#exTree').focus();
         return;
       }
+      // Ctrl+Shift+F opens Search, Ctrl+Shift+H opens it with Replace showing.
+      if (e.ctrlKey && e.shiftKey && !e.altKey && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'h') && !A.solo) {
+        e.preventDefault();
+        openSearch(e.key.toLowerCase() === 'h');
+        return;
+      }
       if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         if (editorTab() === 'editor' && S.ui.file) saveDoc(S.ui.file);
@@ -8301,6 +8669,7 @@
     $('#logSelected').addEventListener('change', (e) => { S.logSelected = e.target.checked; rebuildLog(); });
 
     wireExplorer();
+    wireSearch();
     makeResizer($('#resizerSide'), '--side-w', 'sideW', (ev) => ev.clientX - $('#actbar').offsetWidth, () => 180, () => window.innerWidth * 0.45);
     // The bottom panel sits on the window's bottom edge, so its height is the distance up to the pointer.
     makeResizer($('#resizerDock'), '--dock-h', 'dockH', (ev) => window.innerHeight - ev.clientY, () => 120, () => window.innerHeight * 0.7);
@@ -8497,6 +8866,22 @@
       rows: () => exRows().filter((r) => !r.edit).map((r) => ({ name: r.name, depth: r.depth, dir: r.dir, git: r.git })),
       git: () => ({ repo: X.git.repo, files: Object.keys(X.git.files).length, dirs: Object.keys(X.git.dirs).length }),
     },
+    // The Search view: open(replace?), run(query, { regex, matchCase, wholeWord, include, exclude }) resolves
+    // with a summary, results() the rows on screen, replaceAll(text) without the confirmation sheet.
+    search: {
+      open: (replace) => openSearch(!!replace),
+      run: async (query, o = {}) => {
+        Object.assign(Q, { query: String(query || ''), regex: !!o.regex, matchCase: !!o.matchCase, wholeWord: !!o.wholeWord, include: o.include || '', exclude: o.exclude || '' });
+        $('#srQuery').value = Q.query; $('#srInclude').value = Q.include; $('#srExclude').value = Q.exclude;
+        const r = await runSearch();
+        return r ? { files: r.fileCount, matches: r.matchCount, limitHit: r.limitHit, ms: r.ms } : { error: Q.error };
+      },
+      results: () => srRows().map((r) => (r.kind === 'file' ? { file: r.f.rel, count: r.ms.length } : { line: r.m.line, col: r.m.col, preview: r.m.preview })),
+      summary: () => $('#srSummary').textContent,
+      openMatch: (i = 0) => { const r = srRows().filter((x) => x.kind === 'match')[i]; if (r) openAt(r.f.path, r.m, true); return !!r; },
+      replaceAll: (text) => { Q.replace = String(text == null ? '' : text); Q.showReplace = true; $('#srReplace').value = Q.replace; return srReplaceAll(false); },
+    },
+    cursor: () => { if (!E.editor) return null; const s = E.editor.getSelection(); return s && { line: s.startLineNumber, col: s.startColumn, endLine: s.endLineNumber, endCol: s.endColumn, text: E.editor.getModel() ? E.editor.getModel().getValueInRange(s) : '' }; },
     editor: () => ({ loaded: !!E.monaco, file: S.ui && S.ui.file, docs: [...E.docs.values()].map((d) => ({ path: d.path, kind: d.kind, dirty: d.dirty, eol: d.eol, conflict: d.conflict, missing: d.missing })) }),
     type: (text) => { if (E.editor) E.editor.trigger('cas', 'type', { text }); },
     text: () => (E.editor && E.editor.getModel() ? E.editor.getValue() : null),

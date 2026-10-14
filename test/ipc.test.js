@@ -96,10 +96,11 @@ test('every FORWARDED method exists on the module main.js binds it to', () => {
   const { Terminals } = require('../main/terminal');
   const { Flutter } = require('../main/flutter');
   const { Mirror } = require('../main/mirror');
+  const { Search } = require('../main/search');
   const explorer = new Explorer(() => ({}), () => ({ ok: false }), { git: new Git() });
   const targets = {
     git: new Git(), avatars: new Avatars({ dir: '.', fetch: null }), explorer,
-    explorerFor: () => explorer, githubRepos: new GithubRepos({ fetch: null, git: new Git() }),
+    explorerFor: () => explorer, searchFor: () => new Search({ explorer }), githubRepos: new GithubRepos({ fetch: null, git: new Git() }),
     terminals: new Terminals(), flutter: new Flutter(), mirror: new Mirror(),
   };
   const ipc = fakeIpcMain();
@@ -184,10 +185,10 @@ test('preload exposes every forwarded channel, and only channels main registers'
   assert.deepEqual(fromPreload, [...fwd].sort());
 });
 
-test('window.stage keeps its shape: 137 calls, 26 subscriptions, attach.pathOf local', () => {
+test('window.stage keeps its shape: 140 calls, 26 subscriptions, attach.pathOf local', () => {
   const tree = stageTree();
   const leaves = Object.values(tree);
-  assert.equal(leaves.filter((x) => x && x.kind === 'invoke').length, 137);
+  assert.equal(leaves.filter((x) => x && x.kind === 'invoke').length, 140);
   assert.equal(leaves.filter((x) => x && x.kind === 'on').length, 26);
   assert.equal(tree['attach.pathOf'], null);
   assert.deepEqual(tree['git.undo'], { kind: 'invoke', ch: 'git:undo' });

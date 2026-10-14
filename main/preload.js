@@ -19,6 +19,7 @@ const FORWARDED = {
     'continueOp', 'undoRewrite', 'defaultBranch', 'compare', 'mergePreview', 'squashMerge', 'rebase', 'prPreview',
     'checkoutPR', 'settings', 'saveSettings', 'globalIdentity', 'setGlobalIdentity', 'avatars'],
   explorer: ['list', 'create', 'rename', 'trash', 'read', 'stat', 'write', 'gitStatus', 'openVs', 'reveal', 'watch', 'unwatch'],
+  search: ['find', 'cancel', 'replace'],
   github: ['accounts', 'repos', 'localMap', 'user', 'pulls', 'checks', 'orgs'],
   term: ['create', 'write', 'resize', 'kill'],
   flutter: ['detect', 'devices', 'track', 'cleanGet', 'run', 'input', 'stop', 'logs'],
@@ -146,6 +147,8 @@ contextBridge.exposeInMainWorld('stage', {
     ...calls('explorer'),
     onChanged: on('explorer:changed'),
   },
+  // The Search side view (main/search.js).
+  search: calls('search'),
   // The GitHub tab (main/git.js).
   git: {
     ...calls('git'),
