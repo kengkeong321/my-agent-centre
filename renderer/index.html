@@ -275,7 +275,7 @@
           <span class="gh-tb-txt"><span id="ghSyncLabel" class="gh-tb-v">Fetch origin</span><span id="ghSyncSub" class="gh-tb-k"></span></span>
           <span id="ghSyncCounts" class="gh-counts"></span>
         </button>
-        <button id="ghPullAllBtn" class="gh-tb gh-sync" title="Fast-forward every listed repository that is behind its remote. Repositories with uncommitted changes or diverged branches are skipped.">
+        <button id="ghPullAllBtn" class="gh-tb gh-sync" title="Fast-forward only the listed repositories that show commits to pull (↓) since their last fetch. Repositories with uncommitted changes or diverged branches are skipped.">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v9M4.5 7.5 8 11l3.5-3.5M3 14h10"/></svg>
           <span class="gh-tb-txt"><span id="ghPullAllLabel" class="gh-tb-v">Pull all</span><span id="ghPullAllSub" class="gh-tb-k">Every repository</span></span>
         </button>
@@ -367,6 +367,7 @@
 <script src="lib/session-model.js"></script>
 <script src="lib/window-kind.js"></script>
 <script src="lib/search-query.js"></script>
+<script src="lib/flutter-devices.js"></script>
 <script src="markdown.js"></script>
 <script src="app.js"></script>
 </body>

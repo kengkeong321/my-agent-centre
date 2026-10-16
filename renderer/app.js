@@ -3651,6 +3651,7 @@
     F.loadingDevices = true;
     F.devicesStale = false;
     const keep = u.device.value;
+    const prev = F.devices;
     if (!quiet) {
       F.devices = null;
       u.device.replaceChildren(el('option', { value: '', text: 'Loading devices…' }));
@@ -3665,9 +3666,11 @@
       u.device.replaceChildren(...(F.devices.length
         ? F.devices.map((d) => el('option', { value: d.id, text: `${d.name}${d.platform ? ` · ${d.platform}` : ''}` }))
         : [el('option', { value: '', text: 'No devices found' })]));
-      // The device on screen stays picked while it is still connected; else the saved one; else the first.
-      const pick = [keep, want].find((id) => id && F.devices.some((d) => d.id === id));
-      if (pick) u.device.value = pick;
+      // A phone or emulator that just connected takes the selection (and is remembered); else the device
+      // on screen while still connected; else the saved one; else the first phone; else the first device.
+      const pick = FlutterDevices.pickDevice({ prev, list: F.devices, keep, saved: want });
+      if (pick.id) u.device.value = pick.id;
+      if (pick.auto) store.set('flutterDevice', pick.id);
       updateFlutter();
       devicesAgain();
     });
@@ -5785,7 +5788,7 @@
     const pa = $('#ghPullAllBtn');
     const pulling = G.busy === 'pull-all';
     setText($('#ghPullAllLabel'), pulling ? 'Pulling all…' : 'Pull all');
-    setText($('#ghPullAllSub'), pulling ? 'Click to cancel' : 'Every repository');
+    setText($('#ghPullAllSub'), pulling ? 'Click to cancel' : 'Repositories behind');
     pa.disabled = !!G.busy && !pulling;
     toggle(pa, 'busy', pulling);
     $('#ghMore').disabled = !G.cur;
@@ -7089,22 +7092,33 @@
       ghSay(`Could not fetch ${names}: ${many.failed[0].error}`, true);
     } else if (many.fetched.length) ghSay(`Fetched ${many.fetched.length + 1} repositories.`);
   }
-  // Pull all: fast-forwards every repository the menu lists that is behind its remote. Repositories
-  // with uncommitted changes, a merge in progress, no upstream or diverged history are skipped
-  // (main/git.js pullMany), so nothing here can start a merge or lose work.
+  // Commits to pull in a listed repository as of its last fetch: the open repository's from G.info, the rest from GAB.
+  function ghBehind(p) {
+    const v = G.info && normPath(p) === normPath(G.cur) ? G.info : GAB[normPath(p)];
+    return (v && v.behind) || 0;
+  }
+  // Pull all: fast-forwards only the listed repositories that show ↓ (behind their remote as of their
+  // last fetch); every other repository is left alone. Repositories with uncommitted changes, a merge
+  // in progress, no upstream or diverged history are still skipped (main/git.js pullMany), so nothing
+  // here can start a merge or lose work.
   async function ghPullAll() {
     if (G.busy === 'pull-all') { G.pullAllCanceled = true; window.stage.git.cancelMany(); return; }
     if (G.busy) return;
     G.pullAllCanceled = false;
     let list = [];
+    let none = false;
     const r = await ghOp('pull-all', async () => {
-      list = await ghKnownRepos();
+      const known = await ghKnownRepos();
+      await ghAbLoad(known);
       if (G.pullAllCanceled) return { ok: false, error: 'Canceled.' };
-      G.progress = `Pulling ${list.length} repositories…`;
+      list = known.filter((p) => ghBehind(p) > 0);
+      if (!list.length) { none = true; return { ok: true, pulled: [], skipped: [], failed: [], canceled: false }; }
+      G.progress = `Pulling ${list.length} ${list.length === 1 ? 'repository' : 'repositories'}…`;
       setText($('#ghProgressText'), G.progress);
       return window.stage.git.pullMany(list);
     }, { any: true });
     if (!r || !r.ok) return;
+    if (none) { ghSay('Nothing to pull. Fetch first to check the remotes for new commits.'); return; }
     await ghAbLoad(list);
     if (r.canceled) { ghSay('Canceled.'); return; }
     const names = (xs) => xs.map((x) => baseName(x.repo)).join(', ');
