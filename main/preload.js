@@ -105,6 +105,7 @@ contextBridge.exposeInMainWorld('stage', {
     pathOf: (file) => { try { return webUtils.getPathForFile(file) || ''; } catch { return ''; } },
     save: call('attach:save'),
     info: call('attach:info'),
+    image: call('attach:image'),
     open: call('attach:open'),
   },
   // Plan usage for the title-bar meter (main/usage.js).

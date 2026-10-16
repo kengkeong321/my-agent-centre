@@ -7,6 +7,7 @@ const path = require('path');
 
 const KEEP_DAYS = 14;
 const MAX_BYTES = 200 * 1024 * 1024;
+const IMAGE_VIEW_MAX = 25 * 1024 * 1024;
 const TYPES = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml',
   pdf: 'application/pdf', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', avi: 'video/x-msvideo',
@@ -43,6 +44,19 @@ class Attachments {
       return { ok: true, path: p, name: path.basename(p), type: typeOf(p), size: st.size };
     } catch {
       return { ok: false, error: 'That file no longer exists.' };
+    }
+  }
+
+  // An image's bytes for the page's viewer (a sent message's chip). Images only, up to IMAGE_VIEW_MAX.
+  image(p) {
+    const i = this.info(p);
+    if (!i.ok) return i;
+    if (!/^image\//.test(i.type)) return { ok: false, error: 'That file is not an image.' };
+    if (i.size > IMAGE_VIEW_MAX) return { ok: false, error: 'That image is larger than 25 MB.' };
+    try {
+      return { ok: true, path: i.path, name: i.name, type: i.type, bytes: fs.readFileSync(i.path) };
+    } catch {
+      return { ok: false, error: 'Could not read that image.' };
     }
   }
 

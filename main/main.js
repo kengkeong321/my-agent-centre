@@ -422,6 +422,7 @@ function registerIpc() {
     try { return attachments.save(item || {}); } catch (e) { return { ok: false, error: e.message }; }
   });
   ipcMain.handle('attach:info', (_e, p) => attachments.info(String(p || '')));
+  ipcMain.handle('attach:image', (_e, p) => attachments.image(String(p || '')));
   ipcMain.handle('attach:open', (_e, p) => {
     const i = attachments.info(String(p || ''));
     if (i.ok) shell.showItemInFolder(i.path);

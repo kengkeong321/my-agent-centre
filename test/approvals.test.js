@@ -334,3 +334,50 @@ test('Bridge release, onToolResult and onInterrupted work through Approvals', ()
   assert.deepEqual(JSON.parse(ended[e]), { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow', updatedInput: { command: 'ls' } } } });
 });
 // ─────────────────────────────────────────────────────────
+
+// ───── Plan mode auto-allow ────────────────────────────────────────────────────
+test('planAutoAllow: every tool in plan mode except the plan approval and questions', () => {
+  const { planAutoAllow } = require('../main/approvals');
+  for (const tool of ['Bash', 'Edit', 'Write', 'Read', 'WebFetch', 'mcp__x__y']) assert.equal(planAutoAllow('plan', tool), true, tool);
+  for (const tool of ['ExitPlanMode', 'AskUserQuestion']) assert.equal(planAutoAllow('plan', tool), false, tool);
+  for (const mode of ['default', 'acceptEdits', 'bypassPermissions', null, undefined]) assert.equal(planAutoAllow(mode, 'Bash'), false, String(mode));
+});
+
+test('Chats.ask in plan mode allows Bash with no card, but still holds ExitPlanMode', async () => {
+  const { Chats } = require('../main/claude');
+  const chats = new Chats();
+  const shown = [];
+  chats.on('permission', (p) => shown.push(p.tool));
+  const chat = { id: 'c1', sessionId: 's', mode: 'plan' };
+  assert.deepEqual(await chats.ask(chat, 'Bash', { command: 'python x.py' }, {}), { behavior: 'allow', updatedInput: { command: 'python x.py' } });
+  assert.deepEqual(shown, []);
+  chats.ask(chat, 'ExitPlanMode', { plan: 'p' }, {});
+  chats.ask(chat, 'AskUserQuestion', { questions: [] }, {});
+  assert.deepEqual(shown, ['ExitPlanMode', 'AskUserQuestion']);
+  chat.mode = 'default';
+  chats.ask(chat, 'Bash', { command: 'ls' }, {});
+  assert.deepEqual(shown, ['ExitPlanMode', 'AskUserQuestion', 'Bash']);
+});
+
+test('Bridge answers a plan-mode prompt with allow straight away, and holds ExitPlanMode', () => {
+  const { Bridge } = require('../main/bridge');
+  const ap = new Approvals();
+  const bridge = new Bridge({ userDir: require('os').tmpdir(), chats: { approvals: ap, bySession: () => null }, getConfig: () => ({}), version: 't' });
+  const req = { headers: { 'x-claude-entrypoint': 'claude-vscode' } };
+  const fakeRes = () => { const r = { body: null, writeHead() {}, flushHeaders() {}, write() {}, on() {}, end(b) { r.body = b; } }; return r; };
+  const p = (tool, mode) => ({ hook_event_name: 'PermissionRequest', tool_name: tool, tool_input: {}, session_id: 's1', permission_mode: mode });
+  const a = fakeRes();
+  bridge.ask(req, a, p('Bash', 'plan'));
+  assert.deepEqual(JSON.parse(a.body), { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } });
+  assert.deepEqual(ap.list(), []);
+  const b = fakeRes();
+  bridge.ask(req, b, p('ExitPlanMode', 'plan'));
+  const c = fakeRes();
+  bridge.ask(req, c, p('Bash', 'default'));
+  assert.equal(b.body, null);
+  assert.equal(c.body, null);
+  assert.deepEqual(ap.list().map(([, x]) => x.tool), ['ExitPlanMode', 'Bash']);
+  for (const [id] of ap.list()) bridge.release(id);
+  for (const h of bridge.holds.values()) bridge.clear(h);
+});
+// ─────────────────────────────────────────────────────────

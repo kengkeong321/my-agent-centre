@@ -8,6 +8,10 @@ const { EventEmitter } = require('events');
 const { viewOf, sigOf } = require('./interpret');
 
 const PLAN_MODES = { 'plan-edits': 'acceptEdits', 'plan-ask': 'default', 'plan-bypass': 'bypassPermissions' };
+// In plan mode every tool call is allowed without a card, except the two that need the user's answer:
+// the plan approval and Claude's questions. Shared by app chats (claude.js) and bridged prompts (bridge.js).
+const PLAN_ASKS = new Set(['ExitPlanMode', 'AskUserQuestion']);
+const planAutoAllow = (mode, tool) => mode === 'plan' && !PLAN_ASKS.has(tool);
 
 // ───── Approvals ────────────────────────────────────────────────────
 class Approvals extends EventEmitter {
@@ -105,4 +109,4 @@ class Approvals extends EventEmitter {
 }
 // ─────────────────────────────────────────────────────────
 
-module.exports = { Approvals, PLAN_MODES };
+module.exports = { Approvals, PLAN_MODES, PLAN_ASKS, planAutoAllow };

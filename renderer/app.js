@@ -2369,13 +2369,17 @@
     if (!u) return;
     const list = (u.key && C.files.get(u.key)) || [];
     u.files.hidden = !list.length;
-    u.files.replaceChildren(...list.map((a, i) => el('div', { class: 'att', title: a.path },
+    // An image chip opens the image at full size; ✕ only removes it.
+    u.files.replaceChildren(...list.map((a, i) => el('div', {
+      class: `att${a.thumb ? ' viewable' : ''}`, title: a.thumb ? `${a.path}\nClick to view` : a.path,
+      onclick: a.thumb ? () => openImage({ src: a.thumb, name: a.name, path: a.path }) : null,
+    },
       a.thumb ? el('img', { src: a.thumb, alt: '' }) : el('span', { class: 'att-ic', 'aria-hidden': 'true', text: attIcon(a.type) }),
       el('span', { class: 'att-nm', text: a.name }),
       el('span', { class: 'att-sz', text: fmtBytes(a.size) }),
       el('button', {
         class: 'att-x', 'aria-label': `Remove ${a.name}`, title: 'Remove',
-        onclick: () => { if (a.thumb) URL.revokeObjectURL(a.thumb); list.splice(i, 1); renderFiles(); updateComposer(); },
+        onclick: (e) => { e.stopPropagation(); if (a.thumb) URL.revokeObjectURL(a.thumb); list.splice(i, 1); renderFiles(); updateComposer(); },
       }, '✕'))));
   }
 
@@ -2391,9 +2395,11 @@
     });
     const body = text.slice(0, m.index);
     return el('div', { class: 'msg user' },
+      // An image chip opens the image at full size; any other file shows in its folder.
       el('div', { class: 'att-row' }, files.map((f) => el('button', {
-        class: 'att sent', title: `${f.path}\nClick to show it in its folder`,
-        onclick: () => window.stage.attach.open(f.path).then((r) => { if (!r.ok) showBanner(r.error); }),
+        class: `att sent${/^image\//.test(f.type) ? ' viewable' : ''}`,
+        title: /^image\//.test(f.type) ? `${f.path}\nClick to view` : `${f.path}\nClick to show it in its folder`,
+        onclick: () => (/^image\//.test(f.type) ? viewSentImage(f) : window.stage.attach.open(f.path).then((r) => { if (!r.ok) showBanner(r.error); })),
       }, el('span', { class: 'att-ic', 'aria-hidden': 'true', text: attIcon(f.type) }), el('span', { class: 'att-nm', text: f.name }),
       f.size ? el('span', { class: 'att-sz', text: f.size }) : null))),
       body && body !== 'See the attached files.' ? el('div', { text: body }) : null);
@@ -3071,6 +3077,8 @@
       return card;
     } else {
       body = inputNode({ tool: p.tool, view: p.view });
+      // The preview (a long command, a diff) folds away; the answers stay visible.
+      collapsible = !!body;
       buttons = [
         el('button', { class: 'btn primary sm', onclick: () => done('allow') }, 'Allow'),
         // A bridge prompt without permission suggestions has nothing to remember.
@@ -3081,16 +3089,20 @@
     }
     // .tool gives the card the same input previews (diffs, plan markdown) as the transcript rows.
     // A question card folds to its title row: a click on the header hides the questions and the answers.
+    // A tool card folds its preview only, so Allow / Deny stay one click away (.keep-actions).
     let toggleBtn = null;
     let count = null;
+    const questions = p.tool === 'AskUserQuestion' && Array.isArray(p.questions);
+    const what = questions ? 'questions' : 'details';
     if (collapsible) {
-      const n = p.questions.length;
-      toggleBtn = el('button', { class: 'ask-toggle', title: 'Collapse', 'aria-label': 'Collapse questions', 'aria-expanded': 'true' },
+      toggleBtn = el('button', { class: 'ask-toggle', title: 'Collapse', 'aria-label': `Collapse ${what}`, 'aria-expanded': 'true' },
         el('span', { class: 'ex-chev', 'aria-hidden': 'true' }));
-      count = el('span', { class: 'ask-count', text: `${n} question${n === 1 ? '' : 's'}` });
+      const n = questions ? p.questions.length : p.view && p.view.type === 'code' && p.view.text ? p.view.text.split('\n').length : 0;
+      const unit = questions ? 'question' : 'line';
+      count = questions || n > 1 ? el('span', { class: 'ask-count', text: `${n} ${unit}${n === 1 ? '' : 's'}` }) : null;
     }
     const head = el('div', { class: 'ask-title' }, toggleBtn, el('span', { class: 'nm', text: p.tool }), hostChip(p), el('span', { text: p.title }), count);
-    card = el('div', { class: `ask-card tool${collapsible ? ' collapsible' : ''}`, style: '--accent:var(--ask, var(--warn))' },
+    card = el('div', { class: `ask-card tool${collapsible ? ' collapsible' : ''}${collapsible && !questions ? ' keep-actions' : ''}`, style: '--accent:var(--ask, var(--warn))' },
       head,
       p.description ? el('div', { class: 'small muted', text: p.description }) : null,
       body,
@@ -3100,7 +3112,7 @@
         const shut = card.classList.toggle('collapsed');
         toggleBtn.setAttribute('aria-expanded', String(!shut));
         toggleBtn.title = shut ? 'Expand' : 'Collapse';
-        toggleBtn.setAttribute('aria-label', shut ? 'Expand questions' : 'Collapse questions');
+        toggleBtn.setAttribute('aria-label', `${shut ? 'Expand' : 'Collapse'} ${what}`);
       });
     }
     p._node = card;
@@ -3211,6 +3223,40 @@
   const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n || 0));
 
   function closePopup() { for (const o of document.querySelectorAll('.overlay.popup')) o.remove(); }
+
+  // An attached image at full size. src: a blob: URL; path: the file on disk (adds "Show in folder");
+  // revoke: true when the viewer owns src and frees it on close. Escape, Close or a click outside closes.
+  function openImage({ src, name, path, revoke = false }) {
+    closePopup();
+    let ov;
+    const close = () => {
+      document.removeEventListener('keydown', onKey, true);
+      if (ov) ov.remove();
+      if (revoke) URL.revokeObjectURL(src);
+    };
+    const onKey = (e) => {
+      if (!ov.isConnected) { close(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    };
+    const sheet = el('div', { class: 'sheet pop img-sheet', role: 'dialog', 'aria-label': name || 'Image' },
+      el('header', {},
+        el('b', { class: 'img-nm', text: name || 'Image', title: path || '' }),
+        el('span', { class: 'grow' }),
+        path ? el('button', { class: 'btn sm', onclick: () => window.stage.attach.open(path).then((r) => { if (!r.ok) showBanner(r.error); }) }, 'Show in folder') : null,
+        el('button', { class: 'btn sm', onclick: close }, 'Close')),
+      el('div', { class: 'img-view' }, el('img', { src, alt: name || '' })));
+    ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov) close(); } }, sheet);
+    document.addEventListener('keydown', onKey, true);
+    document.body.append(ov);
+  }
+
+  // A sent message's image chip: main reads the file, the viewer shows it from a blob: URL.
+  async function viewSentImage(f) {
+    const r = await window.stage.attach.image(f.path);
+    if (!r || !r.ok) { showBanner((r && r.error) || 'Could not open that image.'); return; }
+    const src = URL.createObjectURL(new Blob([r.bytes], { type: r.type }));
+    openImage({ src, name: r.name, path: r.path, revoke: true });
+  }
 
   // The plan page and the SQL list open as pop-ups over the app. The panel element moves into the sheet
   // and back to the pool on close, so renderPlan / renderSql keep drawing into the same node.
@@ -8873,6 +8919,7 @@
     usage: renderUsage,
     select, setProject, activate, setSideOpen, setDockOpen, closeDockTab, openPopup: (kind) => openPopup(kind),
     ui: () => ({ ...S.ui }), curSession, onChatEvent, onPermission, onBridgeStatus,
+    viewImage: (path) => viewSentImage({ path }),
     firstSession() { const x = visibleSessions(Date.now())[0]; return x && x.s.key; },
     openFile, closeFileTab, saveDoc, key: keyCommand, startNewIn, closeNewTab,
     explorer: {

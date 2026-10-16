@@ -5,10 +5,9 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
-const { Approvals } = require('./approvals');
+const { Approvals, planAutoAllow } = require('./approvals');
 
 const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
-const PLAN_READS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const IDLE_CLOSE_MS = 30 * 60 * 1000;
 const PROBE_MS = 2 * 60 * 1000;
@@ -628,8 +627,8 @@ class Chats extends EventEmitter {
 
   // The SDK's canUseTool for chats this app runs.
   ask(chat, tool, input, o) {
-    // Plan mode only explores: file reads (even outside the folder) need no prompt.
-    if (chat.mode === 'plan' && PLAN_READS.has(tool)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    // Plan mode: every tool runs without a prompt except the plan approval and questions (approvals.js).
+    if (planAutoAllow(chat.mode, tool)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
     return new Promise((resolve) => {
       const reqId = this.hold({ chatId: chat.id, sessionId: chat.sessionId, tool, input, suggestions: o.suggestions, title: o.title, description: o.description || o.decisionReason, resolve });
       if (o.signal) o.signal.addEventListener('abort', () => this.reply({ reqId, decision: 'deny' }));

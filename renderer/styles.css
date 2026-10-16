@@ -716,6 +716,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .ask-card .ask-toggle .ex-chev::before { transform: rotate(90deg); }
 .ask-card.collapsed .ask-toggle .ex-chev::before { transform: none; }
 .ask-card.collapsed > :not(.ask-title) { display: none; }
+.ask-card.keep-actions.collapsed > .ask-actions { display: flex; }
 .ask-card .ask-count { margin-left: auto; font-size: 11.5px; font-weight: 400; color: var(--faint); white-space: nowrap; }
 .slash-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 4px); max-height: 280px; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); padding: 4px; z-index: 30; display: flex; flex-direction: column; }
 .slash-item { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 8px; align-items: baseline; text-align: left; border: 0; background: transparent; border-radius: 6px; padding: 5px 8px; }
@@ -866,6 +867,12 @@ body.github-window .editor { grid-column: 1 / -1; }
 .att .att-sz { color: var(--faint); font-size: 11px; white-space: nowrap; }
 .att .att-x { border: 0; background: transparent; color: var(--muted); border-radius: 6px; width: 20px; height: 20px; cursor: pointer; flex-shrink: 0; }
 .att .att-x:hover { background: var(--surface-3); color: var(--danger); }
+.att.viewable { cursor: zoom-in; }
+.att.viewable:hover { border-color: var(--brand); }
+.sheet.pop.img-sheet { max-width: 92vw; width: auto; }
+.img-sheet .img-nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.img-view { display: grid; place-items: center; overflow: auto; }
+.img-view img { max-width: 100%; max-height: 78vh; object-fit: contain; border-radius: 8px; }
 .composer .card.dropping { border-color: var(--brand); border-style: dashed; background: color-mix(in srgb, var(--brand) 8%, var(--bg)); }
 .composer .card.dropping textarea::placeholder { color: var(--brand); }
 .att-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
