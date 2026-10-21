@@ -106,6 +106,9 @@ test('git commands on a scratch repository', { skip: !hasGit() && 'git not insta
     assert.equal(log.unpushed.length, 2);
     const cf = await g.commitFiles(dir, log.commits[0].sha);
     assert.deepEqual(cf.files.map((f) => [f.status, f.path]).sort(), [['A', 'b [x].txt'], ['M', 'a.txt']]);
+    assert.deepEqual([cf.added, cf.removed], [2, 1]); // a.txt one → two (+1 −1), b [x].txt new (+1)
+    const root = await g.commitFiles(dir, log.commits[1].sha);
+    assert.deepEqual([root.added, root.removed], [1, 0]); // root commit: a.txt added with one line
     const cd = await g.diff(dir, { mode: 'commit', sha: log.commits[0].sha, path: 'a.txt', status: 'M' });
     assert.deepEqual([cd.original, cd.modified], ['one\n', 'two\n']);
 

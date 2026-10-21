@@ -138,6 +138,14 @@ function parseNameStatus(out) {
   return files.filter((f) => f.path);
 }
 
+// `--numstat` output → { added, removed } line totals. Binary files (`-\t-`) count nothing, like GitHub.
+function sumNumstat(out) {
+  let added = 0;
+  let removed = 0;
+  for (const l of String(out || '').split(/\r?\n/)) { const m = /^(\d+)\t(\d+)\t/.exec(l); if (m) { added += Number(m[1]); removed += Number(m[2]); } }
+  return { added, removed };
+}
+
 // A remote URL as a web page: git@github.com:o/r.git, ssh://git@host/o/r, https://user@host/o/r.git
 // all become https://host/o/r. null when the URL is not a host/owner/repo shape (a local path).
 function webUrl(url) {
@@ -728,19 +736,25 @@ class Git {
     });
   }
 
-  // The files one commit changed (against its first parent) and its full message.
+  // The files one commit changed (against its first parent), its full message, and its line totals
+  // (added/removed are null when numstat fails; the header then leaves them out).
   commitFiles(repo, sha) {
     return this.with(repo, async (top) => {
       if (!/^[0-9a-f]{4,64}$/i.test(String(sha))) return { ok: false, error: 'Unknown commit.' };
       const par = await this.run(top, ['rev-list', '--parents', '-n', '1', sha]);
       if (par.code !== 0) return { ok: false, error: errText(par) };
       const parents = par.stdout.trim().split(/\s+/).slice(1);
-      const r = parents.length
-        ? await this.run(top, ['diff', '--name-status', '-z', '-M', `${sha}^`, sha])
-        : await this.run(top, ['diff-tree', '--root', '-r', '-z', '-M', '--name-status', '--no-commit-id', sha]);
+      const diffArgs = (fmt) => (parents.length
+        ? ['diff', ...fmt, '-M', `${sha}^`, sha]
+        : ['diff-tree', '--root', '-r', ...fmt, '-M', '--no-commit-id', sha]);
+      const [r, num] = await Promise.all([
+        this.run(top, diffArgs(['--name-status', '-z'])),
+        this.run(top, diffArgs(['--numstat'])),
+      ]);
       if (r.code !== 0) return { ok: false, error: errText(r) };
       const body = await this.run(top, ['log', '-1', '--format=%B', sha]);
-      return { ok: true, files: parseNameStatus(r.stdout), message: body.stdout.replace(/\s+$/, ''), parents };
+      const stat = num.code === 0 ? sumNumstat(num.stdout) : { added: null, removed: null };
+      return { ok: true, files: parseNameStatus(r.stdout), message: body.stdout.replace(/\s+$/, ''), parents, added: stat.added, removed: stat.removed };
     });
   }
 
@@ -1322,9 +1336,7 @@ class Git {
         this.run(top, ['diff', '--numstat', '-M', mergeBase, head]),
       ]);
       if (ns.code !== 0) return { ok: false, error: errText(ns) };
-      let added = 0;
-      let removed = 0;
-      for (const l of num.stdout.split(/\r?\n/)) { const m = /^(\d+)\t(\d+)\t/.exec(l); if (m) { added += Number(m[1]); removed += Number(m[2]); } }
+      const { added, removed } = sumNumstat(num.stdout);
       return { ok: true, base: String(base), head, mergeBase, commits, files: parseNameStatus(ns.stdout), added, removed };
     });
   }
@@ -1951,4 +1963,4 @@ class Git {
 }
 // ─────────────────────────────────────────────────────────
 
-module.exports = { Git, parseStatusV2, badgeOf, parseLog, parseNameStatus, parseDiff, formatPatch, parseCoAuthor, withCoAuthors, webUrl, errText, squashTodo, reorderTodo, opState, prFetchSpec, sanitizedRepoName };
+module.exports = { Git, parseStatusV2, badgeOf, parseLog, parseNameStatus, sumNumstat, parseDiff, formatPatch, parseCoAuthor, withCoAuthors, webUrl, errText, squashTodo, reorderTodo, opState, prFetchSpec, sanitizedRepoName };

@@ -5376,6 +5376,8 @@
     if (!r.ok) { ghSay(r.error, true); return; }
     G.commit.files = r.files;
     G.commit.message = r.message;
+    G.commit.added = r.added;
+    G.commit.removed = r.removed;
     if (!r.files.find((f) => f.path === G.commit.file)) G.commit.file = r.files[0] ? r.files[0].path : null;
     ghRenderRight();
     ghShowSelection();
@@ -6069,7 +6071,8 @@
       const nl = text.indexOf('\n');
       const sum = nl < 0 ? text : text.slice(0, nl);
       const body = nl < 0 ? '' : text.slice(nl + 1).trim();
-      sig = JSON.stringify(['c', c.sha, text, c.files && c.files.map((f) => f.path), c.file, !!lc]);
+      sig = JSON.stringify(['c', c.sha, text, c.files && c.files.map((f) => f.path), c.file, !!lc, c.added, c.removed]);
+      const stat = c.files && c.added != null && c.removed != null;
       head = [el('div', { class: 'gh-i-top' },
         lc ? ghAv(lc.email, lc.author, 32) : null,
         el('div', { class: 'gh-i-main' },
@@ -6078,7 +6081,10 @@
           el('div', { class: 'gh-i-meta' },
             lc ? el('span', { text: `${lc.author} <${lc.email}> · ${new Date(lc.date).toLocaleString()}` }) : null,
             el('button', { class: 'gh-sha', title: 'Copy the full SHA', onclick: () => { window.stage.copy(c.sha); ghSay('SHA copied.'); } }, c.sha.slice(0, 7)),
-            c.files ? el('span', { text: `${c.files.length} changed file${c.files.length === 1 ? '' : 's'}` }) : null)))];
+            c.files ? el('span', { text: `${c.files.length} changed file${c.files.length === 1 ? '' : 's'}` }) : null,
+            stat ? el('span', { class: 'gh-i-stat', title: `${c.added.toLocaleString()} added line${c.added === 1 ? '' : 's'}, ${c.removed.toLocaleString()} removed line${c.removed === 1 ? '' : 's'}` },
+              el('span', { class: 'gh-pr-add', text: `+${c.added.toLocaleString()}` }), ' ',
+              el('span', { class: 'gh-pr-del', text: `−${c.removed.toLocaleString()}` })) : null)))];
       files = c.files || [];
       cur = c.file;
       pick = (f) => { c.file = f.path; ghRenderRight(); ghShowSelection(); };

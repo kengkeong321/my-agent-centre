@@ -1305,6 +1305,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-pr-base { height: 24px; padding: 0 6px; font-size: 12px; max-width: 220px; }
 .gh-pr-add { color: var(--ok); }
 .gh-pr-del { color: var(--danger); }
+.gh-i-stat { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .gh-repo .gh-x { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; color: var(--faint); visibility: hidden; flex-shrink: 0; }
 .gh-repo:hover .gh-x { visibility: visible; }
 .gh-repo .gh-x:hover { color: var(--danger); background: var(--surface-3); }
