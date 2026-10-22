@@ -1,6 +1,7 @@
 {
   "_help": "Edit this file to change states, rules, colors and folders. Settings > Reload config applies it without a rebuild. Unknown keys are ignored.",
 
+  "_watcherHelp": "pollMs = how often live transcripts are read. A recursive watch on ~/.claude/projects reports changed transcripts at once, so the full stat sweep of every transcript runs every fullScanMs (default 60000) as a fallback; scanMs is the sweep interval while that watch is not available.",
   "watcher": {
     "enabled": true,
     "lookbackHours": 12,
@@ -8,6 +9,7 @@
     "tailBytes": 400000,
     "pollMs": 1000,
     "scanMs": 5000,
+    "fullScanMs": 60000,
     "sources": ["vscode", "cli", "sdk"],
     "ignoreProjectRegex": "AppData-Local-Temp|claude-mem-observer-sessions"
   },
@@ -41,6 +43,11 @@
   },
 
   "_bridgeHelp": "Approvals bridge: answer VS Code / terminal permission prompts in this app (Settings switch; it writes one PermissionRequest hook into ~/.claude/settings.json). port = the local port Claude Code posts prompts to (restart after changing), hosts = which hosts to take prompts from (vscode, cli, sdk, other), holdSeconds = 0 holds a prompt until answered, else hands it back to the host after that many seconds, hookTimeoutSeconds = the timeout written into the hook, keepAliveMs = how often a held request is kept alive.",
+  "_approvalsHelp": "planAutoAllow = in plan mode, allow every tool call (Bash, Edit, Write, MCP, WebFetch…) with no card, except the plan approval and Claude's questions. It covers chats run here and, with the approvals bridge on, every VS Code and terminal session on this computer; each one is logged as Auto-allowed. Off (the default), plan mode only skips the card for file reads in chats run here.",
+  "approvals": {
+    "planAutoAllow": false
+  },
+
   "bridge": {
     "port": 47811,
     "hosts": ["vscode", "cli"],

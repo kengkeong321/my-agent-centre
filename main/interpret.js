@@ -5,9 +5,17 @@ const { clip } = require('./classify');
 const { textOf, toolResultsOf, promptOf, cut, spawnOf, isSpawnTool, panePromptOf, AGENT_PROMPT_MAX } = require('./record-facts');
 
 function newSessionState() {
-  // owner: tool_use id -> agent that issued it; spawns: Agent tool_use id -> what it asked for;
+  // owner: Agent tool_use id -> agent that issued it; spawns: Agent tool_use id -> what it asked for;
   // tools: tool_use id -> its call signature (sigOf), so a tool_result can be matched to a held prompt.
+  // tools loses each entry when its result arrives; all three are capped (STATE_MAX, oldest out), so a
+  // session left running for weeks holds a bounded amount.
   return { owner: new Map(), spawns: new Map(), tools: new Map() };
+}
+
+const STATE_MAX = 2000;
+function capped(map, key, value) {
+  map.set(key, value);
+  if (map.size > STATE_MAX) map.delete(map.keys().next().value);
 }
 
 // A tool call's identity shared by the approvals bridge (hook payload) and the transcript: the tool
@@ -36,10 +44,10 @@ function interpret(sess, agentId, rec, classify) {
         out.push({ agentId, state: end ? 'done' : 'thinking', detail: clip(c.text, 140) });
       } else if (c.type === 'tool_use') {
         const input = c.input || {};
-        sess.owner.set(c.id, agentId);
-        sess.tools.set(c.id, sigOf(c.name, input));
+        capped(sess.tools, c.id, sigOf(c.name, input));
+        // Only an Agent call's owner is ever looked up (a subagent's meta.toolUseId names it).
         const spawn = spawnOf(c);
-        if (spawn) sess.spawns.set(c.id, spawn);
+        if (spawn) { capped(sess.spawns, c.id, spawn); capped(sess.owner, c.id, agentId); }
         const r = classify(c.name, input);
         const ch = { agentId, state: r.state, detail: r.detail, tool: c.name, toolUseId: c.id };
         // A message to a teammate: the office shows it as a chat bubble from the sender to the receiver.
@@ -56,6 +64,8 @@ function interpret(sess, agentId, rec, classify) {
   if (rec.type === 'user') {
     const results = toolResultsOf(rec);
     if (results.length) {
+      // The watcher's answered() has read the signatures by now; a matched call needs none.
+      for (const b of results) sess.tools.delete(b.tool_use_id);
       const failed = results.find((c) => c.is_error);
       out.push(failed
         ? { agentId, state: 'error', detail: clip(textOf(failed.content) || 'Tool failed', 140) }
@@ -127,4 +137,4 @@ function cleanReply(text) {
   return pad ? lines.map((l) => l.slice(Math.min(pad, /^ */.exec(l)[0].length))).join('\n') : text;
 }
 
-module.exports = { newSessionState, interpret, textOf, promptOf, toolResultsOf, INTERRUPTED, previewOf, viewOf, sigOf, PROSE_RESULTS, cleanReply, cut };
+module.exports = { newSessionState, STATE_MAX, interpret, textOf, promptOf, toolResultsOf, INTERRUPTED, previewOf, viewOf, sigOf, PROSE_RESULTS, cleanReply, cut };

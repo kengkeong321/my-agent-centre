@@ -1,0 +1,157 @@
+// Shared page UI for every renderer script (app.js, github.js): the element helpers, context menus, modal
+// sheets and the top banner. A classic <script> that sets window.UI; loaded before the scripts that use it.
+// It holds no app state: what a menu or sheet does is passed in by the caller.
+//
+// Escape: app.js's keydown handler closes the topmost '.overlay' through its _cancel, and every
+// '.menu.ctx' through UI.closeCtx, so sheets and menus made here close the same way as before.
+(function () {
+  'use strict';
+
+  // ───── Elements ────────────────────────────────────────────────────
+  const $ = (s, r = document) => r.querySelector(s);
+  // el('button', { class, text, html, onclick, …attributes }, ...children). A null / false attribute or
+  // child is skipped; a non-Node child becomes text.
+  function el(tag, attrs, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') e.className = v;
+      else if (k === 'text') e.textContent = v;
+      else if (k === 'html') e.innerHTML = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+    for (const c of kids.flat()) if (c != null && c !== false) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    return e;
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Context menus ────────────────────────────────────────────────────
+  // Other open menus the page owns (the title-bar pop-ups); app.js registers its closer here, so a context
+  // menu opened from a toolbar closes them first.
+  const closers = [];
+  const onCloseMenus = (fn) => { closers.push(fn); };
+  function closeCtx() { for (const m of document.querySelectorAll('.menu.ctx')) m.remove(); }
+
+  // Keeps a floating box inside the window.
+  function clamp(m) {
+    const r = m.getBoundingClientRect();
+    if (r.right > window.innerWidth) m.style.left = `${Math.max(4, window.innerWidth - r.width - 4)}px`;
+    if (r.bottom > window.innerHeight) m.style.top = `${Math.max(4, window.innerHeight - r.height - 4)}px`;
+  }
+
+  // A context menu at the pointer (e.clientX / e.clientY). items: '-' for a rule, { section } for a
+  // heading, { label, run, key, danger, disabled } for an entry; null / false entries are skipped.
+  // opts.cls adds classes; opts.keepMenus leaves the page's other menus open (a menu opened inside one).
+  function menu(e, items, opts = {}) {
+    closeCtx();
+    if (!opts.keepMenus) for (const fn of closers) fn();
+    const m = el('div', { class: `menu ctx${opts.cls ? ` ${opts.cls}` : ''}`, role: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` },
+      ...items.filter(Boolean).map((it) => (it === '-' ? el('hr')
+        : it.section ? el('div', { class: 'menu-section', text: it.section })
+          : el('button', { class: `menu-item${it.danger ? ' danger' : ''}`, role: 'menuitem', disabled: !!it.disabled, onclick: () => { closeCtx(); it.run(); } },
+            el('span', { class: 'lbl', text: it.label }), it.key ? el('span', { class: 'key', text: it.key }) : null))));
+    document.body.append(m);
+    clamp(m);
+    const f = m.querySelector('.menu-item:not([disabled])');
+    if (f) f.focus();
+    return m;
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Sheets ────────────────────────────────────────────────────
+  // A modal sheet over the page: a title, a body and a row of buttons. build(finish) returns
+  // { body: [nodes], buttons: [nodes], focus?, onOpen?(overlay, box) }; finish(v) closes it and resolves v.
+  // focus: the node to focus, or a function (box) -> node | null; by default the primary button, else the
+  // first one. onOpen runs once the sheet is on the page and focused. Escape and a click outside resolve
+  // opts.cancel (null unless given).
+  function sheet({ title, cls = '', cancel = null, build }) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; ov.remove(); resolve(v); };
+      const parts = build(finish);
+      const box = el('div', { class: `sheet confirm${cls ? ` ${cls}` : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        el('header', {}, el('b', { text: title })), ...(parts.body || []),
+        el('div', { class: 'row' }, ...(parts.buttons || [])));
+      const ov = el('div', { class: 'overlay confirm', onclick: (e) => { if (e.target === ov) finish(cancel); } }, box);
+      ov._cancel = () => finish(cancel);
+      document.body.append(ov);
+      const first = typeof parts.focus === 'function' ? parts.focus(box) : parts.focus || box.querySelector('.btn.primary') || box.querySelector('.btn');
+      if (first) first.focus();
+      if (parts.onOpen) parts.onOpen(ov, box);
+    });
+  }
+
+  // A question with buttons; resolves with the chosen button's value, null on Escape or a click outside.
+  // buttons: [{ label, value, cls }].
+  function confirm({ title, text, buttons }) {
+    return sheet({
+      title,
+      build: (finish) => ({
+        body: [el('p', { text })],
+        buttons: buttons.map((b) => el('button', { class: `btn${b.cls ? ` ${b.cls}` : ''}`, onclick: () => finish(b.value == null ? null : b.value) }, b.label)),
+      }),
+    });
+  }
+
+  // A one-line text question; resolves with the trimmed text, or null on Cancel / Escape. check(v) returns
+  // an error to show instead of closing, or null.
+  function ask({ title, text, value = '', placeholder = '', ok = 'OK', check, cls = '' }) {
+    const input = el('input', { type: 'text', class: 'gh-ask', value, placeholder, spellcheck: 'false', 'aria-label': title });
+    const err = el('div', { class: 'form-error' });
+    return sheet({
+      title, cls, build: (finish) => {
+        const go = el('button', { class: 'btn primary', onclick: () => { const v = input.value.trim(); const bad = !v ? 'Enter a value.' : check ? check(v) : null; if (bad) { err.textContent = bad; return; } finish(v); } }, ok);
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
+        return { body: [text ? el('p', { text }) : null, input, err], buttons: [go, el('button', { class: 'btn', onclick: () => finish(null) }, 'Cancel')], focus: input, onOpen: () => input.select() };
+      },
+    });
+  }
+
+  // A form with Save / Cancel: resolves true once onSave() returns true, false on Cancel / Escape. onSave
+  // returning a string (or throwing) shows it under the form and keeps the sheet open. Enter in a text
+  // field presses Save.
+  function form(title, cls, body, okLabel, onSave) {
+    const err = el('div', { class: 'form-error' });
+    return sheet({
+      title, cls, cancel: false, build: (finish) => {
+        const ok = el('button', {
+          class: 'btn primary', onclick: async () => {
+            if (ok.disabled) return;
+            err.textContent = '';
+            ok.disabled = true;
+            let r;
+            try { r = await onSave(); } catch (e) { r = e.message; }
+            ok.disabled = false;
+            if (r === true) finish(true); else if (r) err.textContent = r;
+          },
+        }, okLabel);
+        return {
+          body: [...body, err],
+          buttons: [ok, el('button', { class: 'btn', onclick: () => finish(false) }, 'Cancel')],
+          focus: (box) => box.querySelector('input:not([disabled]), textarea, select'),
+          onOpen: (ov, box) => {
+            ov._ok = ok;
+            ov._err = err;
+            box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type === 'text') { e.preventDefault(); ok.click(); } });
+          },
+        };
+      },
+    });
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Banner ────────────────────────────────────────────────────
+  // The one-line notice under the title bar (#banner); empty text hides it. opts.clearAfter (ms) hides it
+  // again later, unless another text replaced it meanwhile.
+  function banner(text, opts = {}) {
+    const b = $('#banner');
+    if (!b) return;
+    b.hidden = !text;
+    b.textContent = text || '';
+    if (text && opts.clearAfter) setTimeout(() => { if (b.textContent === text) banner(''); }, opts.clearAfter);
+  }
+  // ─────────────────────────────────────────────────────────
+
+  window.UI = { $, el, closeCtx, onCloseMenus, clamp, menu, sheet, confirm, ask, form, banner };
+})();

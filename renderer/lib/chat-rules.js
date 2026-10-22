@@ -1,0 +1,126 @@
+// Chat rules: the composer's permission modes and efforts, which live chat a target sends through, how a
+// streamed reply is kept until the transcript has it, when the chat list must redraw an item, and how an
+// attachment is labelled. Pure: every input is passed in, so the same file serves the page (a classic
+// <script> that sets window.ChatRules) and the tests (require). It never touches the DOM, window.stage,
+// localStorage or app.js state; app.js keeps thin adapters with the old names.
+(function (root, factory) {
+  if (typeof module === 'object' && module && module.exports) module.exports = factory();
+  else root.ChatRules = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  // ───── Modes and effort ────────────────────────────────────────────────────
+  // Permission modes as the menu shows them: id is what the SDK takes, short is the pill text.
+  const MODES = [
+    { id: 'default', label: 'Manual', short: 'Manual', icon: 'hand', desc: 'Claude asks for approval before each edit and command' },
+    { id: 'acceptEdits', label: 'Edit automatically', short: 'Edit auto', icon: 'code', desc: 'Claude edits files without asking; commands still ask' },
+    { id: 'plan', label: 'Plan', short: 'Plan', icon: 'plan', desc: 'Claude explores the code and presents a plan before editing' },
+    { id: 'bypassPermissions', label: 'Auto', short: '⚡ Auto', icon: 'bolt', desc: 'Claude will approve actions that pass a safety check and pause for anything risky' },
+  ];
+  // Every new session starts in Auto; a mode picked in one chat stays in that chat.
+  const NEW_CHAT_MODE = 'bypassPermissions';
+  const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const EFFORT_LABEL = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+  const capital = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
+  const effortName = (l) => EFFORT_LABEL[l] || capital(l);
+  // Shift+Tab in the text box steps through the modes in menu order; an unknown mode steps to the first.
+  const CYCLE = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
+  const nextMode = (cur) => CYCLE[(CYCLE.indexOf(cur) + 1) % CYCLE.length];
+  const modeLabel = (id) => (MODES.find((m) => m.id === id) || MODES[0]).label;
+
+  // The answers to a plan that are sent as a message: Not approve, and Keep planning.
+  const PLAN_STOP = 'The user did not approve this plan. Stop here and wait for the user\'s next message. Do not revise the plan and do not start working.';
+  const PLAN_REVISE = 'The user wants you to keep planning. Revise the plan and present it again when it is ready.';
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Targets ────────────────────────────────────────────────────
+  // The chat this app runs for target t ({ sessionId } of the selected session, or { sessionId: null } for
+  // a session being started, whose chat is newChat), or null. chats: chatId -> { sessionId, … }.
+  function liveChat(chats, newChat, t) {
+    if (!t) return null;
+    if (!t.sessionId) return (newChat && chats.get(newChat)) || null;
+    for (const c of chats.values()) if (c.sessionId === t.sessionId) return c;
+    return null;
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Chat items ────────────────────────────────────────────────────
+  // What makes an item look different: two equal signatures draw the same, so the list redraws from the
+  // first item whose signature changed. next: the following item (a thinking block shows how long it took).
+  function itemSig(it, next) {
+    if (it.role === 'tool') {
+      const kids = it.children || [];
+      return `t|${it.id}|${it.done ? 1 : 0}${it.error ? 1 : 0}|${(it.result || '').length}|${kids.length}|${kids.length ? itemSig(kids[kids.length - 1]) : ''}|${kids.filter((k) => k.done).length}`;
+    }
+    if (it.role === 'thinking') return `th|${it.ts || 0}|${(it.text || '').length}|${next && next.ts ? next.ts : 0}`;
+    const t = String(it.text || '');
+    return `${it.role}|${it.ts || 0}|${t.length}|${t.slice(-48)}`;
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Streamed replies ────────────────────────────────────────────────────
+  // st: sessionId -> [{ id, final, at, blocks: Map(index -> { kind, text }) }], one entry per message being
+  // streamed (main/claude.js, includePartialMessages). A streamed block shows until the transcript has the
+  // finished block.
+  function streamMsg(st, sessionId, messageId) {
+    let list = st.get(sessionId);
+    if (!list) { list = []; st.set(sessionId, list); }
+    let m = list.find((x) => x.id === messageId);
+    if (!m) { m = { id: messageId, final: false, at: 0, blocks: new Map() }; list.push(m); }
+    return m;
+  }
+  // Applies one stream event: a text or thinking delta grows its block, stream-start opens the message, any
+  // other event ends it. Returns 'delta', 'start' or 'end', or null when the event is not kept.
+  function applyStream(st, ev, now) {
+    if (!ev.sessionId) return null;
+    if (ev.type === 'delta') {
+      if (ev.kind !== 'text' && ev.kind !== 'thinking') return null;
+      const m = streamMsg(st, ev.sessionId, ev.messageId);
+      let b = m.blocks.get(ev.index);
+      if (!b) { b = { kind: ev.kind, text: '' }; m.blocks.set(ev.index, b); }
+      b.text += ev.text || '';
+      return 'delta';
+    }
+    if (ev.type === 'stream-start') { streamMsg(st, ev.sessionId, ev.messageId); return 'start'; }
+    const m = streamMsg(st, ev.sessionId, ev.messageId);
+    if (!m.final) { m.final = true; m.at = now; }
+    return 'end';
+  }
+  // Blocks the transcript now has (its last 40 items) are dropped; a finished message with nothing left,
+  // or finished more than 15 s ago, goes too.
+  function pruneStream(st, sessionId, items, now) {
+    const list = st.get(sessionId);
+    if (!list) return;
+    const tail = items.slice(-40);
+    const has = (b) => {
+      const t = b.text.trim();
+      if (!t) return false;
+      if (b.kind === 'text') return tail.some((x) => (x.role === 'assistant' || x.role === 'command-output') && String(x.text).trim() === t);
+      const head = t.slice(0, 200);
+      return tail.some((x) => x.role === 'thinking' && String(x.text).startsWith(head));
+    };
+    for (const m of list) for (const [i, b] of m.blocks) if (has(b)) m.blocks.delete(i);
+    const keep = list.filter((m) => !(m.final && (!m.blocks.size || now - m.at > 15000)));
+    if (keep.length) st.set(sessionId, keep); else st.delete(sessionId);
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Attachments ────────────────────────────────────────────────────
+  const MAX_FILES = 20;
+  const fmtBytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n || 0} B`);
+  const attIcon = (t) => (/^image\//.test(t) ? '🖼' : /^video\//.test(t) ? '🎞' : t === 'application/pdf' ? '📄' : /^audio\//.test(t) ? '🎵' : '📎');
+  // A dropped path with no MIME type: the kind its extension names, '' for anything else.
+  const typeFromName = (p) => {
+    const ext = String(p).split('.').pop().toLowerCase();
+    return /^(png|jpe?g|gif|webp|bmp|svg)$/.test(ext) ? 'image/x' : /^(mp4|mov|webm|mkv|avi)$/.test(ext) ? 'video/x' : ext === 'pdf' ? 'application/pdf' : /^(mp3|wav|m4a)$/.test(ext) ? 'audio/x' : '';
+  };
+  // ─────────────────────────────────────────────────────────
+
+  return {
+    MODES, NEW_CHAT_MODE, EFFORTS, CYCLE, PLAN_STOP, PLAN_REVISE, MAX_FILES,
+    capital, effortName, nextMode, modeLabel,
+    liveChat, itemSig,
+    streamMsg, applyStream, pruneStream,
+    fmtBytes, attIcon, typeFromName,
+  };
+});

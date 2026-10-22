@@ -86,6 +86,7 @@ contextBridge.exposeInMainWorld('stage', {
     onEvent: on('chat:event'),
     onPermission: on('chat:permission'),
     onPermissionDone: on('chat:permission-done'),
+    onAutoAllowed: on('chat:auto-allowed'),
   },
   // Approvals bridge (main/bridge.js): prompts from VS Code and terminal sessions answered here.
   bridge: {

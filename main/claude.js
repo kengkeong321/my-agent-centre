@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
-const { Approvals, planAutoAllow } = require('./approvals');
+const { Approvals, planAutoAllow, approvalsConfig } = require('./approvals');
 
 const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -151,8 +151,10 @@ function messageContent(text, attachments) {
 
 // ───── Chats ────────────────────────────────────────────────────
 class Chats extends EventEmitter {
-  constructor() {
+  // getConfig: () => the app config (its "approvals" block decides plan-mode auto-allow).
+  constructor({ getConfig } = {}) {
     super();
+    this.getConfig = getConfig || (() => ({}));
     this.chats = new Map(); // chatId -> chat
     this.catalog = new Map(); // catalogKey(rt, cwd) -> { models, commands, cwd }
     this.probes = new Map(); // `${cwd}|${resume}` -> { q, input, timer }
@@ -166,7 +168,7 @@ class Chats extends EventEmitter {
       nextId: () => ++this.seq,
       setMode: (chatId, mode) => { const chat = this.chats.get(chatId); if (chat) chat.mode = mode; },
     });
-    for (const ev of ['permission', 'permission-done']) this.approvals.on(ev, (p) => this.emit(ev, p));
+    for (const ev of ['permission', 'permission-done', 'auto-allowed']) this.approvals.on(ev, (p) => this.emit(ev, p));
   }
 
   loadSdk() {
@@ -627,8 +629,13 @@ class Chats extends EventEmitter {
 
   // The SDK's canUseTool for chats this app runs.
   ask(chat, tool, input, o) {
-    // Plan mode: every tool runs without a prompt except the plan approval and questions (approvals.js).
-    if (planAutoAllow(chat.mode, tool)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    // Plan mode: file reads run without a prompt; with approvals.planAutoAllow on, every tool does except
+    // the plan approval and questions (approvals.js).
+    const all = approvalsConfig(this.getConfig()).planAutoAllow;
+    if (planAutoAllow(chat.mode, tool, all)) {
+      if (all) this.approvals.autoAllowed({ chatId: chat.id, sessionId: chat.sessionId, tool });
+      return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    }
     return new Promise((resolve) => {
       const reqId = this.hold({ chatId: chat.id, sessionId: chat.sessionId, tool, input, suggestions: o.suggestions, title: o.title, description: o.description || o.decisionReason, resolve });
       if (o.signal) o.signal.addEventListener('abort', () => this.reply({ reqId, decision: 'deny' }));

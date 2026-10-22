@@ -16,7 +16,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
 const { sigOf } = require('./interpret');
-const { planAutoAllow } = require('./approvals');
+const { planAutoAllow, approvalsConfig } = require('./approvals');
 
 const ASK_PATH = '/claude-dev-tool/ask';
 const HEALTH_PATH = '/claude-dev-tool/health';
@@ -175,8 +175,10 @@ class Bridge extends EventEmitter {
     if (!(cfg.hosts || []).includes(host)) return none();
     const tool = p.tool_name;
     const input = p.tool_input && typeof p.tool_input === 'object' ? p.tool_input : {};
-    // A session in plan mode runs every tool without a card, except the plan approval and questions.
-    if (planAutoAllow(p.permission_mode, tool)) {
+    // With approvals.planAutoAllow on, a session in plan mode runs every tool without a card, except the
+    // plan approval and questions. Off (the default), the host's prompt comes here as a card as usual.
+    if (approvalsConfig(this.getConfig()).planAutoAllow && planAutoAllow(p.permission_mode, tool, true)) {
+      this.approvals.autoAllowed({ sessionId, tool, meta: { bridge: true, host, cwd: p.cwd || '', agentId: p.agent_id || null, agentType: p.agent_type || null } });
       return end(res, 200, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }));
     }
     // The same prompt posted again (the host retried) replaces the one still held.

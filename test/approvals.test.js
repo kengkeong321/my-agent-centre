@@ -167,14 +167,22 @@ test('always with no suggestions allows with an empty permission list', () => {
   assert.deepEqual(got.resolved, [{ behavior: 'allow', updatedInput: { command: 'ls' }, updatedPermissions: [] }]);
 });
 
-test('an unknown or missing decision allows', () => {
-  // NOTE: pinned as is: anything that is not deny/always/plan-*/release (a typo included) allows.
+test('an unknown or missing decision denies', () => {
+  // Fails closed: anything that is not allow/always/deny/plan-*/release (a typo included) denies.
   const { ap } = setup();
-  for (const decision of ['whatever', undefined, 'constructor']) {
+  for (const decision of ['whatever', undefined, 'constructor', 'Allow']) {
     const { reqId, got } = holdOne(ap);
     ap.reply({ reqId, decision });
-    assert.deepEqual(got.resolved, [{ behavior: 'allow', updatedInput: { command: 'ls' } }], String(decision));
+    assert.equal(got.resolved.length, 1, String(decision));
+    assert.equal(got.resolved[0].behavior, 'deny', String(decision));
   }
+});
+
+test('allow resolves with the held input', () => {
+  const { ap } = setup();
+  const { reqId, got } = holdOne(ap);
+  ap.reply({ reqId, decision: 'allow' });
+  assert.deepEqual(got.resolved, [{ behavior: 'allow', updatedInput: { command: 'ls' } }]);
 });
 
 test('reply to an unknown reqId does nothing', () => {
@@ -336,21 +344,53 @@ test('Bridge release, onToolResult and onInterrupted work through Approvals', ()
 // ─────────────────────────────────────────────────────────
 
 // ───── Plan mode auto-allow ────────────────────────────────────────────────────
-test('planAutoAllow: every tool in plan mode except the plan approval and questions', () => {
+test('planAutoAllow: file reads only, or with all every tool except the plan approval and questions', () => {
   const { planAutoAllow } = require('../main/approvals');
-  for (const tool of ['Bash', 'Edit', 'Write', 'Read', 'WebFetch', 'mcp__x__y']) assert.equal(planAutoAllow('plan', tool), true, tool);
-  for (const tool of ['ExitPlanMode', 'AskUserQuestion']) assert.equal(planAutoAllow('plan', tool), false, tool);
-  for (const mode of ['default', 'acceptEdits', 'bypassPermissions', null, undefined]) assert.equal(planAutoAllow(mode, 'Bash'), false, String(mode));
+  for (const tool of ['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']) assert.equal(planAutoAllow('plan', tool), true, tool);
+  for (const tool of ['Bash', 'Edit', 'Write', 'WebFetch', 'mcp__x__y', 'ExitPlanMode', 'AskUserQuestion']) assert.equal(planAutoAllow('plan', tool), false, tool);
+  for (const tool of ['Bash', 'Edit', 'Write', 'Read', 'WebFetch', 'mcp__x__y']) assert.equal(planAutoAllow('plan', tool, true), true, tool);
+  for (const tool of ['ExitPlanMode', 'AskUserQuestion']) assert.equal(planAutoAllow('plan', tool, true), false, tool);
+  for (const mode of ['default', 'acceptEdits', 'bypassPermissions', null, undefined]) {
+    assert.equal(planAutoAllow(mode, 'Bash', true), false, String(mode));
+    assert.equal(planAutoAllow(mode, 'Read'), false, String(mode));
+  }
 });
 
-test('Chats.ask in plan mode allows Bash with no card, but still holds ExitPlanMode', async () => {
+test('approvalsConfig: planAutoAllow is off unless the config turns it on', () => {
+  const { approvalsConfig } = require('../main/approvals');
+  assert.equal(approvalsConfig(undefined).planAutoAllow, false);
+  assert.equal(approvalsConfig({}).planAutoAllow, false);
+  assert.equal(approvalsConfig(require('../config.json')).planAutoAllow, false, 'the bundled default');
+  assert.equal(approvalsConfig({ approvals: { planAutoAllow: true } }).planAutoAllow, true);
+});
+
+test('Chats.ask in plan mode by default holds Bash as a card and allows reads with no card or log', async () => {
   const { Chats } = require('../main/claude');
   const chats = new Chats();
   const shown = [];
+  const auto = [];
   chats.on('permission', (p) => shown.push(p.tool));
+  chats.on('auto-allowed', (p) => auto.push(p.tool));
+  const chat = { id: 'c1', sessionId: 's', mode: 'plan' };
+  assert.deepEqual(await chats.ask(chat, 'Read', { file_path: 'a' }, {}), { behavior: 'allow', updatedInput: { file_path: 'a' } });
+  chats.ask(chat, 'Bash', { command: 'python x.py' }, {});
+  assert.deepEqual(shown, ['Bash']);
+  assert.deepEqual(auto, []);
+  for (const [id] of chats.approvals.list()) chats.reply({ reqId: id, decision: 'deny' });
+});
+
+test('Chats.ask with planAutoAllow on allows Bash with no card and logs it, but still holds ExitPlanMode', async () => {
+  const { Chats } = require('../main/claude');
+  const chats = new Chats({ getConfig: () => ({ approvals: { planAutoAllow: true } }) });
+  const shown = [];
+  const auto = [];
+  chats.on('permission', (p) => shown.push(p.tool));
+  chats.on('auto-allowed', (p) => auto.push([p.chatId, p.sessionId, p.tool]));
   const chat = { id: 'c1', sessionId: 's', mode: 'plan' };
   assert.deepEqual(await chats.ask(chat, 'Bash', { command: 'python x.py' }, {}), { behavior: 'allow', updatedInput: { command: 'python x.py' } });
+  await chats.ask(chat, 'Read', { file_path: 'a' }, {});
   assert.deepEqual(shown, []);
+  assert.deepEqual(auto, [['c1', 's', 'Bash']], 'reads are not logged');
   chats.ask(chat, 'ExitPlanMode', { plan: 'p' }, {});
   chats.ask(chat, 'AskUserQuestion', { questions: [] }, {});
   assert.deepEqual(shown, ['ExitPlanMode', 'AskUserQuestion']);
@@ -359,10 +399,28 @@ test('Chats.ask in plan mode allows Bash with no card, but still holds ExitPlanM
   assert.deepEqual(shown, ['ExitPlanMode', 'AskUserQuestion', 'Bash']);
 });
 
-test('Bridge answers a plan-mode prompt with allow straight away, and holds ExitPlanMode', () => {
+test('Bridge by default holds a plan-mode Bash prompt as a card', () => {
   const { Bridge } = require('../main/bridge');
   const ap = new Approvals();
+  const auto = [];
+  ap.on('auto-allowed', (x) => auto.push(x.tool));
   const bridge = new Bridge({ userDir: require('os').tmpdir(), chats: { approvals: ap, bySession: () => null }, getConfig: () => ({}), version: 't' });
+  const req = { headers: { 'x-claude-entrypoint': 'claude-vscode' } };
+  const res = { body: null, writeHead() {}, flushHeaders() {}, write() {}, on() {}, end(b) { res.body = b; } };
+  bridge.ask(req, res, { hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: {}, session_id: 's1', permission_mode: 'plan' });
+  assert.equal(res.body, null);
+  assert.deepEqual(ap.list().map(([, x]) => x.tool), ['Bash']);
+  assert.deepEqual(auto, []);
+  for (const [id] of ap.list()) bridge.release(id);
+  for (const h of bridge.holds.values()) bridge.clear(h);
+});
+
+test('Bridge with planAutoAllow on answers a plan-mode prompt with allow straight away, and holds ExitPlanMode', () => {
+  const { Bridge } = require('../main/bridge');
+  const ap = new Approvals();
+  const auto = [];
+  ap.on('auto-allowed', (x) => auto.push([x.sessionId, x.tool, x.bridge, x.host]));
+  const bridge = new Bridge({ userDir: require('os').tmpdir(), chats: { approvals: ap, bySession: () => null }, getConfig: () => ({ approvals: { planAutoAllow: true } }), version: 't' });
   const req = { headers: { 'x-claude-entrypoint': 'claude-vscode' } };
   const fakeRes = () => { const r = { body: null, writeHead() {}, flushHeaders() {}, write() {}, on() {}, end(b) { r.body = b; } }; return r; };
   const p = (tool, mode) => ({ hook_event_name: 'PermissionRequest', tool_name: tool, tool_input: {}, session_id: 's1', permission_mode: mode });
@@ -370,6 +428,7 @@ test('Bridge answers a plan-mode prompt with allow straight away, and holds Exit
   bridge.ask(req, a, p('Bash', 'plan'));
   assert.deepEqual(JSON.parse(a.body), { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } });
   assert.deepEqual(ap.list(), []);
+  assert.deepEqual(auto, [['s1', 'Bash', true, 'vscode']]);
   const b = fakeRes();
   bridge.ask(req, b, p('ExitPlanMode', 'plan'));
   const c = fakeRes();

@@ -3,15 +3,20 @@
 // Agent SDK (main/claude.js, canUseTool) and the PermissionRequest hook bridge (main/bridge.js), whose
 // prompts also carry release() so they can be handed back to the host that raised them.
 //
-// Events: 'permission' (a card to show) and 'permission-done' ({ reqId }: the card is gone).
+// Events: 'permission' (a card to show), 'permission-done' ({ reqId }: the card is gone) and
+// 'auto-allowed' (a plan-mode tool call allowed with no card, for the activity log; see autoAllowed()).
 const { EventEmitter } = require('events');
 const { viewOf, sigOf } = require('./interpret');
 
 const PLAN_MODES = { 'plan-edits': 'acceptEdits', 'plan-ask': 'default', 'plan-bypass': 'bypassPermissions' };
-// In plan mode every tool call is allowed without a card, except the two that need the user's answer:
-// the plan approval and Claude's questions. Shared by app chats (claude.js) and bridged prompts (bridge.js).
+// Plan mode explores, so file reads need no card. With config.json approvals.planAutoAllow on, every
+// tool call in plan mode is allowed without a card, except the two that need the user's answer: the plan
+// approval and Claude's questions. Shared by app chats (claude.js) and bridged prompts (bridge.js).
+const PLAN_READS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
 const PLAN_ASKS = new Set(['ExitPlanMode', 'AskUserQuestion']);
-const planAutoAllow = (mode, tool) => mode === 'plan' && !PLAN_ASKS.has(tool);
+const planAutoAllow = (mode, tool, all = false) => mode === 'plan' && (all ? !PLAN_ASKS.has(tool) : PLAN_READS.has(tool));
+// The approvals block of the app config: { planAutoAllow } with its default.
+const approvalsConfig = (config) => ({ planAutoAllow: false, ...((config || {}).approvals || {}) });
 
 // ───── Approvals ────────────────────────────────────────────────────
 class Approvals extends EventEmitter {
@@ -45,6 +50,13 @@ class Approvals extends EventEmitter {
       ...meta,
     });
     return reqId;
+  }
+
+  // Records a tool call allowed with no card because of approvals.planAutoAllow, so the page can log it.
+  // File reads are not reported: plan mode always allowed those.
+  autoAllowed({ sessionId, tool, chatId = null, meta = {} }) {
+    if (PLAN_READS.has(tool)) return;
+    this.emit('auto-allowed', { chatId, sessionId: sessionId || null, tool, ts: Date.now(), ...meta });
   }
 
   get(reqId) {
@@ -100,13 +112,15 @@ class Approvals extends EventEmitter {
       a.resolve({ behavior: 'allow', updatedInput: a.input, updatedPermissions: [{ type: 'setMode', mode, destination: 'session' }] });
     } else if (decision === 'always') {
       a.resolve({ behavior: 'allow', updatedInput: a.input, updatedPermissions: a.suggestions.map((s) => ({ ...s, destination: 'session' })) });
-    } else {
-      // NOTE: any other decision, including a missing or misspelt one, allows the tool call.
+    } else if (decision === 'allow') {
       a.resolve({ behavior: 'allow', updatedInput: a.input });
+    } else {
+      // A missing or misspelt decision fails closed.
+      a.resolve({ behavior: 'deny', message: `Unknown decision in Claude Dev Tool: ${decision}` });
     }
     return { ok: true };
   }
 }
 // ─────────────────────────────────────────────────────────
 
-module.exports = { Approvals, PLAN_MODES, PLAN_ASKS, planAutoAllow };
+module.exports = { Approvals, PLAN_MODES, PLAN_READS, PLAN_ASKS, planAutoAllow, approvalsConfig };

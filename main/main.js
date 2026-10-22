@@ -157,7 +157,7 @@ const notifier = new Notifier({
 });
 watcher.on('event', (ev) => notifier.onWatcherEvent(ev));
 
-const chats = new Chats();
+const chats = new Chats({ getConfig: () => config });
 const flutter = new Flutter();
 const mirror = new Mirror();
 const updates = new Updates();
@@ -203,7 +203,7 @@ life.wire(toPage);
 life.add('watcher', watcher, { stop: (x) => x.stop() });
 life.add('chats', chats, {
   stop: (x) => x.closeAll(),
-  events: { chat: 'chat:event', permission: 'chat:permission', 'permission-done': 'chat:permission-done' },
+  events: { chat: 'chat:event', permission: 'chat:permission', 'permission-done': 'chat:permission-done', 'auto-allowed': 'chat:auto-allowed' },
 });
 life.add('flutter', flutter, {
   stop: (x) => x.stopAll(),
