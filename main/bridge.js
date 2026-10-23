@@ -175,10 +175,11 @@ class Bridge extends EventEmitter {
     if (!(cfg.hosts || []).includes(host)) return none();
     const tool = p.tool_name;
     const input = p.tool_input && typeof p.tool_input === 'object' ? p.tool_input : {};
-    // With approvals.planAutoAllow on, a session in plan mode runs every tool without a card, except the
-    // plan approval and questions. Off (the default), the host's prompt comes here as a card as usual.
-    if (approvalsConfig(this.getConfig()).planAutoAllow && planAutoAllow(p.permission_mode, tool, true)) {
-      this.approvals.autoAllowed({ sessionId, tool, meta: { bridge: true, host, cwd: p.cwd || '', agentId: p.agent_id || null, agentType: p.agent_type || null } });
+    // A session in plan mode runs every read (files, web, MCP lookups, read-only shell) without a card;
+    // with approvals.planAutoAllow on, every tool except the plan approval and questions. Anything else
+    // comes here as a card as usual.
+    if (planAutoAllow(p.permission_mode, tool, approvalsConfig(this.getConfig()).planAutoAllow, input)) {
+      this.approvals.autoAllowed({ sessionId, tool, input, meta: { bridge: true, host, cwd: p.cwd || '', agentId: p.agent_id || null, agentType: p.agent_type || null } });
       return end(res, 200, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }));
     }
     // The same prompt posted again (the host retried) replaces the one still held.

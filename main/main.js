@@ -298,6 +298,8 @@ function registerIpc() {
   ipcMain.handle('folders:validate', (_e, p) => folders.validate(p));
   ipcMain.handle('folders:known', () => folders.known());
   ipcMain.handle('folders:exists', (_e, ps) => folders.exists(ps));
+  ipcMain.handle('folders:hide', (_e, p) => folders.hide(p));
+  ipcMain.handle('folders:unhide', (_e, p) => folders.unhide(p));
   ipcMain.handle('folders:open', (_e, p) => {
     const v = folders.validate(p);
     if (v.ok) shell.openPath(v.path);

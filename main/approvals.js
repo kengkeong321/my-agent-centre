@@ -7,14 +7,16 @@
 // 'auto-allowed' (a plan-mode tool call allowed with no card, for the activity log; see autoAllowed()).
 const { EventEmitter } = require('events');
 const { viewOf, sigOf } = require('./interpret');
+const { isReadAction } = require('./readonly');
 
 const PLAN_MODES = { 'plan-edits': 'acceptEdits', 'plan-ask': 'default', 'plan-bypass': 'bypassPermissions' };
-// Plan mode explores, so file reads need no card. With config.json approvals.planAutoAllow on, every
-// tool call in plan mode is allowed without a card, except the two that need the user's answer: the plan
-// approval and Claude's questions. Shared by app chats (claude.js) and bridged prompts (bridge.js).
+// Plan mode explores, so every read needs no card: file reads, web reads, MCP lookups and read-only shell
+// commands (main/readonly.js). With config.json approvals.planAutoAllow on, every tool call in plan mode
+// is allowed without a card, except the two that need the user's answer: the plan approval and Claude's
+// questions. Shared by app chats (claude.js) and bridged prompts (bridge.js).
 const PLAN_READS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
 const PLAN_ASKS = new Set(['ExitPlanMode', 'AskUserQuestion']);
-const planAutoAllow = (mode, tool, all = false) => mode === 'plan' && (all ? !PLAN_ASKS.has(tool) : PLAN_READS.has(tool));
+const planAutoAllow = (mode, tool, all = false, input = {}) => mode === 'plan' && !PLAN_ASKS.has(tool) && (all || isReadAction(tool, input));
 // The approvals block of the app config: { planAutoAllow } with its default.
 const approvalsConfig = (config) => ({ planAutoAllow: false, ...((config || {}).approvals || {}) });
 
@@ -53,9 +55,9 @@ class Approvals extends EventEmitter {
   }
 
   // Records a tool call allowed with no card because of approvals.planAutoAllow, so the page can log it.
-  // File reads are not reported: plan mode always allowed those.
-  autoAllowed({ sessionId, tool, chatId = null, meta = {} }) {
-    if (PLAN_READS.has(tool)) return;
+  // Reads are not reported: plan mode always allows those.
+  autoAllowed({ sessionId, tool, input = {}, chatId = null, meta = {} }) {
+    if (isReadAction(tool, input)) return;
     this.emit('auto-allowed', { chatId, sessionId: sessionId || null, tool, ts: Date.now(), ...meta });
   }
 

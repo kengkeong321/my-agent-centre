@@ -6,9 +6,13 @@ const { dialog } = require('electron');
 const { PROJECTS_ROOT, ignoreRegex } = require('./watcher');
 const { cwdIn } = require('./record-facts');
 
+// One spelling per folder: case and trailing slashes do not make a different folder on Windows.
+const folderKey = (p) => (typeof p === 'string' ? p.trim().toLowerCase().replace(/[\\/]+$/, '') : '');
+
 class Folders {
   constructor(userDir, getConfig) {
     this.recentPath = path.join(userDir, 'recent.json');
+    this.hiddenPath = path.join(userDir, 'hidden-folders.json');
     this.getConfig = getConfig;
     this.cwdCache = new Map();
   }
@@ -20,7 +24,9 @@ class Folders {
       properties: ['openDirectory'],
     });
     if (r.canceled || !r.filePaths.length) return null;
-    return this.validate(r.filePaths[0]);
+    const v = this.validate(r.filePaths[0]);
+    if (v.ok) this.unhide(v.path); // choosing a removed folder again brings it back to the list
+    return v;
   }
 
   validate(p) {
@@ -49,6 +55,35 @@ class Folders {
     try { return JSON.parse(fs.readFileSync(this.recentPath, 'utf8')).filter((x) => typeof x === 'string'); } catch { return []; }
   }
 
+  // Folders the user removed from the quick list. Stored as keys (lower case, no trailing slash), so a
+  // folder stays removed whichever list (recent, config, has sessions) would have offered it. Removing
+  // never touches the config repos or the transcripts; choosing the folder again un-removes it.
+  hidden() {
+    try { return new Set(JSON.parse(fs.readFileSync(this.hiddenPath, 'utf8')).filter((x) => typeof x === 'string')); } catch { return new Set(); }
+  }
+
+  saveHidden(set) {
+    fs.mkdirSync(path.dirname(this.hiddenPath), { recursive: true });
+    fs.writeFileSync(this.hiddenPath, JSON.stringify([...set].sort(), null, 2));
+  }
+
+  hide(p) {
+    const key = folderKey(p);
+    if (!key) return { ok: false, error: 'No folder given.' };
+    const set = this.hidden();
+    set.add(key);
+    try { this.saveHidden(set); } catch (e) { return { ok: false, error: `Could not save the folder list: ${e.message}` }; }
+    return { ok: true };
+  }
+
+  unhide(p) {
+    const key = folderKey(p);
+    const set = this.hidden();
+    if (!key || !set.delete(key)) return { ok: true };
+    try { this.saveHidden(set); } catch (e) { return { ok: false, error: `Could not save the folder list: ${e.message}` }; }
+    return { ok: true };
+  }
+
   // A transcript folder name loses information (every ':' '\' '/' becomes '-'), so read the real
   // cwd out of the newest transcript instead of decoding the name.
   cwdOfProjectDir(dirName) {
@@ -74,11 +109,11 @@ class Folders {
   }
 
   known() {
-    const seen = new Set();
+    const seen = this.hidden(); // a removed folder counts as already listed, so no source adds it back
     const out = [];
     const add = (p, name, kind) => {
       if (!p) return;
-      const key = p.toLowerCase().replace(/[\\/]+$/, '');
+      const key = folderKey(p);
       if (seen.has(key)) return;
       seen.add(key);
       out.push({ path: p, name: name || path.basename(p), kind, exists: fs.existsSync(p) });

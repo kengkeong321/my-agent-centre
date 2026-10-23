@@ -43,7 +43,7 @@
   },
 
   "_bridgeHelp": "Approvals bridge: answer VS Code / terminal permission prompts in this app (Settings switch; it writes one PermissionRequest hook into ~/.claude/settings.json). port = the local port Claude Code posts prompts to (restart after changing), hosts = which hosts to take prompts from (vscode, cli, sdk, other), holdSeconds = 0 holds a prompt until answered, else hands it back to the host after that many seconds, hookTimeoutSeconds = the timeout written into the hook, keepAliveMs = how often a held request is kept alive.",
-  "_approvalsHelp": "planAutoAllow = in plan mode, allow every tool call (Bash, Edit, Write, MCP, WebFetch…) with no card, except the plan approval and Claude's questions. It covers chats run here and, with the approvals bridge on, every VS Code and terminal session on this computer; each one is logged as Auto-allowed. Off (the default), plan mode only skips the card for file reads in chats run here.",
+  "_approvalsHelp": "Plan mode always runs reads with no card: file reads (any folder), WebFetch / WebSearch, MCP get / list / search / read tools and read-only shell commands (git status / log / diff, grep, cat, ls, Get-Content, Select-String...). This covers chats run here and, with the approvals bridge on, every VS Code and terminal session on this computer. planAutoAllow = in plan mode, also allow every other tool call (Bash, Edit, Write, MCP...) with no card, except the plan approval and Claude's questions; each one is logged as Auto-allowed. Off (the default), those still show a card.",
   "approvals": {
     "planAutoAllow": false
   },

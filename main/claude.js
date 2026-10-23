@@ -629,11 +629,11 @@ class Chats extends EventEmitter {
 
   // The SDK's canUseTool for chats this app runs.
   ask(chat, tool, input, o) {
-    // Plan mode: file reads run without a prompt; with approvals.planAutoAllow on, every tool does except
-    // the plan approval and questions (approvals.js).
+    // Plan mode: reads (files, web, MCP lookups, read-only shell) run without a prompt; with
+    // approvals.planAutoAllow on, every tool does except the plan approval and questions (approvals.js).
     const all = approvalsConfig(this.getConfig()).planAutoAllow;
-    if (planAutoAllow(chat.mode, tool, all)) {
-      if (all) this.approvals.autoAllowed({ chatId: chat.id, sessionId: chat.sessionId, tool });
+    if (planAutoAllow(chat.mode, tool, all, input)) {
+      if (all) this.approvals.autoAllowed({ chatId: chat.id, sessionId: chat.sessionId, tool, input });
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     }
     return new Promise((resolve) => {

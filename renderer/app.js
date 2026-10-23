@@ -5335,6 +5335,7 @@
   // A folder chosen in the title-bar picker: a window on "All projects" takes it; a window that already
   // shows a folder opens the new one in its own window; a window already on it comes to the front.
   async function chooseFolder(p) {
+    window.stage.folders.unhide(p); // a folder removed from the list comes back once chosen again
     if (S.project && normPath(S.project) === normPath(p)) { closeMenus(); return; }
     const r = await window.stage.window.openFolder(p, { inPlace: !S.project });
     if (!r || !r.ok) { showBanner((r && r.error) || 'Could not open the folder.'); return; }
@@ -5352,11 +5353,29 @@
     list.replaceChildren(el('div', { class: 'small muted', style: 'padding:6px 9px', text: 'Loading…' }));
     S.known = await window.stage.folders.known();
     const kindLabel = { recent: 'recent', repo: 'config', claude: 'has sessions' };
-    list.replaceChildren(...S.known.filter((k) => k.exists).map((k) => el('button', {
-      class: `menu-item${S.project && normPath(S.project) === normPath(k.path) ? ' active' : ''}`,
-      title: k.path,
-      onclick: () => chooseFolder(k.path),
-    }, el('span', { class: 'grow' }, el('span', { text: k.name }), el('span', { class: 'sub', text: k.path })), el('span', { class: 'tag', text: kindLabel[k.kind] || k.kind }))));
+    // Each row has a × that removes the folder from this list (main/folders.js hide). Config repos and
+    // transcripts stay as they are; pasting or choosing the folder again puts it back.
+    const remove = async (e, k, row) => {
+      e.stopPropagation();
+      const r = await window.stage.folders.hide(k.path);
+      if (!r || !r.ok) { $('#pathError').style.color = ''; setText($('#pathError'), (r && r.error) || 'Could not remove the folder.'); return; }
+      S.known = S.known.filter((x) => x !== k);
+      row.remove();
+      if (!list.children.length) list.replaceChildren(el('div', { class: 'small muted', style: 'padding:6px 9px', text: 'No folders. Paste a path or choose one above.' }));
+    };
+    const rows = S.known.filter((k) => k.exists).map((k) => {
+      const row = el('div', { class: 'known-row' });
+      row.append(
+        el('button', {
+          class: `menu-item${S.project && normPath(S.project) === normPath(k.path) ? ' active' : ''}`,
+          title: k.path,
+          onclick: () => chooseFolder(k.path),
+        }, el('span', { class: 'grow' }, el('span', { text: k.name }), el('span', { class: 'sub', text: k.path })), el('span', { class: 'tag', text: kindLabel[k.kind] || k.kind })),
+        el('button', { class: 'known-x', type: 'button', title: 'Remove from this list', 'aria-label': `Remove ${k.name} from this list`, text: '×', onclick: (e) => remove(e, k, row) }),
+      );
+      return row;
+    });
+    list.replaceChildren(...(rows.length ? rows : [el('div', { class: 'small muted', style: 'padding:6px 9px', text: 'No folders. Paste a path or choose one above.' })]));
   }
 
   function closeMenus() {

@@ -344,10 +344,14 @@ test('Bridge release, onToolResult and onInterrupted work through Approvals', ()
 // ─────────────────────────────────────────────────────────
 
 // ───── Plan mode auto-allow ────────────────────────────────────────────────────
-test('planAutoAllow: file reads only, or with all every tool except the plan approval and questions', () => {
+test('planAutoAllow: reads only, or with all every tool except the plan approval and questions', () => {
   const { planAutoAllow } = require('../main/approvals');
-  for (const tool of ['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']) assert.equal(planAutoAllow('plan', tool), true, tool);
-  for (const tool of ['Bash', 'Edit', 'Write', 'WebFetch', 'mcp__x__y', 'ExitPlanMode', 'AskUserQuestion']) assert.equal(planAutoAllow('plan', tool), false, tool);
+  for (const tool of ['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'WebFetch', 'WebSearch', 'mcp__x__get_y', 'mcp__x__list-things']) assert.equal(planAutoAllow('plan', tool), true, tool);
+  for (const tool of ['Bash', 'Edit', 'Write', 'mcp__x__y', 'mcp__x__create_y', 'ExitPlanMode', 'AskUserQuestion']) assert.equal(planAutoAllow('plan', tool), false, tool);
+  assert.equal(planAutoAllow('plan', 'Bash', false, { command: 'git log --oneline -5' }), true, 'read-only Bash');
+  assert.equal(planAutoAllow('plan', 'PowerShell', false, { command: 'Get-Content a.txt | Select-Object -First 5' }), true, 'read-only PowerShell');
+  assert.equal(planAutoAllow('plan', 'Bash', false, { command: 'rm -rf build' }), false, 'writing Bash');
+  assert.equal(planAutoAllow('default', 'Bash', false, { command: 'git status' }), false, 'reads outside plan mode');
   for (const tool of ['Bash', 'Edit', 'Write', 'Read', 'WebFetch', 'mcp__x__y']) assert.equal(planAutoAllow('plan', tool, true), true, tool);
   for (const tool of ['ExitPlanMode', 'AskUserQuestion']) assert.equal(planAutoAllow('plan', tool, true), false, tool);
   for (const mode of ['default', 'acceptEdits', 'bypassPermissions', null, undefined]) {
@@ -399,7 +403,7 @@ test('Chats.ask with planAutoAllow on allows Bash with no card and logs it, but 
   assert.deepEqual(shown, ['ExitPlanMode', 'AskUserQuestion', 'Bash']);
 });
 
-test('Bridge by default holds a plan-mode Bash prompt as a card', () => {
+test('Bridge by default holds a plan-mode Bash prompt that writes as a card', () => {
   const { Bridge } = require('../main/bridge');
   const ap = new Approvals();
   const auto = [];
@@ -407,8 +411,36 @@ test('Bridge by default holds a plan-mode Bash prompt as a card', () => {
   const bridge = new Bridge({ userDir: require('os').tmpdir(), chats: { approvals: ap, bySession: () => null }, getConfig: () => ({}), version: 't' });
   const req = { headers: { 'x-claude-entrypoint': 'claude-vscode' } };
   const res = { body: null, writeHead() {}, flushHeaders() {}, write() {}, on() {}, end(b) { res.body = b; } };
-  bridge.ask(req, res, { hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: {}, session_id: 's1', permission_mode: 'plan' });
+  bridge.ask(req, res, { hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'python x.py' }, session_id: 's1', permission_mode: 'plan' });
   assert.equal(res.body, null);
+  assert.deepEqual(ap.list().map(([, x]) => x.tool), ['Bash']);
+  assert.deepEqual(auto, []);
+  for (const [id] of ap.list()) bridge.release(id);
+  for (const h of bridge.holds.values()) bridge.clear(h);
+});
+
+test('Bridge by default allows plan-mode reads straight away with no card or log', () => {
+  const { Bridge } = require('../main/bridge');
+  const ap = new Approvals();
+  const auto = [];
+  ap.on('auto-allowed', (x) => auto.push(x.tool));
+  const bridge = new Bridge({ userDir: require('os').tmpdir(), chats: { approvals: ap, bySession: () => null }, getConfig: () => ({}), version: 't' });
+  const req = { headers: { 'x-claude-entrypoint': 'claude-vscode' } };
+  const fakeRes = () => { const r = { body: null, writeHead() {}, flushHeaders() {}, write() {}, on() {}, end(b) { r.body = b; } }; return r; };
+  const allow = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } };
+  for (const [tool, input] of [
+    ['Read', { file_path: 'C:\\Users\\x\\.claude\\agents\\a.md' }],
+    ['Bash', { command: 'cd "/c/x" && git diff --stat && grep -n foo a.js | head -5' }],
+    ['PowerShell', { command: 'Get-ChildItem -Recurse *.js | Select-String plan' }],
+    ['WebFetch', { url: 'https://example.com' }],
+  ]) {
+    const res = fakeRes();
+    bridge.ask(req, res, { hook_event_name: 'PermissionRequest', tool_name: tool, tool_input: input, session_id: 's1', permission_mode: 'plan' });
+    assert.deepEqual(JSON.parse(res.body), allow, tool);
+  }
+  const res = fakeRes();
+  bridge.ask(req, res, { hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'git status' }, session_id: 's1', permission_mode: 'default' });
+  assert.equal(res.body, null, 'outside plan mode a read still shows a card');
   assert.deepEqual(ap.list().map(([, x]) => x.tool), ['Bash']);
   assert.deepEqual(auto, []);
   for (const [id] of ap.list()) bridge.release(id);
