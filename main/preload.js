@@ -64,6 +64,7 @@ contextBridge.exposeInMainWorld('stage', {
     pick: call('folders:pick'),
     validate: call('folders:validate'),
     known: call('folders:known'),
+    exists: call('folders:exists'),
     open: call('folders:open'),
   },
   // A folder chosen in the title-bar picker opens in its own window (main.js "Folder windows").

@@ -1855,6 +1855,11 @@
 
   // Folders that watched sessions ran in, most recently active first, without the one already shown.
   function recentFolders() { return SessionModel.recentFolders(S.sessions, C.newFor); }
+  // Only the folders still on disk: one deleted or moved since its sessions ran is left out.
+  async function liveFolders(list) {
+    const ok = await window.stage.folders.exists(list.map((f) => f.path)).catch(() => null);
+    return ok ? list.filter((_f, i) => ok[i]) : list;
+  }
 
   function chooseRecent(p) {
     openNewIn(p); // window:openFolder validates the folder
@@ -1869,11 +1874,13 @@
 
   // The quick list under the buttons: the newest few folders, and More… for the rest. Rebuilt in place
   // only when the folder order changes, so the hint and focus are untouched.
-  function renderRecentList(box) {
-    const list = recentFolders();
-    const sig = list.map((f) => f.path).join('|');
+  async function renderRecentList(box) {
+    const all = recentFolders();
+    const sig = all.map((f) => f.path).join('|');
     if (box._sig === sig) return;
     box._sig = sig;
+    const list = await liveFolders(all);
+    if (box._sig !== sig) return; // a newer render started while the folders were checked
     if (!list.length) { box.replaceChildren(); return; }
     box.replaceChildren(el('div', { class: 'small muted label', text: 'Recent folders' }),
       ...list.slice(0, RECENT_SHOWN).map((f) => recentRow(f)),
@@ -1881,12 +1888,13 @@
   }
 
   // Every recent folder in a modal; a row starts the new session there. Escape or a click outside closes.
-  function openRecentFolders() {
+  async function openRecentFolders() {
+    const list = await liveFolders(recentFolders());
     UI.sheet({
       title: 'Recent folders', cls: 'recent-sheet', build: (finish) => {
         const close = () => finish(null);
         return {
-          body: [el('div', { class: 'list' }, ...recentFolders().map((f) => recentRow(f, close)))],
+          body: [el('div', { class: 'list' }, ...list.map((f) => recentRow(f, close)))],
           buttons: [el('button', { class: 'btn', onclick: close }, 'Close')],
           focus: (box) => box.querySelector('.menu-item'),
         };
@@ -2923,9 +2931,12 @@
       const s = sessionOf(other[0].sessionId);
       const where = (s && (s.title || baseName(s.project))) || (other[0].cwd && baseName(other[0].cwd)) || 'another session';
       setText(u.other, `${other.length} approval${other.length > 1 ? 's' : ''} waiting in ${where} →`);
+      // select() ignores a session from another folder, so go through showSessionWindow: it brings up
+      // the window already on that folder (or opens one) and selects the session there.
       u.other.onclick = () => {
         const x = sessionOf(other[0].sessionId);
-        if (x) select(x.key);
+        if (x) { showSessionWindow(x); return; }
+        if (other[0].cwd) window.stage.window.openFolder(other[0].cwd); // a bridge prompt whose session is not listed yet
       };
     }
   }
@@ -5341,9 +5352,9 @@
     list.replaceChildren(el('div', { class: 'small muted', style: 'padding:6px 9px', text: 'Loading…' }));
     S.known = await window.stage.folders.known();
     const kindLabel = { recent: 'recent', repo: 'config', claude: 'has sessions' };
-    list.replaceChildren(...S.known.map((k) => el('button', {
+    list.replaceChildren(...S.known.filter((k) => k.exists).map((k) => el('button', {
       class: `menu-item${S.project && normPath(S.project) === normPath(k.path) ? ' active' : ''}`,
-      disabled: !k.exists, title: k.exists ? k.path : 'Folder not found',
+      title: k.path,
       onclick: () => chooseFolder(k.path),
     }, el('span', { class: 'grow' }, el('span', { text: k.name }), el('span', { class: 'sub', text: k.path })), el('span', { class: 'tag', text: kindLabel[k.kind] || k.kind }))));
   }

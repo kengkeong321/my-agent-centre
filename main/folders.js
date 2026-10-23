@@ -35,6 +35,16 @@ class Folders {
     }
   }
 
+  // Which of these paths are folders that exist now: one boolean per path, in order. Lets a list built
+  // from session history (renderer) leave out folders that were deleted or moved.
+  async exists(paths) {
+    const list = Array.isArray(paths) ? paths : [];
+    return Promise.all(list.map(async (p) => {
+      if (typeof p !== 'string' || !p) return false;
+      try { return (await fs.promises.stat(p)).isDirectory(); } catch { return false; }
+    }));
+  }
+
   recent() {
     try { return JSON.parse(fs.readFileSync(this.recentPath, 'utf8')).filter((x) => typeof x === 'string'); } catch { return []; }
   }

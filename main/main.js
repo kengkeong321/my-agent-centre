@@ -297,6 +297,7 @@ function registerIpc() {
   ipcMain.handle('folders:pick', (e, def) => folders.pick(BrowserWindow.fromWebContents(e.sender) || win, def));
   ipcMain.handle('folders:validate', (_e, p) => folders.validate(p));
   ipcMain.handle('folders:known', () => folders.known());
+  ipcMain.handle('folders:exists', (_e, ps) => folders.exists(ps));
   ipcMain.handle('folders:open', (_e, p) => {
     const v = folders.validate(p);
     if (v.ok) shell.openPath(v.path);
