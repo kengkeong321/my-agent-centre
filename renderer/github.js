@@ -1960,11 +1960,26 @@ window.GitHubTab = function install(app) {
     }
     const push = force || op === 'push';
     const tags = push ? ghTagsPending() : [];
-    const r = await ghOp(push ? 'push' : op, () => (push ? window.stage.git.push(G.cur, { tags, force }) : window.stage.git[op](G.cur)), { quiet: (x) => x.rejected || x.conflict });
+    // A plain push the remote rejects for having commits we lack pulls them in and pushes again,
+    // unless this branch was rewritten here (then only Force push is right) or the pull stops.
+    let pulled = false;
+    const r = await ghOp(push ? 'push' : op, async () => {
+      if (!push) return window.stage.git[op](G.cur);
+      const repo = G.cur;
+      const p1 = await window.stage.git.push(repo, { tags, force });
+      if (p1.ok || !p1.rejected || force || (branch && ghForceHas(branch))) return p1;
+      G.busy = 'pull'; G.progress = ''; ghRender();
+      const pl = await window.stage.git.pull(repo);
+      if (!pl.ok) return { ...pl, pullFailed: true };
+      pulled = true;
+      G.busy = 'push'; G.progress = ''; ghRender();
+      return window.stage.git.push(repo, { tags, force });
+    }, { quiet: (x) => x.rejected || x.conflict });
     if (!r) return;
-    if (r.ok && push) { ghTagsDone(r.tags || []); if (force && branch) ghForceClear(branch); ghRender(); ghCiNeed(true); }
+    if (r.ok && push) { ghTagsDone(r.tags || []); if (force && branch) ghForceClear(branch); ghRender(); ghCiNeed(true); if (pulled) ghSay('Pulled the remote\'s new commits, then pushed.'); }
     if (r.rejected && branch && ghForceHas(branch) && !force) ghSay('The push was rejected: this branch was rewritten here. Use Force push to replace the remote\'s history.', true);
-    else if (r.rejected) ghSay('The push was rejected: the remote has commits you do not have yet. Pull first, then push.', true);
+    else if (r.rejected) ghSay('The push was rejected again: the remote moved while pulling. Press Push to retry.', true);
+    else if (r.conflict && r.pullFailed) { ghSetView('changes'); ghSay('Pulled before pushing, but the merge has conflicts. Resolve them, commit, then push.', true); }
     else if (r.conflict) ghSetView('changes');
     else if (r.ok && r.published) ghSay(`Published ${G.info && G.info.branch ? G.info.branch : 'the branch'}.`);
   }
