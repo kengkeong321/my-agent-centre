@@ -5308,7 +5308,11 @@
     xt.onData((d) => {
       if (p.exited) { if (p.kind === 'cli') cliClose(p.key); else termKill(p); return; } // any key closes a pane whose shell has ended
       if (!p.id) return;
-      if (d === '\r' && p.kind !== 'cli' && termClaude(p)) return; // `claude` opens in a middle tab instead
+      if (p.kind !== 'cli') {
+        if (p.held) { p.held.push(d); return; } // keys typed while an Enter waits for its line's echo
+        if (d === '\r' && termEnter(p)) return; // `claude` opens in a middle tab instead
+        p.typedAt = performance.now();
+      }
       window.stage.terminal.write(p.id, d);
     });
     xt.onResize(({ cols, rows }) => { if (p.id) window.stage.terminal.resize(p.id, cols, rows); });
@@ -5449,6 +5453,7 @@
   function termKill(p) {
     if (!p || !p.group) return;
     const g = p.group;
+    p.held = null; // an Enter waiting for its echo has nowhere to go
     const hadFocus = p.host.contains(document.activeElement);
     if (p.id) { window.stage.terminal.kill(p.id); T.byId.delete(p.id); T.early.delete(p.id); }
     if (p.ro) p.ro.disconnect();
@@ -5483,7 +5488,7 @@
 
   function onTermData({ id, data }) {
     const p = T.byId.get(id);
-    if (p) p.xt.write(data);
+    if (p) p.xt.write(data, () => { p.parsedAt = performance.now(); }); // on screen now (termEnter waits for it)
     else T.early.set(id, (T.early.get(id) || '') + data);
   }
   // A shell that ended by itself (exit, or it crashed): exit code 0 closes its pane, as VS Code does;
@@ -5564,6 +5569,29 @@
     if (!hit) return false;
     window.stage.terminal.write(p.id, '\x03');
     cliOpen(hit.line, hit.cwd || p.cwd);
+    return true;
+  }
+  // termClaude reads the shell's echo, so an Enter typed before the last letters are echoed sees
+  // `claud` and would run Claude in the bottom pane. When a keystroke's echo is still in flight, the
+  // Enter (and any keys after it) waits until output is on screen and quiet for 15 ms, 200 ms at
+  // most, then the line is checked again. Returns true when it took the Enter.
+  function termEnter(p) {
+    if (termClaude(p)) return true;
+    if (!(p.typedAt > (p.parsedAt || 0))) return false; // echo is up to date: an ordinary Enter
+    p.held = ['\r'];
+    const t0 = performance.now();
+    const settle = () => {
+      if (!p.held) return; // pane killed meanwhile
+      const now = performance.now();
+      const echoed = p.parsedAt > p.typedAt && now - p.parsedAt >= 15;
+      if (!echoed && now - t0 < 200) { setTimeout(settle, 10); return; }
+      const held = p.held;
+      p.held = null;
+      if (!termLive(p) || !p.id) return;
+      if (termClaude(p)) return; // keys typed after that Enter belonged to Claude's startup; drop them
+      window.stage.terminal.write(p.id, held.join(''));
+    };
+    setTimeout(settle, 10);
     return true;
   }
 
