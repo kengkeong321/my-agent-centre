@@ -3498,7 +3498,7 @@
   // Mirror opens the selected Android device in a scrcpy window.
   const F = {
     on: false, detect: new Map(), detectAt: new Map(), known: null, knownAt: 0, knownLoading: false, logs: new Map(), running: new Map(), logsOn: new Set(), exit: new Map(), runOn: new Map(),
-    mirrors: new Set(), devices: null, loadingDevices: false, view: store.get('flutterView', 'run'), ui: null,
+    mirrors: new Set(), mirrorRestart: new Map(), devices: null, loadingDevices: false, view: store.get('flutterView', 'run'), ui: null,
     // normPath -> the folder as main named it, so a running folder stays in the folder menu.
     paths: new Map(),
     // Live device detection (flutterSync): on while the panel is on screen for a Flutter folder.
@@ -3648,8 +3648,15 @@
       const r = await window.stage.mirror.start({ deviceId: d.id, name: d.name, audio: u.sound.value });
       if (!r.ok) { setView('run'); appendLog(u.cwd, `\n${r.error}\n`, 'run'); activate('flutter'); }
     });
-    // Where the mirrored phone's sound plays. scrcpy cannot switch it live, so it applies on the next Mirror.
-    u.sound = el('select', { 'aria-label': 'Mirror sound', onchange: () => store.set('mirrorAudio', u.sound.value) },
+    // Where the mirrored phone's sound plays. scrcpy cannot switch it live, so a change while mirroring
+    // closes the mirror and reopens it with the new setting (onMirrorState does the reopen).
+    u.sound = el('select', { 'aria-label': 'Mirror sound', onchange: () => {
+      store.set('mirrorAudio', u.sound.value);
+      const d = device();
+      if (!d || !F.mirrors.has(d.id)) return;
+      F.mirrorRestart.set(d.id, { name: d.name, audio: u.sound.value });
+      window.stage.mirror.stop(d.id);
+    } },
       el('option', { value: 'phone', title: 'Sound stays on the phone' }, '🔈 Sound: phone'),
       el('option', { value: 'pc', title: 'Sound plays on this PC only' }, '🔊 Sound: PC'),
       el('option', { value: 'both', title: 'Sound plays on the phone and this PC (Android 13+)' }, '🔊 Sound: both'));
@@ -3707,8 +3714,8 @@
     setText(u.mirror, mirroring ? '■ Stop mirror' : '📱 Mirror');
     toggle(u.mirror, 'danger', mirroring);
     u.mirror.title = android || mirroring ? (mirroring ? 'Close the mirror window' : 'Show this phone’s screen in a window (scrcpy)') : 'Mirroring works for Android devices only';
-    u.sound.disabled = !android || mirroring;
-    u.sound.title = mirroring ? 'Stop the mirror to change where its sound plays' : 'Where the phone’s sound plays while mirroring. Takes effect on the next Mirror.';
+    u.sound.disabled = !android && !mirroring;
+    u.sound.title = mirroring ? 'Where the phone’s sound plays. Changing it reopens the mirror window.' : 'Where the phone’s sound plays while mirroring. Takes effect on the next Mirror.';
     let pill = u.ok ? 'Idle' : 'Cannot run here';
     let cls = '';
     if (running === 'run') { pill = `Running on ${F.runOn.get(u.k) || 'device'}`; cls = 'run'; }
@@ -3817,8 +3824,17 @@
     if (!running) devicesAgain(); // a device change seen during the run
   }
 
-  function onMirrorState({ deviceId, running, error }) {
+  async function onMirrorState({ deviceId, running, error }) {
     if (running) F.mirrors.add(deviceId); else F.mirrors.delete(deviceId);
+    // A Sound change while mirroring stopped this mirror on purpose: reopen it with the new setting.
+    const again = !running && F.mirrorRestart.get(deviceId);
+    if (again) {
+      F.mirrorRestart.delete(deviceId);
+      updateFlutter();
+      const r = await window.stage.mirror.start({ deviceId, name: again.name, audio: again.audio });
+      if (!r.ok && F.ui) { appendLog(F.ui.cwd, `\n${r.error}\n`, 'run'); setView('run'); activate('flutter'); }
+      return;
+    }
     if (error && F.ui) { appendLog(F.ui.cwd, `\n[mirror] ${error}\n`, 'run'); setView('run'); activate('flutter'); }
     updateFlutter();
   }
