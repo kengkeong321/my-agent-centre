@@ -528,3 +528,42 @@ test('mergeSessionFacts: non-empty fields win, empty ones never clear, the later
   assert.equal(SM.mergeSessionFacts({}, {}, undefined), 0);
 });
 // ─────────────────────────────────────────────────────────
+
+// ───── nextChange: when the page must re-render with no new event ────────────────────────────────────
+test('nextChange: the first moment display() flips for a quiet agent, Infinity when nothing will', () => {
+  const run = agent({ ts: T - 5 * SEC });
+  assert.equal(SM.nextChange(ctx(), new Map([['a', session({}, run)]])), T - 5 * SEC + 20 * SEC + 1);
+  // Already "Quiet": next it goes Asleep.
+  const quiet = agent({ ts: T - 60 * SEC });
+  assert.equal(SM.nextChange(ctx(), new Map([['a', session({}, quiet)]])), T - 60 * SEC + 30 * MIN + 1);
+  const think = agent({ state: 'thinking', ts: T - 5 * SEC });
+  assert.equal(SM.nextChange(ctx(), new Map([['a', session({}, think)]])), T - 5 * SEC + 30 * MIN + 1);
+  const asleep = agent({ ts: T - 31 * MIN });
+  const done = agent({ id: 'x', state: 'done', ts: T });
+  assert.equal(SM.nextChange(ctx(), new Map([['a', session({}, asleep, done)]])), Infinity);
+  // A prompt held for the agent keeps it "needs you" however long it waits.
+  const held = agent({ state: 'needs-you', ts: T - 5 * SEC });
+  const asks = asksOf({ sessionId: 's1', agentId: 'main', tool: 'Bash' });
+  assert.equal(SM.nextChange(ctx({ asks }), new Map([['a', session({}, held)]])), Infinity);
+  assert.equal(SM.nextChange(ctx(), new Map([['a', session({}, held)]])), T - 5 * SEC + 30 * MIN + 1);
+});
+
+test('nextChange agrees with display(): nothing flips before it, something flips at it', () => {
+  const agents = [
+    agent({ id: 'a', ts: T - 3 * SEC }), agent({ id: 'b', ts: T - 25 * SEC, tool: 'Bash' }),
+    agent({ id: 'c', state: 'thinking', ts: T - 10 * MIN }), agent({ id: 'd', state: 'needs-you', ts: T - 29 * MIN }),
+    agent({ id: 'e', state: 'done', ts: T - 1 * SEC }),
+  ];
+  const s = session({}, ...agents);
+  const all = new Map([['s', s]]);
+  const view = (now) => agents.map((a) => SM.display(ctx({ now }), s, a));
+  let now = T;
+  for (let step = 0; step < 6; step++) {
+    const next = SM.nextChange(ctx({ now }), all);
+    if (next === Infinity) break;
+    assert.deepEqual(view(next - 1), view(now), `no flip before ${next - T}`);
+    assert.notDeepEqual(view(next), view(now), `a flip at ${next - T}`);
+    now = next;
+  }
+});
+// ─────────────────────────────────────────────────────────

@@ -1,7 +1,7 @@
 // Keeps an eye on the Claude VS Code extension: the newest stable version on the Marketplace versus
 // the newest one installed, and an upgrade through VS Code's own CLI. Chats pick the highest installed
 // version on their next start (resolveClaude), so an upgrade needs no restart of this app.
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const { EventEmitter } = require('events');
 const { fromExtensions, cmpVersion } = require('./claude');
 const { findCode } = require('./vscode');
@@ -12,9 +12,19 @@ const GALLERY = 'https://marketplace.visualstudio.com/_apis/public/gallery/exten
 const LATEST_TTL_MS = 30 * 60 * 1000;
 const POLL_MS = 6 * 60 * 60 * 1000;
 const FOCUS_RECHECK_MS = 60 * 60 * 1000;
+// `code --install-extension` can hang (a stuck download, a locked extension folder). Past this it is
+// stopped, so `running` cannot stay true and block every later upgrade.
+const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 
 // Node's fetch, not Electron's net.fetch: the Marketplace answers net.fetch's Chromium request with 403.
 const httpFetch = (url, opts) => fetch(url, opts);
+
+// With `shell: true` the child is the cmd.exe wrapper; killing only it leaves code.cmd's process running.
+function killTree(child) {
+  if (!child || child.exitCode !== null) return;
+  if (process.platform === 'win32') execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+  else child.kill('SIGTERM');
+}
 
 class Updates extends EventEmitter {
   constructor() {
@@ -25,6 +35,7 @@ class Updates extends EventEmitter {
     this.lastInstalled = null;
     this.timer = null;
     this.running = false;
+    this.child = null; // the running `code --install-extension`, so stop() can end it
   }
 
   // CAS_FAKE_INSTALLED (dev aid) pretends an older version is installed, to show the update UI.
@@ -99,7 +110,10 @@ class Updates extends EventEmitter {
     else if (this.installed() !== this.lastInstalled) this.poll(false);
   }
 
-  stop() { clearInterval(this.timer); }
+  stop() {
+    clearInterval(this.timer);
+    if (this.child) killTree(this.child);
+  }
 
   upgrade() {
     if (this.running) return Promise.resolve({ ok: false, error: 'An upgrade is already running.' });
@@ -111,6 +125,21 @@ class Updates extends EventEmitter {
       // Fixed arguments; code.cmd needs a shell to start on Windows.
       const cmd = `"${code}" --install-extension ${EXTENSION} --force`;
       const child = spawn(cmd, { shell: true, windowsHide: true });
+      this.child = child;
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return false;
+        settled = true;
+        clearTimeout(deadline);
+        this.running = false;
+        if (this.child === child) this.child = null;
+        resolve(result);
+        return true;
+      };
+      const deadline = setTimeout(() => {
+        killTree(child);
+        finish({ ok: false, error: `The VS Code CLI did not finish within ${INSTALL_TIMEOUT_MS / 60000} minutes and was stopped.` });
+      }, INSTALL_TIMEOUT_MS);
       let tail = '';
       const out = (d) => {
         const text = d.toString();
@@ -119,16 +148,19 @@ class Updates extends EventEmitter {
       };
       child.stdout.on('data', out);
       child.stderr.on('data', out);
-      child.on('error', (e) => { this.running = false; resolve({ ok: false, error: e.message }); });
+      child.on('error', (e) => finish({ ok: false, error: e.message }));
       child.on('close', async (codeNum) => {
-        this.running = false;
-        const to = this.installed();
+        if (settled) return; // already answered: the deadline stopped it
         if (codeNum) {
-          resolve({ ok: false, error: tail.trim().split(/\r?\n/).slice(-4).join('\n') || `The VS Code CLI exited with code ${codeNum}.` });
+          finish({ ok: false, error: tail.trim().split(/\r?\n/).slice(-4).join('\n') || `The VS Code CLI exited with code ${codeNum}.` });
           return;
         }
+        const to = this.installed();
+        clearTimeout(deadline);
+        this.running = false;
+        if (this.child === child) this.child = null;
         await this.poll(false);
-        resolve({ ok: true, from, to });
+        finish({ ok: true, from, to });
       });
     });
   }

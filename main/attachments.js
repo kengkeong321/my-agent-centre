@@ -4,19 +4,12 @@
 // file as a path (see Chats.content in claude.js).
 const fs = require('fs');
 const path = require('path');
+const FileTypes = require('../renderer/lib/file-types'); // the extension -> MIME map, shared with the page
 
 const KEEP_DAYS = 14;
 const MAX_BYTES = 200 * 1024 * 1024;
 const IMAGE_VIEW_MAX = 25 * 1024 * 1024;
-const TYPES = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml',
-  pdf: 'application/pdf', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', avi: 'video/x-msvideo',
-  mp3: 'audio/mpeg', wav: 'audio/wav', txt: 'text/plain', md: 'text/markdown', json: 'application/json', csv: 'text/csv',
-  zip: 'application/zip', apk: 'application/vnd.android.package-archive',
-};
-const EXT_OF = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'video/mp4': 'mp4', 'application/pdf': 'pdf' };
-
-const typeOf = (p) => TYPES[path.extname(p).slice(1).toLowerCase()] || 'application/octet-stream';
+const typeOf = (p) => FileTypes.mimeOf(p) || 'application/octet-stream';
 const day = (d = new Date()) => d.toISOString().slice(0, 10);
 
 class Attachments {
@@ -29,11 +22,19 @@ class Attachments {
     if (!buf.length) return { ok: false, error: 'The pasted item was empty.' };
     if (buf.length > MAX_BYTES) return { ok: false, error: 'That item is larger than 200 MB.' };
     let safe = String(name || '').replace(/[^\w.\- ]+/g, '_').trim().slice(0, 80);
-    if (!safe || !path.extname(safe)) safe = `${safe || 'pasted'}.${EXT_OF[type] || 'bin'}`;
+    if (!safe || !path.extname(safe)) safe = `${safe || 'pasted'}.${FileTypes.extFor(type) || 'bin'}`;
     const dir = path.join(this.root, day());
     fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${new Date().toTimeString().slice(0, 8).replace(/:/g, '')}-${safe}`);
-    fs.writeFileSync(file, buf);
+    // HHMMSS-name; two pastes with one name in the same second get -2, -3… and never overwrite each other
+    // (the 'wx' flag fails on an existing file, so two saves at once cannot both take one name).
+    const stem = `${new Date().toTimeString().slice(0, 8).replace(/:/g, '')}-${safe}`;
+    const ext = path.extname(stem);
+    let file = null;
+    for (let n = 1; n < 1000 && !file; n++) {
+      const f = path.join(dir, n === 1 ? stem : `${stem.slice(0, stem.length - ext.length)}-${n}${ext}`);
+      try { fs.writeFileSync(f, buf, { flag: 'wx' }); file = f; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    }
+    if (!file) return { ok: false, error: 'Too many attachments with that name this second.' };
     return { ok: true, path: file, name: safe, type: type || typeOf(file), size: buf.length };
   }
 

@@ -123,6 +123,31 @@
     return { state: a.state, detail: a.detail };
   }
 
+  // The earliest time after ctx.now at which display() changes for any agent with no new event — a quiet
+  // agent turning "waiting", then "Asleep" — or Infinity. The page re-renders then, and in between its
+  // one-second tick only updates the age labels.
+  function nextChange(ctx, sessions) {
+    const ui = ctx.cfg.ui;
+    const staleMs = (ui.staleMinutes || 30) * 60000;
+    const idleMs = (ui.idleSeconds || 20) * 1000;
+    let next = Infinity;
+    const at = (t) => { if (t > ctx.now && t < next) next = t; };
+    for (const s of sessions.values()) {
+      for (const a of s.agents.values()) {
+        if (a.state === 'needs-you') {
+          if (!heldFor(ctx.asks, s.sessionId, a.id) && !pendingFor(ctx.asks, s.sessionId)) at(a.ts + staleMs + 1);
+          continue;
+        }
+        if (!isActiveState(ctx.cfg, a.state)) continue;
+        const limit = a.state === 'thinking' ? staleMs : idleMs;
+        if (heldFor(ctx.asks, s.sessionId, a.id)) continue;
+        at(a.ts + limit + 1);
+        if (limit < staleMs) at(a.ts + staleMs + 1);
+      }
+    }
+    return next;
+  }
+
   // 'ask' when a prompt is held for the session or an agent draws as needs-you, 'live' when an agent
   // draws as active, else 'idle'. Ignores inactive marks (composeMode relies on that).
   function rawStatus(ctx, s) {
@@ -220,7 +245,7 @@
   // ─────────────────────────────────────────────────────────
 
   return {
-    isActiveState, pendingFor, heldFor, upsertSession, display, rawStatus, isMarkedInactive, sessionStatus,
+    isActiveState, pendingFor, heldFor, upsertSession, display, nextChange, rawStatus, isMarkedInactive, sessionStatus,
     inProject, visibleSessions, composeMode, recentFolders, shellFromSaved,
     SESSION_FIELDS, sessionKey, mergeSessionFacts, hubSession,
   };

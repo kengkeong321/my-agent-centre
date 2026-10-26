@@ -8,8 +8,9 @@
 const { EventEmitter } = require('events');
 const { viewOf, sigOf } = require('./interpret');
 const { isReadAction } = require('./readonly');
+const ChatRules = require('../renderer/lib/chat-rules'); // the plan answers' modes, shared with the page
 
-const PLAN_MODES = { 'plan-edits': 'acceptEdits', 'plan-ask': 'default', 'plan-bypass': 'bypassPermissions' };
+const PLAN_MODES = ChatRules.PLAN_MODES;
 // Plan mode explores, so every read needs no card: file reads, web reads, MCP lookups and read-only shell
 // commands (main/readonly.js). With config.json approvals.planAutoAllow on, every tool call in plan mode
 // is allowed without a card, except the two that need the user's answer: the plan approval and Claude's

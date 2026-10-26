@@ -6,9 +6,11 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
 const { Approvals, planAutoAllow, approvalsConfig } = require('./approvals');
+const ChatRules = require('../renderer/lib/chat-rules'); // the composer's modes and efforts, shared with the page
+const FileTypes = require('../renderer/lib/file-types'); // the size format, shared with the page
 
-const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const MODES = ChatRules.CYCLE; // permission-mode ids, in menu order
+const EFFORTS = ChatRules.EFFORTS;
 const IDLE_CLOSE_MS = 30 * 60 * 1000;
 const PROBE_MS = 2 * 60 * 1000;
 const SPARE_MS = 5 * 60 * 1000; // a prewarmed process nobody claimed is closed after this
@@ -129,7 +131,6 @@ const userMessage = (content) => ({ type: 'user', message: { role: 'user', conte
 const INLINE_IMAGE = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const IMAGE_MAX = 5 * 1024 * 1024;
 const PDF_MAX = 32 * 1024 * 1024;
-const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 
 function messageContent(text, attachments) {
   const files = (attachments || []).filter((a) => a && a.path && fs.existsSync(a.path)).slice(0, 20);
@@ -143,7 +144,7 @@ function messageContent(text, attachments) {
       blocks.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: fs.readFileSync(a.path).toString('base64') } });
     }
   }
-  const list = files.map((a) => `- ${a.path} (${a.type || 'file'}, ${fmtSize(fs.statSync(a.path).size)})`).join('\n');
+  const list = files.map((a) => `- ${a.path} (${a.type || 'file'}, ${FileTypes.fmtBytes(fs.statSync(a.path).size)})`).join('\n');
   blocks.push({ type: 'text', text: `${text}\n\nAttached files:\n${list}` });
   return blocks;
 }
@@ -396,7 +397,7 @@ class Chats extends EventEmitter {
   onStream(chat, e) {
     if (!e || !e.type) return;
     if (e.type === 'message_start') {
-      this.flush(chat);
+      this.endStream(chat); // a message that never got its message_stop
       chat.streamId = (e.message && e.message.id) || null;
       this.out(chat, { type: 'stream-start', chatId: chat.id, sessionId: chat.sessionId, messageId: chat.streamId });
     } else if (e.type === 'content_block_start') {
@@ -409,10 +410,18 @@ class Chats extends EventEmitter {
       if (d.type === 'text_delta' && d.text) this.buffer(chat, e.index, 'text', d.text);
       else if (d.type === 'thinking_delta' && d.thinking) this.buffer(chat, e.index, 'thinking', d.thinking);
     } else if (e.type === 'message_stop') {
-      this.flush(chat);
-      this.out(chat, { type: 'stream-end', chatId: chat.id, sessionId: chat.sessionId, messageId: chat.streamId });
-      chat.streamId = null;
+      this.endStream(chat);
     }
+  }
+
+  // Ends the message being streamed, if any. message_stop does this normally; an interrupt, an error or
+  // the process ending can leave a message without one, and the page would then keep its half-written
+  // bubble live forever. The turn's result, the pump's catch and close() call this too.
+  endStream(chat) {
+    this.flush(chat);
+    if (!chat.streamId) return;
+    this.out(chat, { type: 'stream-end', chatId: chat.id, sessionId: chat.sessionId, messageId: chat.streamId });
+    chat.streamId = null;
   }
 
   buffer(chat, index, kind, text, toolName) {
@@ -466,6 +475,7 @@ class Chats extends EventEmitter {
           this.emit('rate-limit', m.rate_limit_info || null);
           this.out(chat, { type: 'activity', chatId: chat.id, sessionId: chat.sessionId });
         } else if (m.type === 'result') {
+          this.endStream(chat);
           this.touch(chat, false);
           const ev = {
             type: 'result', chatId: chat.id, sessionId: chat.sessionId,
@@ -483,9 +493,10 @@ class Chats extends EventEmitter {
         }
       }
     } catch (e) {
+      this.endStream(chat);
       this.out(chat, { type: 'error', chatId: chat.id, sessionId: chat.sessionId, error: e.message });
     }
-    this.flush(chat);
+    this.endStream(chat);
     if (chat.spare) {
       // A prewarmed process that ended before anyone claimed it: forget it quietly.
       if (this.spare && this.spare.chat === chat) this.dropSpare();
@@ -541,7 +552,7 @@ class Chats extends EventEmitter {
     if (!chat || chat.closed) return;
     chat.closed = true;
     clearTimeout(chat.timer);
-    this.flush(chat);
+    this.endStream(chat);
     this.approvals.denyChat(chat.id);
     chat.input.end();
     if (!ended) { try { chat.q.close(); } catch { /* already closed */ } }

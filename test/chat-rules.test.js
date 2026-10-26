@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const R = require('../renderer/lib/chat-rules');
+const GitRules = require('../renderer/lib/git-rules');
 
 test('modes: Shift+Tab steps in menu order and wraps; a new chat starts in Auto', () => {
   assert.deepEqual(R.MODES.map((m) => m.id), R.CYCLE);
@@ -15,6 +16,11 @@ test('modes: Shift+Tab steps in menu order and wraps; a new chat starts in Auto'
   assert.equal(R.effortName('xhigh'), 'Extra high');
   assert.equal(R.effortName('turbo'), 'Turbo');
   assert.equal(R.capital(''), '');
+});
+
+test('plan answers start the chat in a known mode', () => {
+  assert.deepEqual(R.PLAN_MODES, { 'plan-edits': 'acceptEdits', 'plan-ask': 'default', 'plan-bypass': 'bypassPermissions' });
+  for (const m of Object.values(R.PLAN_MODES)) assert.ok(R.CYCLE.includes(m), m);
 });
 
 test('liveChat: the selected session\'s chat, or the chat of a session being started', () => {
@@ -71,10 +77,25 @@ test('streams: deltas grow blocks, the end marks the message, the transcript\'s 
   R.pruneStream(st, 'unknown', [], 0);
 });
 
+test('streams: an interrupted message with no end is finished by endStreams and then goes', () => {
+  const st = new Map();
+  R.applyStream(st, { type: 'stream-start', sessionId: 's', messageId: 'm1' }, 0);
+  R.applyStream(st, { type: 'delta', sessionId: 's', messageId: 'm1', index: 0, kind: 'text', text: 'half a rep' }, 0);
+  // No stream-end: without endStreams the bubble would stay forever, whatever the time.
+  R.pruneStream(st, 's', [], 1e9);
+  assert.equal(st.get('s').length, 1);
+  assert.equal(R.endStreams(st, 's', 1000), 1);
+  assert.equal(R.endStreams(st, 's', 2000), 0, 'already finished');
+  R.pruneStream(st, 's', [], 1000 + 15001);
+  assert.equal(st.has('s'), false);
+  assert.equal(R.endStreams(st, 'unknown', 0), 0);
+});
+
 test('attachments: sizes, icons, a type from the file name', () => {
   assert.equal(R.MAX_FILES, 20);
   assert.equal(R.fmtBytes(0), '0 B');
-  assert.equal(R.fmtBytes(1536), '2 KB');
+  assert.equal(R.fmtBytes(1536), '1.5 KB');
+  assert.equal(R.fmtBytes, GitRules.bytes, 'chat and the GitHub tab show sizes with one rule');
   assert.equal(R.fmtBytes(3 * 1048576), '3.0 MB');
   assert.equal(R.attIcon('image/png'), '🖼');
   assert.equal(R.attIcon('application/pdf'), '📄');
@@ -83,4 +104,7 @@ test('attachments: sizes, icons, a type from the file name', () => {
   assert.equal(R.typeFromName('clip.mkv'), 'video/x');
   assert.equal(R.typeFromName('doc.pdf'), 'application/pdf');
   assert.equal(R.typeFromName('notes.txt'), '');
+  assert.equal(R.typeFromName('C:\\shots\\a.avif'), 'image/x');
+  assert.equal(R.typeFromName('voice.m4a'), 'audio/x');
+  assert.equal(R.typeFromName('C:\\a.b\\README'), '');
 });

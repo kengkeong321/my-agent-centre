@@ -442,10 +442,11 @@ function registerIpc() {
   // The rest of the tab forwards through ipc.js. Fetch / pull / push / clone stream git's progress lines
   // to the window that asked, as git:progress { repo, op, line }.
   const progressTo = (wc, repo, op) => (line) => { if (!wc.isDestroyed()) wc.send('git:progress', { repo, op, line }); };
-  // push also takes { tags, force }: the tags made here and not pushed yet, force-with-lease after a rewrite.
+  // push also takes { tags, force, lease }: the tags made here and not pushed yet, force-with-lease after a
+  // rewrite, against lease (the upstream sha recorded when the history was rewritten).
   for (const op of ['fetch', 'pull', 'push']) {
     ipcMain.handle(`git:${op}`, async (e, repo, opts) => {
-      const o = op === 'push' && opts ? { tags: Array.isArray(opts.tags) ? opts.tags.map(String) : [], force: !!opts.force } : {};
+      const o = op === 'push' && opts ? { tags: Array.isArray(opts.tags) ? opts.tags.map(String) : [], force: !!opts.force, lease: typeof opts.lease === 'string' ? opts.lease : null } : {};
       try { return await git[op](repo, { ...o, onProgress: progressTo(e.sender, repo, op) }); } catch (err) { return { ok: false, error: err.message }; }
     });
   }
@@ -533,6 +534,22 @@ function makeWindow(kind, o) {
     return { action: 'deny' };
   });
   w.webContents.on('will-navigate', (e) => e.preventDefault());
+
+  // A crashed or killed page leaves a blank window: load it again. Capped so a page that dies on load
+  // does not reload forever. reload() keeps the URL and its query, and the webContents id stays the same.
+  const reloads = [];
+  w.webContents.on('render-process-gone', (_e, d) => {
+    if (quitting || w.isDestroyed() || d.reason === 'clean-exit') return;
+    const now = Date.now();
+    while (reloads.length && now - reloads[0] > 60000) reloads.shift();
+    if (reloads.length >= 3) {
+      console.error(`window ${kind}: page gone (${d.reason}) 3 times in a minute; not reloading`);
+      return;
+    }
+    reloads.push(now);
+    console.error(`window ${kind}: page gone (${d.reason}, exit ${d.exitCode}); reloading`);
+    w.webContents.reload();
+  });
 
   // Ctrl +/−/0 go to the page instead of the default menu's whole-window zoom: the page zooms the
   // Agents view when it is showing and asks for the window zoom otherwise (page:zoom).
@@ -677,22 +694,36 @@ function openGithubWindow(project) {
   w.on('closed', () => { if (githubWin === w) githubWin = null; });
 }
 
-// Dev aid: CAS_SCREENSHOT=out.png [CAS_SCRIPT=js] [CAS_DELAY=ms] captures the window and quits.
+// Dev aid: CAS_SCREENSHOT=out.png [CAS_SCRIPT=js] [CAS_DELAY=ms] captures the window and quits. The run
+// exits with code 1 when the page logged an error, its renderer or preload failed, the load failed or
+// CAS_SCRIPT threw, so a script can tell a broken page from a good screenshot. The approvals bridge is
+// not started in this mode (see whenReady below).
+let casErrors = 0;
 function devScreenshot(w) {
+  const fail = (what) => { casErrors++; console.error(`[CAS error] ${what}`); };
   // The page's console too, so a headless run shows CSP refusals and worker errors.
   w.webContents.on('console-message', (ev, level, message) => {
     const d = ev && typeof ev === 'object' && 'message' in ev ? ev : { level, message };
     console.log(`[page:${d.level}] ${d.message}${d.sourceId ? ` (${String(d.sourceId).split(/[\/]/).pop()}:${d.lineNumber})` : ""}`);
+    if (d.level === 'error' || d.level === 3) fail(`page console: ${d.message}`);
   });
+  w.webContents.on('render-process-gone', (_e, d) => fail(`renderer gone: ${d && d.reason}`));
+  w.webContents.on('preload-error', (_e, p, err) => fail(`preload ${p}: ${err && err.message}`));
+  w.webContents.on('did-fail-load', (_e, code, desc, url, isMain) => { if (isMain !== false) fail(`load failed ${code} ${desc} ${url}`); });
   w.webContents.once('did-finish-load', async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await wait(Number(process.env.CAS_DELAY || 4000));
     if (process.env.CAS_SCRIPT) {
-      try { console.log('CAS_SCRIPT:', await w.webContents.executeJavaScript(process.env.CAS_SCRIPT)); } catch (e) { console.error('CAS_SCRIPT failed:', e.message); }
+      try { console.log('CAS_SCRIPT:', await w.webContents.executeJavaScript(process.env.CAS_SCRIPT)); } catch (e) { fail(`CAS_SCRIPT failed: ${e.message}`); }
       await wait(Number(process.env.CAS_AFTER || 1500));
     }
-    const img = await w.webContents.capturePage();
-    fs.writeFileSync(process.env.CAS_SCREENSHOT, img.toPNG());
+    try {
+      const img = await w.webContents.capturePage();
+      fs.writeFileSync(process.env.CAS_SCREENSHOT, img.toPNG());
+    } catch (e) { fail(`screenshot failed: ${e.message}`); }
+    console.log(`CAS: ${casErrors} page error(s)`);
+    // before-quit still stops every module first; only then is the exit code set.
+    app.once('will-quit', () => { if (casErrors) app.exit(1); });
     quitting = true;
     app.quit();
   });
@@ -710,11 +741,22 @@ function createTray() {
 }
 // ─────────────────────────────────────────────────────────
 
+// One module failing to start is logged; the others still start. Catches a throw and a rejected promise.
+function startSafe(name, fn) {
+  try {
+    const r = fn();
+    if (r && typeof r.then === 'function') r.catch((e) => console.error(`startup: ${name} failed:`, e));
+  } catch (e) { console.error(`startup: ${name} failed:`, e); }
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  // A second launch brings the main window up. With only the Agents or GitHub window open there is no
+  // main window, so a new one opens.
   app.on('second-instance', () => {
-    if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+    if (!win || win.isDestroyed()) createWindow();
+    else bringUp(win);
   });
   app.whenReady().then(() => {
     registerIpc();
@@ -724,12 +766,14 @@ if (!app.requestSingleInstanceLock()) {
     // CAS_WINDOW=agents [CAS_SESSION=key] opens the Agents window (the 3D office) the same way.
     if (process.env.CAS_WINDOW === 'agents') openAgentsWindow(process.env.CAS_SESSION || null, process.env.CAS_PROJECT || undefined);
     createTray();
-    watcher.start();
-    bridge.start();
-    updates.start();
-    selfUpdate.start();
-    vscode.start();
-    usage.start();
+    startSafe('watcher', () => watcher.start());
+    // A screenshot run never starts the bridge: it would take the next free port and a token of its own,
+    // rewrite the hook in ~/.claude/settings.json, then exit, and the running app's prompts break.
+    if (!process.env.CAS_SCREENSHOT) startSafe('bridge', () => bridge.start());
+    startSafe('updates', () => updates.start());
+    startSafe('selfUpdate', () => selfUpdate.start());
+    startSafe('vscode', () => vscode.start());
+    startSafe('usage', () => usage.start());
     attachments.prune();
   });
   // Stops every registered module (main/lifecycle.js) in this order; one left out of the list still

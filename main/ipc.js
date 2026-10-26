@@ -41,7 +41,7 @@ const FORWARDED = [
   // The file-tree watcher belongs to the window that asked.
   { ns: 'explorer', target: 'explorerFor', perSender: true, safe: true, methods: ['watch', 'unwatch'] },
   // The Search side view (main/search.js): one engine per window, so a new search cancels only its own.
-  { ns: 'search', target: 'searchFor', perSender: true, safe: true, methods: ['find', 'cancel', 'replace'] },
+  { ns: 'search', target: 'searchFor', perSender: true, safe: true, methods: ['find', 'cancel', 'replace', 'undo'] },
   // The repository menu's GitHub sections, the branch menu's pull requests, the CI checks and the Publish
   // dialog's organizations (main/github-repos.js). Publish itself streams push progress: main.js registers it.
   { ns: 'github', target: 'githubRepos', safe: true, methods: ['accounts', 'repos', 'localMap', 'user', 'pulls', 'checks', 'orgs'] },
@@ -63,7 +63,7 @@ const FORWARDED = [
     },
   },
   // Screen mirroring (main/mirror.js).
-  { ns: 'mirror', target: 'mirror', methods: ['start', 'stop', 'running'], as: { start: { from: ['deviceId', 'name'] } } },
+  { ns: 'mirror', target: 'mirror', methods: ['start', 'stop', 'running'], as: { start: { from: ['deviceId', 'name', 'audio'] } } },
 ];
 
 // Every forwarded channel name, in registration order.

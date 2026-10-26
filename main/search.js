@@ -15,6 +15,7 @@ const MAX_MATCHES = 20000; // over every file: past this the answer says limitHi
 const MAX_PER_FILE = 1000;
 const YIELD_EVERY = 40; // files between breaks, so the main process keeps serving other windows
 const PARALLEL = 8; // files read at once
+const UNDO_CAP = 64 * 1024 * 1024; // characters of old text kept to undo a replace; past this, no undo
 // Never walked into outside a repository: dependencies, build output, tool caches.
 const SKIP_DIRS = ['node_modules', 'bin', 'obj', 'build', 'dist', 'out', '.dart_tool', '.gradle', '.idea', '.vs', '.next', '.nuxt', 'coverage', '__pycache__', '.venv', 'venv', 'Pods', 'packages'];
 const caseless = process.platform === 'win32';
@@ -26,6 +27,10 @@ class Search {
     this.explorer = opts.explorer;
     this.git = opts.git;
     this.seq = 0;
+    // The last replace batch, so it can be undone: { id, files: [{ abs, before, mtimeMs, size }] }.
+    this.undoCap = opts.undoCap || UNDO_CAP;
+    this.undoBatch = null;
+    this.undoSeq = 0;
   }
 
   // Stops the search in progress; its find() answers { ok: false, canceled: true }.
@@ -121,13 +126,18 @@ class Search {
   // req: { root, query, regex, matchCase, wholeWord, replacement, files: [{ path, mtimeMs, offsets }] }.
   // offsets (optional): replace only the matches starting there (one result row, or a file with rows
   // dismissed). A file changed since the search (mtimeMs differs) is left alone and reported stale.
-  // Answers { ok, results: [{ path, ok, count, stale, error }], count }.
+  // The old text of every file written is kept as one batch, which undo() puts back. A new replace
+  // drops the earlier batch. Answers { ok, results: [{ path, ok, count, stale, error }], count, undoId }
+  // (undoId null when nothing was written or the old text was too large to keep).
   async replace(req = {}) {
     const q = SearchQuery.buildRegex(req);
     if (!q.ok) return { ok: false, error: q.error || 'Nothing to replace.' };
     const { maxFileBytes } = this.explorer.cfg();
     const results = [];
+    const undo = [];
+    let kept = 0;
     let count = 0;
+    this.undoBatch = null;
     for (const f of Array.isArray(req.files) ? req.files : []) {
       const w = this.explorer.within(req.root, f && f.path);
       if (!w.ok) { results.push({ path: f && f.path, ok: false, error: w.error }); continue; }
@@ -141,7 +151,36 @@ class Search {
         const st = await fsp.stat(w.abs);
         results.push({ path: w.abs, ok: true, count: r.count, mtimeMs: st.mtimeMs });
         count += r.count;
+        undo.push({ abs: w.abs, before: (cur.bom ? '﻿' : '') + cur.text, mtimeMs: st.mtimeMs, size: st.size });
+        kept += cur.text.length;
       } catch (e) { results.push({ path: w.abs, ok: false, error: e.message }); }
+    }
+    let undoId = null;
+    if (undo.length && kept <= this.undoCap) {
+      undoId = ++this.undoSeq;
+      this.undoBatch = { id: undoId, files: undo };
+    }
+    return { ok: true, results, count, undoId };
+  }
+
+  // req: { id } from replace(). Writes back the old text of every file in that batch, except a file
+  // changed on disk since the replace (mtime or size differs), which is left alone and reported stale.
+  // The batch is used up either way. Answers { ok, results: [{ path, ok, stale, error }], count }.
+  async undo(req = {}) {
+    const b = this.undoBatch;
+    if (!b || !req || b.id !== req.id) return { ok: false, error: 'Nothing to undo.' };
+    this.undoBatch = null;
+    const results = [];
+    let count = 0;
+    for (const f of b.files) {
+      let st;
+      try { st = await fsp.stat(f.abs); } catch { results.push({ path: f.abs, ok: false, error: 'The file is gone.' }); continue; }
+      if (Math.abs(st.mtimeMs - f.mtimeMs) > 1 || st.size !== f.size) { results.push({ path: f.abs, ok: false, stale: true, error: 'Changed on disk since the replace.' }); continue; }
+      try {
+        await fsp.writeFile(f.abs, f.before);
+        results.push({ path: f.abs, ok: true });
+        count++;
+      } catch (e) { results.push({ path: f.abs, ok: false, error: e.message }); }
     }
     return { ok: true, results, count };
   }

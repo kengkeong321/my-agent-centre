@@ -10,11 +10,18 @@ const BALL = new THREE.SphereGeometry(0.5, 12, 8);
 const mat = (color, more) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...more });
 const lit = (color, k = 0.9) => new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: k, roughness: 0.4 });
 
+// Small decor casts no shadow: under 0.15 on its longest side (a mug, a mouse, LEDs, handles, chess
+// pieces and squares) or under 0.03 on its thinnest (a keyboard, papers, markers, sticky notes). Its
+// shadow would be a few pixels, but every caster is drawn again into the shadow map each frame.
+// People cast theirs whatever their parts' size (makePerson); books are left out by the bookshelf.
+const SHADOW_MIN_SIDE = 0.15;
+const SHADOW_MIN_THICK = 0.03;
+const castsShadow = (w, h, d) => Math.max(w, h, d) >= SHADOW_MIN_SIDE && Math.min(w, h, d) >= SHADOW_MIN_THICK;
 function part(geo, parent, m, w, h, d, x, y, z) {
   const b = new THREE.Mesh(geo, m);
   b.scale.set(w, h, d);
   b.position.set(x, y, z);
-  b.castShadow = true;
+  b.castShadow = castsShadow(w, h, d);
   b.receiveShadow = true;
   parent.add(b);
   return b;
@@ -147,7 +154,7 @@ function bookshelf(parent) {
     for (let b = 0; x < 0.62; b++) {
       const w = 0.06 + ((i * 7 + b * 3) % 4) * 0.02;
       const h = 0.28 + ((i + b * 5) % 4) * 0.035;
-      if ((i + b) % 6 !== 5) box(g, BOOKS[(i * 3 + b) % BOOKS.length], w, h, 0.24, x + w / 2, y + 0.02 + h / 2, 0.2);
+      if ((i + b) % 6 !== 5) box(g, BOOKS[(i * 3 + b) % BOOKS.length], w, h, 0.24, x + w / 2, y + 0.02 + h / 2, 0.2).castShadow = false; // inside the shelf's own shadow
       x += w + 0.012;
     }
   }
@@ -760,6 +767,7 @@ export function makePerson(look, id) {
     box(shin, M.shoe, 0.15, 0.07, 0.25, 0, -0.335, 0.04);
     return { thigh, shin };
   });
+  g.traverse((o) => { if (o.isMesh) o.castShadow = true; }); // a person is not decor: every part casts
   return { group: g, hips, torso, head, arms, legs, shirt, props, phase: (seed % 628) / 100, j: null };
 }
 

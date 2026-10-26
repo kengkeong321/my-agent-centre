@@ -142,15 +142,35 @@
   // ─────────────────────────────────────────────────────────
 
   // ───── Banner ────────────────────────────────────────────────────
-  // The one-line notice under the title bar (#banner); empty text hides it. opts.clearAfter (ms) hides it
-  // again later, unless another text replaced it meanwhile.
-  function banner(text, opts = {}) {
+  // The one-line notice under the title bar (#banner), with a ✕ and a severity colour. Each source owns a
+  // key (lib/banner-model.js): text sets that key's message, empty text clears only that key, so a clean
+  // Replace All cannot wipe an unread config error. opts: { key = 'misc', severity = 'warn' | 'error' |
+  // 'info', clearAfter (ms): clears it again later, unless that key shows another text by then }.
+  const bannerModel = window.BannerModel ? window.BannerModel.create() : null;
+  function paintBanner() {
     const b = $('#banner');
-    if (!b) return;
-    b.hidden = !text;
-    b.textContent = text || '';
-    if (text && opts.clearAfter) setTimeout(() => { if (b.textContent === text) banner(''); }, opts.clearAfter);
+    if (!b || !bannerModel) return;
+    const e = bannerModel.top();
+    b.hidden = !e;
+    if (!e) { b.replaceChildren(); return; }
+    b.className = `banner ${e.severity}`;
+    b.setAttribute('role', e.severity === 'error' ? 'alert' : 'status');
+    b.replaceChildren(
+      el('span', { class: 'banner-text', text: e.text }),
+      el('button', {
+        class: 'banner-x', title: 'Dismiss', 'aria-label': 'Dismiss',
+        onclick: () => { bannerModel.clear(e.key); paintBanner(); },
+      }, '✕'));
   }
+  function banner(text, opts = {}) {
+    if (!bannerModel) return;
+    const key = opts.key || 'misc';
+    bannerModel.set(key, text, opts.severity);
+    paintBanner();
+    if (text && opts.clearAfter) setTimeout(() => { bannerModel.clearIf(key, text); paintBanner(); }, opts.clearAfter);
+  }
+  banner.clear = (key) => { if (bannerModel) { bannerModel.clear(key); paintBanner(); } };
+  banner.get = (key) => (bannerModel ? bannerModel.get(key) : null);
   // ─────────────────────────────────────────────────────────
 
   window.UI = { $, el, closeCtx, onCloseMenus, clamp, menu, sheet, confirm, ask, form, banner };

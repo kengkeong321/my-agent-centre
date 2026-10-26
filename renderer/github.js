@@ -334,16 +334,25 @@ window.GitHubTab = function install(app) {
   }
 
   async function ghLoadStash() {
-    const st = { ref: 'stash@{0}', files: null, file: null, message: '', count: 0 };
+    // The newest stash, pinned by its sha: view, Restore and Discard all act on that one stash even if
+    // another is pushed on top meanwhile (stash@{0} would then name the other one).
+    const st = { ref: null, sha: null, files: null, file: null, message: '', count: 0 };
     G.stash = st;
     ghRenderRight();
-    const [l, f] = await Promise.all([window.stage.git.stashList(G.cur), window.stage.git.stashFiles(G.cur, st.ref)]);
+    const l = await window.stage.git.stashList(G.cur);
+    if (G.stash !== st) return;
+    if (!l.ok) { ghSay(l.error, true); return; }
+    const top = l.list[0];
+    if (!top || !top.sha) { st.files = []; ghRenderRight(); ghShowSelection(); return; }
+    st.ref = top.sha;
+    st.sha = top.sha;
+    const f = await window.stage.git.stashFiles(G.cur, st.sha);
     if (G.stash !== st) return;
     if (!f.ok) { ghSay(f.error, true); return; }
     st.files = f.files;
     st.file = f.files[0] ? f.files[0].path : null;
-    st.message = l.ok && l.list[0] ? l.list[0].message : '';
-    st.count = l.ok ? l.list.length : 0;
+    st.message = top.message || '';
+    st.count = l.list.length;
     ghRenderRight();
     ghShowSelection();
   }
@@ -451,7 +460,6 @@ window.GitHubTab = function install(app) {
     });
     return G.de;
   }
-  const GH_IMG_RE = /\.(png|jpe?g|gif|webp|bmp|ico|svg)$/i;
   async function ghDiff(req) {
     const key = JSON.stringify([G.cur, req]);
     G.diffKey = key;
@@ -461,7 +469,7 @@ window.GitHubTab = function install(app) {
     if (!r.ok) { ghDiffMsg(r.error); return; }
     if (r.image) { ghImages(key, r); return; }
     if (r.binary) { ghDiffMsg('Binary file', null, 'The changes in a binary file are not shown.'); return; }
-    if (r.tooLarge) { ghDiffMsg('File too large', null, GH_IMG_RE.test(req.path) ? 'Pictures over 20 MB are not shown.' : 'Files over 2 MB are not shown.'); return; }
+    if (r.tooLarge) { ghDiffMsg('File too large', null, FileTypes.imageMime(req.path) ? 'Pictures over 20 MB are not shown.' : 'Files over 2 MB are not shown.'); return; }
     let m;
     try { m = await ensureMonaco(); } catch (e) { ghDiffMsg(`Could not load the diff view: ${e.message}`); return; }
     if (G.diffKey !== key) return;
@@ -1918,7 +1926,7 @@ window.GitHubTab = function install(app) {
     const one = files.length === 1;
     const v = await confirmSheet({
       title: one ? 'Discard changes?' : `Discard ${files.length} changes?`,
-      text: `${one ? `Your changes to ${files[0].path} will be lost.` : 'Your changes to these files will be lost.'} New files go to the Recycle Bin.`,
+      text: `${one ? `Your changes to ${files[0].path} are thrown away.` : 'Your changes to these files are thrown away.'} A copy of each changed file goes to the Recycle Bin first, and new files go there too.`,
       buttons: [{ label: 'Discard changes', value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
     });
     if (!v) return;
@@ -1932,13 +1940,17 @@ window.GitHubTab = function install(app) {
       buttons: [{ label: `Abort ${what}`, value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
     });
     if (!v) return;
+    // The pending op and the typed commit message are only let go once the abort worked: a failed or
+    // refused abort (or a busy tab) leaves both as they were.
     const p = G.pending;
-    ghPendingSet(null);
-    await ghOp('abort', async () => {
+    const r = await ghOp('abort', async () => {
       const a = await window.stage.git.abort(G.cur);
-      if (!a.ok || !p || p.kind !== 'cherry-pick' || !p.back) return a;
+      if (!a.ok) return a;
+      ghPendingSet(null);
+      if (!p || p.kind !== 'cherry-pick' || !p.back) return a;
       return window.stage.git.checkout(G.cur, p.back);
     });
+    if (!r || !r.ok) return;
     $('#ghSummary').value = '';
     $('#ghDesc').value = '';
     ghSaveDraft();
@@ -1966,18 +1978,29 @@ window.GitHubTab = function install(app) {
     const r = await ghOp(push ? 'push' : op, async () => {
       if (!push) return window.stage.git[op](G.cur);
       const repo = G.cur;
-      const p1 = await window.stage.git.push(repo, { tags, force });
+      // The lease: the upstream sha saved when the branch was rewritten here. A mark saved before leases
+      // were kept has none; it falls back to the remote-tracking sha as it is now, named explicitly.
+      let lease = force ? ghForceLease(branch) : null;
+      if (force && !lease) {
+        const br = await window.stage.git.branches(repo);
+        const cur = br && br.ok ? (br.local || []).find((b) => b.current) : null;
+        const up = cur && cur.upstream ? (br.remote || []).find((b) => b.name === cur.upstream) : null;
+        lease = up ? up.sha : null;
+        if (!lease) return { ok: false, error: 'Unable to tell which commit the remote branch is at. Fetch, then try again.' };
+      }
+      const p1 = await window.stage.git.push(repo, { tags, force, lease });
       if (p1.ok || !p1.rejected || force || (branch && ghForceHas(branch))) return p1;
       G.busy = 'pull'; G.progress = ''; ghRender();
       const pl = await window.stage.git.pull(repo);
       if (!pl.ok) return { ...pl, pullFailed: true };
       pulled = true;
       G.busy = 'push'; G.progress = ''; ghRender();
-      return window.stage.git.push(repo, { tags, force });
+      return window.stage.git.push(repo, { tags, force, lease });
     }, { quiet: (x) => x.rejected || x.conflict });
     if (!r) return;
     if (r.ok && push) { ghTagsDone(r.tags || []); if (force && branch) ghForceClear(branch); ghRender(); ghCiNeed(true); if (pulled) ghSay('Pulled the remote\'s new commits, then pushed.'); }
-    if (r.rejected && branch && ghForceHas(branch) && !force) ghSay('The push was rejected: this branch was rewritten here. Use Force push to replace the remote\'s history.', true);
+    if (r.rejected && force) ghSay('The force push was refused: the remote branch changed since it was rewritten here, so someone else may have pushed. Fetch and look at their commits before trying again.', true);
+    else if (r.rejected && branch && ghForceHas(branch) && !force) ghSay('The push was rejected: this branch was rewritten here. Use Force push to replace the remote\'s history.', true);
     else if (r.rejected) ghSay('The push was rejected again: the remote moved while pulling. Press Push to retry.', true);
     else if (r.conflict && r.pullFailed) { ghSetView('changes'); ghSay('Pulled before pushing, but the merge has conflicts. Resolve them, commit, then push.', true); }
     else if (r.conflict) ghSetView('changes');
@@ -2125,19 +2148,21 @@ window.GitHubTab = function install(app) {
     if (r && r.conflict) ghSetView('changes');
   }
   async function ghStashRestore() {
-    const ref = G.stash ? G.stash.ref : 'stash@{0}';
-    const r = await ghOp('stash', () => window.stage.git.stashPop(G.cur, ref), { log: false, quiet: (x) => x.conflict });
+    const sha = G.stash && G.stash.sha;
+    if (!sha) return;
+    const r = await ghOp('stash', () => window.stage.git.stashPop(G.cur, sha), { log: false, quiet: (x) => x.conflict });
     if (r && r.conflict) ghSay('Restoring the stash hit conflicts. Resolve them; the stash is kept until you discard it.', true);
     if (r && r.ok) { G.sel = null; G.stash = null; ghRefresh(); }
   }
   async function ghStashDiscard() {
+    const sha = G.stash && G.stash.sha;
+    if (!sha) return;
     const v = await confirmSheet({
       title: 'Discard the stash?', text: 'The stashed changes are deleted for good.',
       buttons: [{ label: 'Discard stash', value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
     });
     if (!v) return;
-    const ref = G.stash ? G.stash.ref : 'stash@{0}';
-    const r = await ghOp('stash', () => window.stage.git.stashDrop(G.cur, ref), { log: false });
+    const r = await ghOp('stash', () => window.stage.git.stashDrop(G.cur, sha), { log: false });
     if (r && r.ok) { G.sel = null; G.stash = null; ghRefresh(); }
   }
 
@@ -2202,9 +2227,19 @@ window.GitHubTab = function install(app) {
   const ghTagsPending = () => ghRepoList('gh.tagsToPush');
   const ghTagsAdd = (t) => ghRepoListSet('gh.tagsToPush', [...new Set([...ghTagsPending(), t])]);
   const ghTagsDone = (ts) => ghRepoListSet('gh.tagsToPush', ghTagsPending().filter((t) => !ts.includes(t)));
-  const ghForceHas = (b) => !!b && ghRepoList('gh.forcePush').includes(b);
-  const ghForceMark = (b) => { if (b) { ghRepoListSet('gh.forcePush', [...new Set([...ghRepoList('gh.forcePush'), b])]); ghRenderBar(); } };
-  const ghForceClear = (b) => ghRepoListSet('gh.forcePush', ghRepoList('gh.forcePush').filter((x) => x !== b));
+  // gh.forcePush entries are { b: branch, sha: the upstream's sha when it was rewritten } — the lease a
+  // force push checks against. Entries saved before that are bare branch names (no sha).
+  const ghForceName = (x) => (typeof x === 'string' ? x : x && x.b);
+  const ghForceEntry = (b) => (b ? ghRepoList('gh.forcePush').find((x) => ghForceName(x) === b) : null);
+  const ghForceHas = (b) => !!ghForceEntry(b);
+  const ghForceLease = (b) => { const e = ghForceEntry(b); return e && typeof e === 'object' ? e.sha || null : null; };
+  const ghForceMark = (b, sha) => {
+    if (!b) return;
+    const prev = ghForceLease(b);
+    ghRepoListSet('gh.forcePush', [...ghRepoList('gh.forcePush').filter((x) => ghForceName(x) !== b), { b, sha: sha || prev || null }]);
+    ghRenderBar();
+  };
+  const ghForceClear = (b) => ghRepoListSet('gh.forcePush', ghRepoList('gh.forcePush').filter((x) => ghForceName(x) !== b));
   // The squash / reorder / cherry-pick stopped on conflicts, kept per repository (across restarts) for
   // Continue's Undo banner and Abort's return to the branch a cherry-pick came from.
   function ghPendingSet(u) {
@@ -2291,15 +2326,9 @@ window.GitHubTab = function install(app) {
     const method = kind === 'cherry-pick' ? 'cherryPick' : kind;
     const call = () => window.stage.git[method](G.cur, args);
     const opts = { quiet: (x) => x.dirty || x.pushed || x.conflict, after: (x) => { if (x.ok) ghSelectAfter(x.sha); } };
+    // git.js reports pushed commits before changes in the working tree, so the force question comes
+    // first and the stash is only made once every question has been answered (a Cancel leaves no stash).
     let r = await ghOp(kind, call, opts);
-    if (r && r.dirty) {
-      const v = await confirmSheet({
-        title: 'Error', text: `${r.error} You can stash your changes now and recover them afterwards.`,
-        buttons: [{ label: 'Stash changes and continue', value: 'y', cls: 'primary' }, { label: 'Close', value: null }],
-      });
-      if (!v) return null;
-      r = await ghOp(kind, async () => { const s = await window.stage.git.stash(G.cur); return s.ok ? call() : s; }, opts);
-    }
     if (r && r.pushed) {
       const v = await confirmSheet({
         title: `Are you sure you want to ${kind}?`,
@@ -2310,8 +2339,16 @@ window.GitHubTab = function install(app) {
       args.force = true;
       r = await ghOp(kind, call, opts);
     }
+    if (r && r.dirty) {
+      const v = await confirmSheet({
+        title: 'Error', text: `${r.error} You can stash your changes now and recover them afterwards.`,
+        buttons: [{ label: 'Stash changes and continue', value: 'y', cls: 'primary' }, { label: 'Close', value: null }],
+      });
+      if (!v) return null;
+      r = await ghOp(kind, async () => { const s = await window.stage.git.stash(G.cur); return s.ok ? call() : s; }, opts);
+    }
     if (!r) return null;
-    const u = { kind, branch: kind === 'cherry-pick' ? r.to : r.branch, sha: r.undo, back: r.from || null, count: r.count, rewrotePushed: !!r.rewrotePushed, base: r.base || null };
+    const u = { kind, branch: kind === 'cherry-pick' ? r.to : r.branch, sha: r.undo, back: r.from || null, count: r.count, rewrotePushed: !!r.rewrotePushed, upstream: r.upstreamSha || null, base: r.base || null };
     if (r.conflict) {
       ghPendingSet(u);
       ghSetView('changes');
@@ -2323,7 +2360,7 @@ window.GitHubTab = function install(app) {
   }
   // The banner after a squash, reorder or cherry-pick, with its Undo (Desktop's success banners).
   function ghRewriteDone(u) {
-    if (u.rewrotePushed) ghForceMark(u.branch);
+    if (u.rewrotePushed) ghForceMark(u.branch, u.upstream);
     // A rebase has no Undo in Desktop: its banner only says what happened (a force push follows when the
     // branch was published).
     if (u.kind === 'rebase') { G.rewrite = null; ghSay(`Successfully rebased ${u.branch} onto ${u.base || 'the base branch'}.`); return; }
@@ -2375,7 +2412,7 @@ window.GitHubTab = function install(app) {
     const branch = i && i.branch;
     const r = await ghOp('reset', () => window.stage.git.resetTo(G.cur, c.sha), { after: (x) => { if (x.ok) ghSelectAfter(c.sha); } });
     if (r && r.ok) {
-      if (pushed) ghForceMark(branch);
+      if (pushed) ghForceMark(branch, r.upstreamSha);
       ghSay(`Reset to ${c.short}. The changes of the later commits are in Changes.`);
     }
   }

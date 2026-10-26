@@ -141,7 +141,7 @@
     return { showFinished: ui.showFinished !== false }[k];
   };
   // Notification switches: config.json "notify" is the default, the Settings menu overrides per machine.
-  const NOTIFY_KEYS = ['done', 'needsYou', 'sound'];
+  const NOTIFY_KEYS = ['done', 'needsYou', 'errors', 'sound'];
   const notifyPref = (k) => {
     const v = store.get(`notify.${k}`, null);
     if (v != null) return v;
@@ -237,16 +237,52 @@
   function dirty() {
     if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); });
   }
+  // A full render runs on events (dirty) and when time alone changes what is drawn (S.nextChangeAt: an
+  // agent going quiet or asleep, a teammate message leaving the office floor). The one-second tick in
+  // between only rewrites the age labels (tick). renderShell, run from renderStage, draws the title row.
+  const PERF = { renders: 0, shells: 0, fits: 0, ticks: 0 };
+  const SAFETY_MS = 60000; // a full render at least this often, whatever nextChange says
   function render() {
     if (!S.cfg) return;
+    PERF.renders++;
     const now = Date.now();
+    S.nextChangeAt = Math.min(SessionModel.nextChange(sm(now), S.sessions), now + SAFETY_MS);
     const list = visibleSessions(now);
     renderSessionList(list, now);
     renderStage(list, now);
     renderOpenVs();
-    renderTitleRow();
     updateComposer();
     updateWorkLine(now);
+  }
+  // Time moves an age label (now → 1m → 2m) without anything else changing: rewrite just those. Each
+  // carries data-ts (the timestamp) and data-fmt ('ago' | 'timeAgo'); data-title-fmt also sets its title.
+  const AGE_FMT = { ago: (ts) => ago(ts), timeAgo: (ts) => timeAgo(ts) };
+  function updateAges() {
+    for (const n of document.querySelectorAll('[data-ts]')) {
+      if (!n.isConnected || n.closest('[hidden]')) continue;
+      const ts = Number(n.dataset.ts);
+      const f = AGE_FMT[n.dataset.fmt];
+      if (f) setText(n, f(ts));
+      const tf = AGE_FMT[n.dataset.titleFmt];
+      if (tf) {
+        const t = `${n.dataset.titlePre || ''}${tf(ts)}`;
+        const host = n.dataset.titleOn === 'parent' ? n.parentElement : n;
+        if (host && host.title !== t) host.title = t;
+      }
+    }
+  }
+  const setAge = (n, ts, fmt) => {
+    const v = String(ts || 0);
+    if (n.dataset.ts !== v) n.dataset.ts = v;
+    if (n.dataset.fmt !== fmt) n.dataset.fmt = fmt;
+    setText(n, AGE_FMT[fmt](ts));
+  };
+  function tick() {
+    if (document.hidden || !S.cfg) return;
+    PERF.ticks++;
+    if (Date.now() >= (S.nextChangeAt || 0)) { dirty(); return; }
+    updateAges();
+    if (O.view && O.view.refreshPop) O.view.refreshPop(Date.now());
   }
 
   // Tab-strip "Open in VS Code": the active file tab, the selected VS Code session, else the current
@@ -265,6 +301,7 @@
   }
 
   function renderSessionList(list, now) {
+    if ($('#sessionsMenu').hidden) return; // drawn when the pop-up opens (openSessionsMenu → dirty)
     const box = $('#sessionList');
     if (!list.length) {
       box.replaceChildren(el('div', { class: 'empty', text: S.sessions.size ? 'No sessions match these filters.' : 'No Claude sessions yet.' }));
@@ -295,8 +332,12 @@
       if (appr.hidden !== !waiting) appr.hidden = !waiting;
       appr.title = waiting ? `${waiting} approval${waiting > 1 ? 's' : ''} waiting in this app` : '';
       setText(node.querySelector('.folder'), baseName(s.project));
-      setText(node.querySelector('.age'), ago(s.lastTs));
-      node.title = `${s.project || ''}${s.project ? ' · ' : ''}${(SOURCES.find((x) => x.id === s.source) || { label: s.source }).label} · ${timeAgo(s.lastTs)}`;
+      const age = node.querySelector('.age');
+      setAge(age, s.lastTs, 'ago');
+      age.dataset.titleFmt = 'timeAgo';
+      age.dataset.titleOn = 'parent';
+      age.dataset.titlePre = `${s.project || ''}${s.project ? ' · ' : ''}${(SOURCES.find((x) => x.id === s.source) || { label: s.source }).label} · `;
+      node.title = `${age.dataset.titlePre}${timeAgo(s.lastTs)}`;
     });
     if (all.length > list.length) {
       box.append(el('button', {
@@ -382,6 +423,8 @@
     agents: { label: () => 'Agents', icon: 'agents', where: 'tab', visible: () => K.panels.agents }, // shown only in the Agents window
     // A file opened from the Explorer: one Monaco editor behind every file tab (see Editor).
     editor: { label: () => 'Editor', icon: 'doc', where: 'tab', visible: () => fileTabs().length > 0 },
+    // Terminal Claude: `claude` typed in the bottom Terminal runs here, one tab per run (see Terminal).
+    cli: { label: () => 'Claude (terminal)', icon: 'terminal', where: 'tab', visible: () => cliTabs().length > 0 },
     // Plan and SQL open as pop-ups from the buttons in the chat's title row.
     plan: { label: () => (visiblePlan() || {}).title || 'Plan', icon: 'doc', where: 'popup', visible: () => !!visiblePlan() },
     sql: { label: () => 'SQL written in this chat', icon: 'db', where: 'popup', visible: () => curSql().length > 0 },
@@ -414,7 +457,13 @@
     return SessionModel.shellFromSaved(store.get(shellKey(), null), store.get('shell', null),
       { project: S.project, panels: PANELS, defaults: DEFAULT_UI, file: FILE, gh: GH });
   }
-  const saveShell = () => { if (K.persistsShell && S.ui) store.set(shellKey(), S.ui); };
+  // Terminal Claude tabs end with the page (their pty dies on reload), so they are never saved.
+  const saveShell = () => {
+    if (!K.persistsShell || !S.ui) return;
+    const ui = { ...S.ui };
+    delete ui.cli;
+    store.set(shellKey(), { ...ui, tabs: ui.tabs.filter((k) => !isCliTab(k)), tab: ui.tab === 'cli' ? 'chat' : ui.tab });
+  };
   const isVisible = (id) => !PANELS[id].visible || PANELS[id].visible();
   const panelEl = (id) => document.querySelector(`.dpanel[data-panel="${id}"]`);
   const idsWhere = (w) => Object.keys(PANELS).filter((id) => PANELS[id].where === w && isVisible(id));
@@ -546,6 +595,7 @@
   const HOMES = { side: '#sideBody', dock: '#dockBody', tab: '#editorBody' };
   function renderShell() {
     if (!S.ui) return;
+    PERF.shells++;
     const side = sideView();
     const dock = dockView();
     const tab = editorTab();
@@ -564,6 +614,7 @@
     setText($('#sideTitle'), PANELS[side].label());
     renderDockTabs(dock);
     syncTerminal();
+    syncCli();
     renderActbar(side, dock);
     renderTabstrip(tab);
     renderTitleRow();
@@ -639,6 +690,12 @@
         items.push({ id: key, label: name, kind: fileKind(name), file: true, path: p, dirty: !!(d && d.dirty), preview: S.ui.preview === p, git: git && git !== 'I' ? git : null, title: p, closable: true, on: act === 'editor' && S.ui.file === p });
         continue;
       }
+      if (isCliTab(key)) {
+        const c = CL.panes.get(key);
+        if (!c) continue;
+        items.push({ id: key, label: `Claude · ${c.cwd ? baseName(c.cwd) : 'terminal'}${c.exited ? ' (ended)' : ''}`, icon: 'terminal', st: '', cli: true, title: `${c.line}${c.cwd ? ` · ${c.cwd}` : ''}`, closable: true, on: act === 'cli' && S.ui.cli === key });
+        continue;
+      }
       const s = S.sessions.get(key);
       if (!s || !inProject(s)) continue; // kept in the list; drawn again if the session reappears (or in its folder's window)
       const st = sessionStatus(s, now);
@@ -654,14 +711,14 @@
     bar.dataset.sig = sig;
     // File tabs: italic while a preview, a dot in place of × while unsaved, the git colour on the name.
     // The × itself is drawn by CSS (.stab .x::before). Middle-click closes any tab, as in VS Code.
-    const closeTab = (x) => (x.id === 'chat' ? closeNewTab() : x.file ? closeFileTab(x.path) : closeSessionTab(x.id));
+    const closeTab = (x) => (x.id === 'chat' ? closeNewTab() : x.file ? closeFileTab(x.path) : x.cli ? cliClose(x.id) : closeSessionTab(x.id));
     bar.replaceChildren(...items.map((x) => el('button', {
       class: `stab${x.on ? ' on' : ''}${x.ask ? ' asks' : ''}${x.file ? ' file' : ''}${x.preview ? ' preview' : ''}${x.git ? ` g-${x.git}` : ''}`,
-      role: 'tab', 'aria-selected': String(x.on), 'data-id': x.id, title: x.title, 'data-session': x.session || x.file ? '1' : null,
-      onclick: () => { if (x.file) showFileTab(x.path, true); else { if (x.id === 'chat') select(null); else select(x.id); showChatTab(); } },
+      role: 'tab', 'aria-selected': String(x.on), 'data-id': x.id, title: x.title, 'data-session': x.session || x.file || x.cli ? '1' : null,
+      onclick: () => { if (x.file) showFileTab(x.path, true); else if (x.cli) showCliTab(x.id); else { if (x.id === 'chat') select(null); else select(x.id); showChatTab(); } },
       ondblclick: x.file ? () => pinTab(x.path) : null,
       onauxclick: x.closable ? (e) => { if (e.button === 1) { e.preventDefault(); closeTab(x); } } : null,
-      onpointerdown: x.session || x.file ? (e) => onTabPointerDown(e, x.id) : null,
+      onpointerdown: x.session || x.file || x.cli ? (e) => onTabPointerDown(e, x.id) : null,
     }, // finished and not yet viewed → green dot, needs you → sky-blue dot, working → the coral sunburst
     x.file ? el('span', { class: 'ex-ic', 'data-kind': x.kind, 'data-glyph': GLYPH[x.kind] || '', 'aria-hidden': 'true' })
       : x.dot ? el('span', { class: `tdot ${x.dot}`, 'aria-hidden': 'true' })
@@ -995,7 +1052,7 @@
   // Prompts from VS Code and terminal sessions reach this app through a Claude Code hook
   // (main/bridge.js). They are ordinary asks with p.bridge set and p.host naming where they came from;
   // the host keeps showing its own prompt too, and the first answer wins. B.status mirrors the bridge.
-  const B = { status: null };
+  const B = { status: null, alerted: null };
   const HOST_LABEL = { vscode: 'VS Code', cli: 'the terminal', sdk: 'another app', other: 'another app' };
   const HOST_NAME = { vscode: 'VS Code', cli: 'terminal', sdk: 'SDK', other: 'other' };
   const sessionOf = (id) => (id ? [...S.sessions.values()].find((x) => x.sessionId === id) || null : null);
@@ -1035,6 +1092,7 @@
     B.status = s;
     if (!$('#settingsMenu').hidden) renderSettings();
     renderBridgeBanner();
+    renderBridgeAlert();
     $('#planView').dataset.sig = '';
     dirty();
   }
@@ -1048,6 +1106,17 @@
       : b.enabled ? `On — prompts from ${hosts} sessions show here as cards. Hook: ${b.settingsPath}`
         : b.running ? `Off — turning it on writes one PermissionRequest hook into ${b.settingsPath}` : 'Not running');
     toggle(box, 'warn', !!b.error);
+  }
+
+  // A bridge that is not listening drops every approval card from VS Code and terminals without a word
+  // (the hosts fall back to their own prompt): say so in red. Set again only when the error changes, so
+  // a dismissed alert stays dismissed; cleared once the bridge listens.
+  function renderBridgeAlert() {
+    const b = B.status;
+    const err = b && !b.running && b.error ? b.error : null;
+    if (err === B.alerted) return;
+    B.alerted = err;
+    showBanner(err ? `Approvals bridge is not listening: ${err.replace(/[.\s]*$/, '.')} Approval cards from VS Code and terminals will not appear here.` : '', { key: 'bridge', severity: 'error' });
   }
 
   // A one-time offer on first run; afterwards the Settings switch is the way in.
@@ -1120,7 +1189,7 @@
   function answerPlan(ask, decision, message) {
     window.stage.chat.reply({ reqId: ask.reqId, decision, message });
     if (decision !== 'release') { markPlanAnswered(ask.plan || (ask.view && ask.view.text)); dirty(); }
-    const mode ={ 'plan-ask': 'default', 'plan-bypass': 'bypassPermissions', 'plan-edits': 'acceptEdits' }[decision];
+    const mode = ChatRules.PLAN_MODES[decision];
     const c = C.chats.get(ask.chatId);
     if (mode && c) {
       c.mode = mode;
@@ -1258,7 +1327,7 @@
       const asking = d.state === 'needs-you';
       return {
         id: a.id, parentId: parentOf(a), type: a.agentType, kind: d.state, badge: badgeOf(a), name: a.id === 'main' ? 'Main agent' : a.label || a.agentType || '',
-        state: def.label || d.state, detail: d.detail, elapsed: fmtDur(now - (a.since || a.ts)),
+        state: def.label || d.state, detail: d.detail, elapsed: fmtDur(now - (a.since || a.ts)), since: a.since || a.ts,
         color: def.color, body: bodyColor(a.agentType), asking,
         active: isActiveState(d.state) && !asking, dim: ['done', 'error'].includes(d.state),
         prompt: a.prompt || '', msg: a.msg && now - a.msg.ts < MSG_MS ? a.msg : null,
@@ -1272,6 +1341,7 @@
     const types = O.defs.includes('Explore') ? O.defs : [...O.defs, 'Explore'];
     const defs = types.map((type) => ({ type, badge: badgeOf({ agentType: type }), body: bodyColor(type), color: idle }));
     O.host.dataset.empty = list.length || defs.length ? '' : '1';
+    for (const x of list) if (x.msg) S.nextChangeAt = Math.min(S.nextChangeAt || Infinity, x.msg.ts + MSG_MS);
     O.view.update(list, defs, { meeting: sessionPlanning(s, now), record: chessRecord() });
     if (O.key !== s.key) { O.key = s.key; O.view.fit(); }
   }
@@ -1290,7 +1360,7 @@
     sync(tiles, shown, (x) => x.s.key, (x) => {
       const t = el('button', { class: 'tile', onclick: () => select(t.dataset.k) },
         el('div', { class: 'th' }, el('span', { class: 'live' }), el('span', { class: 'title' }), el('span', { class: 'src' })),
-        el('div', { class: 'sub' }),
+        el('div', { class: 'sub' }, el('span', { class: 'proj' }), el('span', { class: 'age' })),
         el('div', { class: 'crew' }),
         el('div', { class: 'now' }, el('b'), el('span')));
       return t;
@@ -1303,7 +1373,8 @@
       const src = t.querySelector('.src');
       setText(src, (SOURCES.find((y) => y.id === s.source) || { label: s.source }).label);
       src.className = `src ${s.source}`;
-      setText(t.querySelector('.sub'), `${s.project || ''} · ${timeAgo(s.lastTs)}`);
+      setText(t.querySelector('.sub .proj'), `${s.project || ''} · `);
+      setAge(t.querySelector('.sub .age'), s.lastTs, 'timeAgo');
       const agents = [...s.agents.values()].sort((a, b) =>
         (a.id === 'main' ? -1 : b.id === 'main' ? 1 : 0)
         || (isActiveState(display(s, b, now).state) - isActiveState(display(s, a, now).state))
@@ -2073,7 +2144,14 @@
     toggle(dot, 'on', status === 'live');
     toggle(dot, 'ask', status === 'ask');
     if (u.clock.hidden !== !s) u.clock.hidden = !s;
-    if (s) { setText(u.clock.querySelector('.n'), ago(s.lastTs)); u.clock.title = `Last activity ${timeAgo(s.lastTs)}`; }
+    if (s) {
+      const n = u.clock.querySelector('.n');
+      setAge(n, s.lastTs, 'ago');
+      n.dataset.titleFmt = 'timeAgo';
+      n.dataset.titleOn = 'parent';
+      n.dataset.titlePre = 'Last activity ';
+      u.clock.title = `Last activity ${timeAgo(s.lastTs)}`;
+    }
   }
 
   // Shift+Tab in the text box steps through the modes in menu order.
@@ -2292,6 +2370,13 @@
     u.ta.focus();
   }
 
+  // Drops a draft's attachments and frees their image thumbnails' blob URLs (a sent message never shows
+  // a draft thumb: the send passes path, name, type and size only).
+  function dropFiles(key) {
+    for (const a of C.files.get(key) || []) if (a.thumb) URL.revokeObjectURL(a.thumb);
+    C.files.delete(key);
+  }
+
   function renderFiles() {
     const u = C.ui;
     if (!u) return;
@@ -2405,7 +2490,7 @@
   }
 
   function onUpdateInstalled({ to }) {
-    UI.banner(`Claude updated to ${to} — new chats use it.`, { clearAfter: 8000 });
+    UI.banner(`Claude updated to ${to} — new chats use it.`, { key: 'update', severity: 'info', clearAfter: 8000 });
     C.runtimeAt = 0;
     ensureRuntime();
   }
@@ -2440,7 +2525,7 @@
   }
 
   function onVsInstalled({ to }) {
-    UI.banner(`VS Code updated to ${to}.`, { clearAfter: 8000 });
+    UI.banner(`VS Code updated to ${to}.`, { key: 'update', severity: 'info', clearAfter: 8000 });
   }
 
   function appInfoText(s) {
@@ -2460,7 +2545,7 @@
     const info = $('#appUpdateInfo');
     if (info) setText(info, appInfoText(s));
     if (AU.card && AU.card.isConnected) renderAppCard(AU.card, s);
-    if (s && s.ready && s.ready !== wasReady) showBanner(`Claude Dev Tool ${s.ready} is ready. Open Updates (the dot in the activity bar) to restart, or it installs when you quit.`);
+    if (s && s.ready && s.ready !== wasReady) showBanner(`Claude Dev Tool ${s.ready} is ready. Open Updates (the dot in the activity bar) to restart, or it installs when you quit.`, { key: 'update', severity: 'info' });
   }
 
   // The Claude Dev Tool card of the Updates pop-up.
@@ -2825,7 +2910,7 @@
     if (!r || !r.ok) { setStatus((r && r.error) || 'Could not send.', true); updateComposer(); return; }
     if (u.key === t.key) { u.ta.value = ''; autosize(); }
     C.drafts.delete(t.key);
-    C.files.delete(t.key);
+    dropFiles(t.key);
     renderFiles();
     if (r.handedOff) {
       setStatus('Sent to VS Code — if it is still in the input box there, press Enter.');
@@ -2872,6 +2957,7 @@
     } else if (ev.type === 'result') {
       c.busy = false;
       if (mine()) setStatus(ev.error || '', !!ev.error);
+      if (ev.sessionId && ChatRules.endStreams(ST, ev.sessionId, Date.now())) paintStreamSoon(ev.sessionId);
       if (ev.text && ev.sessionId) {
         const m = ChatRules.streamMsg(ST, ev.sessionId, `cmd-${Date.now()}`);
         m.blocks.set(0, { kind: 'text', text: ev.text });
@@ -2887,6 +2973,8 @@
       if (C.newChat === ev.chatId) C.newChat = null;
       for (const [id, p] of C.asks) if (p.chatId === ev.chatId) C.asks.delete(id);
       if (was && was.busy) setStatus('Claude stopped.', true);
+      // A process that died mid-message sent no stream-end: its half-written bubble is finished here.
+      if (ev.sessionId && ChatRules.endStreams(ST, ev.sessionId, Date.now())) paintStreamSoon(ev.sessionId);
     }
     const t = chatTarget();
     if (t && ev.sessionId && t.sessionId === ev.sessionId) scheduleActivityReload();
@@ -3557,9 +3645,16 @@
       const d = device();
       if (!d) return;
       if (F.mirrors.has(d.id)) { window.stage.mirror.stop(d.id); return; }
-      const r = await window.stage.mirror.start({ deviceId: d.id, name: d.name });
+      const r = await window.stage.mirror.start({ deviceId: d.id, name: d.name, audio: u.sound.value });
       if (!r.ok) { setView('run'); appendLog(u.cwd, `\n${r.error}\n`, 'run'); activate('flutter'); }
     });
+    // Where the mirrored phone's sound plays. scrcpy cannot switch it live, so it applies on the next Mirror.
+    u.sound = el('select', { 'aria-label': 'Mirror sound', onchange: () => store.set('mirrorAudio', u.sound.value) },
+      el('option', { value: 'phone', title: 'Sound stays on the phone' }, '🔈 Sound: phone'),
+      el('option', { value: 'pc', title: 'Sound plays on this PC only' }, '🔊 Sound: PC'),
+      el('option', { value: 'both', title: 'Sound plays on the phone and this PC (Android 13+)' }, '🔊 Sound: both'));
+    u.sound.value = store.get('mirrorAudio', 'pc');
+    if (!u.sound.value) u.sound.value = 'pc';
     u.clean = btn('', 'Clean + pub get', 'flutter clean, then flutter pub get', () => act(() => window.stage.flutter.cleanGet(u.cwd), 'run'));
     u.run = btn('primary', '▶ Run', 'flutter run on the selected device', () => {
       const d = device();
@@ -3578,7 +3673,7 @@
       el('button', { 'data-v': 'logs', onclick: () => setView('logs') }, 'Device logs'));
     u.pill = el('span', { class: 'pill', 'aria-live': 'polite' });
     u.clear = btn('', 'Clear', 'Clear this output', () => { F.logs.set(logKey(u.k, F.view), ''); u.log.textContent = ''; });
-    $('#flutterBar').replaceChildren(u.folder, u.proj, u.device, u.refresh, u.mirror, el('span', { class: 'sep' }), u.clean, u.run,
+    $('#flutterBar').replaceChildren(u.folder, u.proj, u.device, u.refresh, u.mirror, u.sound, el('span', { class: 'sep' }), u.clean, u.run,
       u.reload, u.restart, u.stop, u.logsBtn, u.pill, el('span', { class: 'grow' }), u.views, u.clear);
     u.device.addEventListener('change', updateFlutter);
     F.ui = u;
@@ -3612,6 +3707,8 @@
     setText(u.mirror, mirroring ? '■ Stop mirror' : '📱 Mirror');
     toggle(u.mirror, 'danger', mirroring);
     u.mirror.title = android || mirroring ? (mirroring ? 'Close the mirror window' : 'Show this phone’s screen in a window (scrcpy)') : 'Mirroring works for Android devices only';
+    u.sound.disabled = !android || mirroring;
+    u.sound.title = mirroring ? 'Stop the mirror to change where its sound plays' : 'Where the phone’s sound plays while mirroring. Takes effect on the next Mirror.';
     let pill = u.ok ? 'Idle' : 'Cannot run here';
     let cls = '';
     if (running === 'run') { pill = `Running on ${F.runOn.get(u.k) || 'device'}`; cls = 'run'; }
@@ -4201,6 +4298,7 @@
     sel: null, // the highlighted row's key
     rows: [], // the rows as drawn: { kind: 'file' | 'match', key, f, m }
     ver: 0,
+    undo: null, // the last replace, until undone or dismissed: { id (main's batch), docs: [{ key, model, ver, saved }], n, files, root }
   };
   const SR_SAVED = ['query', 'replace', 'include', 'exclude', 'matchCase', 'wholeWord', 'regex', 'showReplace', 'showDetails'];
   const srSave = () => store.set('search', Object.fromEntries(SR_SAVED.map((k) => [k, Q[k]])));
@@ -4283,13 +4381,25 @@
     return rows;
   }
   const srReplacing = () => Q.showReplace && !!Q.res;
+  // The strip under the summary that offers to undo the last replace until it is undone or dismissed.
+  function renderSrUndo() {
+    const box = $('#srUndo');
+    const u = Q.undo;
+    if (box.hidden !== !u) box.hidden = !u;
+    if (!u) { box.replaceChildren(); return; }
+    box.replaceChildren(
+      el('span', { class: 'grow', text: `Replaced ${u.n} in ${u.files} file${u.files === 1 ? '' : 's'}.` }),
+      el('button', { class: 'btn sm', onclick: srUndo }, 'Undo'),
+      el('button', { class: 'icon-sm', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => { Q.undo = null; srChanged(); } }, '×'));
+  }
 
   function renderSearch() {
     if (A.mode) return;
     const panel = panelEl('search');
     if (!panel || panel.hidden) return;
-    // The folder changed under the results: search it instead.
+    // The folder changed under the results: search it instead. The last replace stays with its folder.
     if (Q.root !== X.root && X.root && Q.query) runSearch();
+    if (Q.undo && Q.undo.root !== X.root) Q.undo = null;
     const showRepl = Q.showReplace;
     const rr = $('#srReplaceRow');
     if (rr.hidden !== !showRepl) rr.hidden = !showRepl;
@@ -4320,6 +4430,7 @@
     }
     sum.className = `sr-summary${cls ? ` ${cls}` : ''}`;
     setText(sum, text);
+    renderSrUndo();
     $('#srReplaceAll').disabled = !(srReplacing() && files);
     for (const id of ['#srRefresh', '#srClear', '#srCollapse']) $(id).disabled = !Q.query && !Q.res;
     if (Q.sel && !Q.rows.some((r) => r.key === Q.sel)) Q.sel = null;
@@ -4416,8 +4527,11 @@
     }
     const q = SearchQuery.buildRegex(opts);
     if (!q.ok) return 0;
+    let undoId = null;
     const disk = [];
     const problems = [];
+    const docs = []; // open documents changed, so Undo can step their models back
+    let files = 0;
     let done = 0;
     for (const t of targets) {
       const d = E.docs.get(exKey(t.f.path));
@@ -4425,7 +4539,11 @@
         const wasDirty = d.dirty;
         const k = replaceInModel(d, q.re, opts.regex, replacement, t.ms);
         done += k;
-        if (k && !wasDirty && !(await saveDoc(d.path))) problems.push(`${baseName(d.path)}: changed in the editor, not saved`);
+        if (!k) continue;
+        files++;
+        const saved = !wasDirty && await saveDoc(d.path);
+        if (!wasDirty && !saved) problems.push(`${baseName(d.path)}: changed in the editor, not saved`);
+        docs.push({ key: d.key, path: d.path, model: d.model, ver: d.model.getAlternativeVersionId(), saved });
         continue;
       }
       // Every match left in the file goes by offset, so dismissed rows stay as they are.
@@ -4437,13 +4555,48 @@
       if (!r.ok) problems.push(r.error);
       else {
         done += r.count;
+        files += r.results.filter((x) => x.ok && x.count).length;
         for (const x of r.results) if (!x.ok) problems.push(`${baseName(x.path || '')}: ${x.error}`);
+        if (r.count && r.undoId == null) problems.push('too large to undo');
+        undoId = r.undoId;
       }
     }
-    showBanner(problems.length ? `Replaced ${done}. Not replaced: ${problems.slice(0, 3).join(' · ')}${problems.length > 3 ? ` (+${problems.length - 3} more)` : ''}` : '');
+    // main dropped its earlier batch, so the strip now offers only this replace (or nothing).
+    Q.undo = done && (undoId != null || docs.length) ? { id: undoId, docs, n: done, files, root: res.root } : null;
+    showBanner(problems.length ? `Replaced ${done}. Not replaced: ${srList(problems)}` : '', { key: 'replace', severity: 'warn' });
     scheduleGit(150);
     await runSearch();
     return done;
+  }
+  const srList = (xs) => `${xs.slice(0, 3).join(' · ')}${xs.length > 3 ? ` (+${xs.length - 3} more)` : ''}`;
+  // Puts back the last replace: main rewrites the files it changed (except any changed on disk since),
+  // and each open document steps its model back one undo step if nothing was typed there since.
+  async function srUndo() {
+    const u = Q.undo;
+    if (!u) return 0;
+    Q.undo = null;
+    srChanged();
+    const problems = [];
+    let n = 0;
+    for (const x of u.docs) {
+      const d = E.docs.get(x.key);
+      if (!d || d.model !== x.model || d.model.getAlternativeVersionId() !== x.ver) { problems.push(`${baseName(x.path)}: edited since the replace`); continue; }
+      d.model.undo();
+      n++;
+      if (x.saved && !(await saveDoc(d.path))) problems.push(`${baseName(d.path)}: not saved`);
+    }
+    if (u.id != null) {
+      const r = await window.stage.search.undo({ id: u.id });
+      if (!r.ok) problems.push(r.error);
+      else {
+        n += r.count;
+        for (const x of r.results) if (!x.ok) problems.push(`${baseName(x.path || '')}: ${x.error}`);
+      }
+    }
+    showBanner(problems.length ? `Undid ${n} file${n === 1 ? '' : 's'}. Not undone: ${srList(problems)}` : '', { key: 'replace', severity: 'warn' });
+    scheduleGit(150);
+    await runSearch();
+    return n;
   }
   // Replaces the chosen matches in an open document's model, found again in the model's current text
   // by line and column (the search read the file from disk). Answers how many it replaced.
@@ -4530,7 +4683,9 @@
   const isFileTab = (k) => typeof k === 'string' && k.startsWith(FILE);
   const fileTabs = () => (S.ui ? S.ui.tabs.filter(isFileTab) : []);
   // revealNext: { key, line, col, len } — the match a Search result opened, selected once its model is shown.
-  const E = { monaco: null, loading: null, editor: null, docs: new Map(), focusNext: false, revealNext: null };
+  // compare: { key, original } while a conflicted file is shown against its text on disk (diff: that view's
+  // diff editor, kept for reuse).
+  const E = { monaco: null, loading: null, editor: null, docs: new Map(), focusNext: false, revealNext: null, compare: null, diff: null };
   const MONACO_BASE = new URL('../node_modules/monaco-editor/min/', location.href).href;
   const LANG_EXT = {
     '.jsonc': 'json', '.jsonl': 'json', '.arb': 'json', '.webmanifest': 'json', '.yml': 'yaml', '.gradle': 'kotlin', '.kts': 'kotlin', '.nuspec': 'xml', '.plist': 'xml',
@@ -4680,10 +4835,11 @@
     if (S.ui.preview === p) S.ui.preview = null;
     disposeDoc(p);
     if (S.ui.file === p) {
-      const next = S.ui.tabs.slice(0, j).reverse().concat(S.ui.tabs.slice(j)).find((k) => isFileTab(k) || tabSession(k));
+      const next = S.ui.tabs.slice(0, j).reverse().concat(S.ui.tabs.slice(j)).find((k) => isFileTab(k) || isCliTab(k) || tabSession(k));
       S.ui.file = null;
       if (wasActive) {
         if (next && isFileTab(next)) { S.ui.file = next.slice(FILE.length); S.ui.tab = 'editor'; loadDoc(S.ui.file); }
+        else if (next && isCliTab(next)) { S.ui.cli = next; S.ui.tab = 'cli'; }
         else { S.ui.tab = 'chat'; if (next && S.selected !== next) select(next); }
       } else { const f = fileTabs()[0]; S.ui.file = f ? f.slice(FILE.length) : null; }
     }
@@ -4697,17 +4853,18 @@
     closeCtx();
     closeMenus();
     if (editorTab() === 'editor' && S.ui.file) { closeFileTab(S.ui.file); return; }
+    if (editorTab() === 'cli' && S.ui.cli) { cliClose(S.ui.cli); return; }
     if (S.selected && S.ui.tabs.includes(S.selected)) closeSessionTab(S.selected);
   }
   // The tab strip as drawn: S.ui.tabs, then the untitled Claude Code tab when nothing is selected.
   function tabOrder() {
     const o = [];
-    for (const k of S.ui.tabs) if (isFileTab(k) || tabSession(k)) o.push(k);
+    for (const k of S.ui.tabs) if (isFileTab(k) || (isCliTab(k) && CL.panes.has(k)) || tabSession(k)) o.push(k);
     if (!S.selected) o.push('chat');
     return o;
   }
   function activateTab(id) {
-    if (id === 'chat') { select(null); showChatTab(); } else if (isFileTab(id)) showFileTab(id.slice(FILE.length), true); else { select(id); showChatTab(); }
+    if (id === 'chat') { select(null); showChatTab(); } else if (isFileTab(id)) showFileTab(id.slice(FILE.length), true); else if (isCliTab(id)) showCliTab(id); else { select(id); showChatTab(); }
   }
   // Shortcuts the main process forwards (before the default menu sees them): Ctrl+W closes the active
   // tab, Ctrl+T starts a new session, Ctrl+1…9 pick a tab by position (9 = the last one).
@@ -4775,6 +4932,7 @@
     if (!d) return;
     E.docs.delete(k);
     if (d.sub) d.sub.dispose();
+    closeCompare(k);
     if (d.model) { if (E.editor && E.editor.getModel() === d.model) E.editor.setModel(null); d.model.dispose(); }
   }
   // Writes the model back with the file's own BOM and line endings. The main process refuses when the
@@ -4798,6 +4956,7 @@
     d.conflict = false;
     d.missing = false;
     d.saveError = null;
+    closeCompare(d.key);
     if (S.ui.preview === p) S.ui.preview = null;
     saveShell();
     $('#tabs').dataset.sig = '';
@@ -4823,6 +4982,7 @@
     d.size = r.size;
     d.conflict = false;
     d.missing = false;
+    closeCompare(d.key);
     $('#tabs').dataset.sig = '';
     renderShell();
     dirty();
@@ -4834,7 +4994,42 @@
     if (E.docs.get(d.key) !== d) return;
     if (!r.ok) { if (r.missing && !d.missing) { d.missing = true; renderShell(); } return; }
     if (Math.abs(r.mtimeMs - d.mtimeMs) < 1 && r.size === d.size) { if (d.missing) { d.missing = false; renderShell(); } return; }
-    if (d.kind !== 'text' || !d.dirty) reloadDoc(d); else { d.conflict = true; renderShell(); }
+    if (d.kind !== 'text' || !d.dirty) reloadDoc(d);
+    else { d.conflict = true; if (E.compare && E.compare.key === d.key) openCompare(d); renderShell(); }
+  }
+  // Compare (from the conflict notice): the file on disk on the left, read-only, and the open document on
+  // the right. The right side is the document's own model, so edits there are the unsaved text that
+  // Overwrite then saves.
+  async function openCompare(d) {
+    const r = await window.stage.explorer.read(d.path);
+    if (E.docs.get(d.key) !== d || !d.model || !E.monaco) return;
+    if (!r.ok || typeof r.text !== 'string') { showBanner(`Could not read ${baseName(d.path)} from disk: ${r.error || 'not a text file'}`); return; }
+    const m = E.monaco;
+    const eol = r.eol === '\r\n' ? m.editor.EndOfLineSequence.CRLF : m.editor.EndOfLineSequence.LF;
+    if (E.compare && E.compare.key === d.key) { E.compare.original.setValue(r.text); E.compare.original.setEOL(eol); return; }
+    closeCompare();
+    const original = m.editor.createModel(r.text, langFor(d.path));
+    original.setEOL(eol);
+    if (!E.diff) {
+      E.diff = m.editor.createDiffEditor($('#edDiffHost'), {
+        theme: 'cas', readOnly: false, originalEditable: false, automaticLayout: true, renderSideBySide: true,
+        useInlineViewWhenSpaceIsLimited: false, fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13,
+        minimap: { enabled: false }, scrollBeyondLastLine: false, renderOverviewRuler: true, renderMarginRevertIcon: true,
+        hideUnchangedRegions: { enabled: true, contextLineCount: 3, minimumLineCount: 5, revealLineCount: 20 },
+      });
+      bindShortcuts(E.diff.getModifiedEditor(), m);
+    }
+    E.compare = { key: d.key, original };
+    E.diff.setModel({ original, modified: d.model });
+    renderShell();
+  }
+  // Ends the compare view, of the given document only when a key is passed.
+  function closeCompare(key) {
+    const c = E.compare;
+    if (!c || (key && c.key !== key)) return;
+    E.compare = null;
+    if (E.diff) E.diff.setModel(null);
+    c.original.dispose();
   }
   // A rename in the tree moves the open tabs with it. A model's URI is fixed, so the text moves to a
   // new model and the unsaved state comes along.
@@ -4857,6 +5052,7 @@
         const view = showing ? E.editor.saveViewState() : d.view;
         const wasDirty = d.dirty;
         if (d.sub) d.sub.dispose();
+        if (E.compare && E.diff && E.diff.getModel() && E.diff.getModel().modified === d.model) closeCompare();
         if (showing) E.editor.setModel(null);
         d.model.dispose();
         makeModel(d, text);
@@ -4878,7 +5074,11 @@
     const host = $('#edHost');
     const view = $('#edView');
     const notice = $('#edNotice');
+    const diffHost = $('#edDiffHost');
     const d = p ? E.docs.get(exKey(p)) : null;
+    if (E.compare && (!d || E.compare.key !== d.key)) closeCompare(); // another file is showing
+    const comparing = !!(E.compare && d && E.compare.key === d.key);
+    if (diffHost.hidden !== !comparing) diffHost.hidden = !comparing;
     renderCrumbs(p, d);
     if (!p) { host.hidden = true; view.hidden = true; notice.hidden = true; return; }
     if (!d || d.loading) {
@@ -4891,6 +5091,7 @@
     if (d.kind !== 'text') { showView(view, host, `${d.kind}|${d.path}|${d.mtimeMs}|${d.error || ''}`, viewFor(d)); return; }
     if (!E.monaco || !d.model) { showView(view, host, `loading|${p}`, el('div', { class: 'muted', text: 'Opening…' })); return; }
     view.hidden = true;
+    if (comparing) { host.hidden = true; return; }
     host.hidden = false;
     const ed = ensureEditor();
     if (ed.getModel() !== d.model) {
@@ -4927,14 +5128,18 @@
   }
   function renderNotice(box, d) {
     const kind = d.conflict ? 'conflict' : d.missing ? 'missing' : d.saveError ? 'error' : null;
-    const sig = kind ? `${kind}|${d.path}|${d.saveError || ''}` : '';
+    const comparing = !!(E.compare && E.compare.key === d.key);
+    const sig = kind ? `${kind}|${d.path}|${d.saveError || ''}|${comparing}` : '';
     if (box.dataset.sig === sig) { if (box.hidden !== !kind) box.hidden = !kind; return; }
     box.dataset.sig = sig;
     box.hidden = !kind;
     if (!kind) return;
     toggle(box, 'danger', kind === 'error');
     const btn = (label, fn, cls) => el('button', { class: `btn sm${cls ? ` ${cls}` : ''}`, onclick: fn }, label);
-    if (kind === 'conflict') box.replaceChildren(el('span', { class: 'grow', text: 'This file changed on disk since you opened it.' }), btn('Reload from disk', () => reloadDoc(d)), btn('Overwrite', () => saveDoc(d.path, { force: true }), 'primary'));
+    // Compare leads; Overwrite is secondary, since it throws away what changed on disk.
+    if (kind === 'conflict') box.replaceChildren(el('span', { class: 'grow', text: comparing ? 'Comparing: on disk (left) with your unsaved changes (right).' : 'This file changed on disk since you opened it.' }),
+      comparing ? btn('Close Compare', () => { closeCompare(d.key); renderShell(); }, 'primary') : btn('Compare', () => openCompare(d), 'primary'),
+      btn('Reload from disk', () => reloadDoc(d)), btn('Overwrite', () => saveDoc(d.path, { force: true })));
     else if (kind === 'missing') box.replaceChildren(el('span', { class: 'grow', text: 'This file was deleted or moved on disk.' }), btn('Save anyway', () => saveDoc(d.path, { force: true }), 'primary'), btn('Close', () => closeFileTab(d.path, { force: true })));
     else box.replaceChildren(el('span', { class: 'grow', text: d.saveError }), btn('Dismiss', () => { d.saveError = null; renderShell(); }));
   }
@@ -4995,7 +5200,7 @@
   // groups: terminals in list order, each { el, panes, focus }; a pane is { id (the shell's, once it
   // started), xt, fit, host, div, group, size, shell, cwd, exited }. early: output that arrived before
   // its pane learned the shell's id.
-  const T = { lib: null, loading: null, groups: [], active: null, byId: new Map(), early: new Map(), creating: 0 };
+  const T = { lib: null, loading: null, groups: [], active: null, byId: new Map(), early: new Map(), creating: 0, fitKey: null };
 
   function ensureXterm() {
     if (T.lib) return Promise.resolve(T.lib);
@@ -5028,14 +5233,7 @@
     try { lib = await ensureXterm(); } catch (e) { showBanner(`Terminal: ${e.message}`); return null; }
     const host = el('div', { class: 'term-pane' });
     const div = el('div', { class: 'term-split', role: 'separator', 'aria-label': 'Resize terminals' });
-    const xt = new lib.Terminal({
-      fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13, lineHeight: 1.1,
-      cursorBlink: true, scrollback: 5000, theme: TERM_THEME, allowTransparency: false, drawBoldTextInBrightColors: true,
-    });
-    const fit = new lib.FitAddon();
-    xt.loadAddon(fit);
-    // Links open on Ctrl+click, as in VS Code (the window's open handler sends http(s) to the browser).
-    xt.loadAddon(new lib.WebLinksAddon((e, uri) => { if (e.ctrlKey || e.metaKey) window.open(uri); }));
+    const { xt, fit } = termMake(lib);
     const p = { id: null, xt, fit, host, div, group: null, size: 1, shell: 'terminal', cwd: cwd || explorerRoot() || S.project || null, exited: false };
     if (!g) {
       g = { el: el('div', { class: 'term-group' }), panes: [], focus: null };
@@ -5073,12 +5271,29 @@
     return p;
   }
 
-  // Keys, focus, clipboard and resizing for one pane.
+  // An xterm.js terminal with the panel's look; links open on Ctrl+click, as in VS Code (the window's
+  // open handler sends http(s) to the browser). Shared by the bottom panes and the terminal Claude tabs.
+  function termMake(lib) {
+    const xt = new lib.Terminal({
+      fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13, lineHeight: 1.1,
+      cursorBlink: true, scrollback: 5000, theme: TERM_THEME, allowTransparency: false, drawBoldTextInBrightColors: true,
+    });
+    const fit = new lib.FitAddon();
+    xt.loadAddon(fit);
+    xt.loadAddon(new lib.WebLinksAddon((e, uri) => { if (e.ctrlKey || e.metaKey) window.open(uri); }));
+    return { xt, fit };
+  }
+  // A pane still on screen: a bottom pane in its group, or a terminal Claude tab not yet closed.
+  const termLive = (p) => (p.kind === 'cli' ? CL.panes.get(p.key) === p : !!p.group);
+
+  // Keys, focus, clipboard and resizing for one pane (a bottom pane, or a terminal Claude tab's).
   function termWire(p) {
     const { xt, host } = p;
     xt.onData((d) => {
-      if (p.exited) { termKill(p); return; } // any key closes a pane whose shell has ended
-      if (p.id) window.stage.terminal.write(p.id, d);
+      if (p.exited) { if (p.kind === 'cli') cliClose(p.key); else termKill(p); return; } // any key closes a pane whose shell has ended
+      if (!p.id) return;
+      if (d === '\r' && p.kind !== 'cli' && termClaude(p)) return; // `claude` opens in a middle tab instead
+      window.stage.terminal.write(p.id, d);
     });
     xt.onResize(({ cols, rows }) => { if (p.id) window.stage.terminal.resize(p.id, cols, rows); });
     // The panel's shortcuts stay with the app; the rest belongs to the shell. Ctrl+C copies a selection
@@ -5096,6 +5311,7 @@
       return true;
     });
     xt.textarea.addEventListener('focus', () => {
+      if (p.kind === 'cli') { window.stage.terminal.focus(true); return; }
       p.group.focus = p;
       T.active = p.group;
       window.stage.terminal.focus(true);
@@ -5119,11 +5335,12 @@
   }
   async function termPaste(p) {
     const text = await window.stage.paste().catch(() => '');
-    if (text && p.group) p.xt.paste(text);
+    if (text && termLive(p)) p.xt.paste(text);
   }
   // Fits a pane to its box; a hidden pane (panel collapsed, another terminal shown) has no size and keeps its own.
   function termFit(p) {
-    if (!p.group || !p.host.offsetWidth || !p.host.offsetHeight) return;
+    PERF.fits++;
+    if (!termLive(p) || !p.host.offsetWidth || !p.host.offsetHeight) return;
     try { p.fit.fit(); } catch { /* not rendered yet */ }
   }
 
@@ -5261,10 +5478,10 @@
     if (!p) return;
     T.byId.delete(id);
     p.id = null;
-    if (!code) { termKill(p); return; }
+    if (!code) { if (p.kind === 'cli') cliClose(p.key); else termKill(p); return; }
     p.exited = true;
-    p.xt.write(`\r\n\x1b[90m[The process exited with code ${code}. Press any key to close this terminal.]\x1b[0m`);
-    renderTermList();
+    p.xt.write(`\r\n\x1b[90m[The process exited with code ${code}. Press any key to close this ${p.kind === 'cli' ? 'tab' : 'terminal'}.]\x1b[0m`);
+    if (p.kind === 'cli') { $('#tabs').dataset.sig = ''; renderShell(); } else renderTermList();
   }
 
   // After the shell's panels move: the Terminal tools show with the Terminal view, and an open Terminal
@@ -5273,8 +5490,11 @@
     const on = shown('terminal');
     const tools = $('#termTools');
     if (tools.hidden !== !on) tools.hidden = !on;
-    if (!on) return;
+    if (!on) { T.fitKey = null; return; }
     if (!T.groups.length && !T.creating) { termOpen(null); return; }
+    const key = T.active ? T.active : null;
+    if (T.fitKey === key) return;
+    T.fitKey = key;
     requestAnimationFrame(() => { for (const p of T.active ? T.active.panes : []) termFit(p); });
   }
 
@@ -5287,6 +5507,139 @@
     if (p) p.xt.focus();
   }
 
+  // ── Terminal Claude in a middle tab. Enter on a `claude …` line in a bottom pane cancels that line in
+  // the shell (Ctrl+C leaves a fresh prompt) and runs the same line in a new pty shown as a tab beside
+  // the session and file tabs ("cli:<n>" entries in S.ui.tabs; S.ui.cli is the active one). Exit code 0
+  // closes the tab; closing the tab ends Claude. Never saved: the pty dies with the page.
+  const CLI = 'cli:';
+  const CL = { panes: new Map(), seq: 0 };
+  const isCliTab = (k) => typeof k === 'string' && k.startsWith(CLI);
+  const cliTabs = () => (S.ui ? S.ui.tabs.filter(isCliTab) : []);
+
+  // The command line under the cursor, prompt included: the wrapped rows that make it up, stopping at
+  // PSReadLine's grey inline prediction (dim or italic cells after the cursor), which Enter does not run.
+  function termLine(xt) {
+    const b = xt.buffer.active;
+    const y = b.baseY + b.cursorY;
+    let start = y;
+    while (start > 0 && b.getLine(start) && b.getLine(start).isWrapped) start--;
+    let end = y;
+    while (b.getLine(end + 1) && b.getLine(end + 1).isWrapped) end++;
+    let text = '';
+    for (let i = start; i <= end; i++) {
+      const line = b.getLine(i);
+      if (!line) break;
+      let cut = line.length;
+      if (i >= y) {
+        for (let x = i === y ? b.cursorX : 0; x < line.length; x++) {
+          const c = line.getCell(x);
+          if (c && c.getChars() && (c.isDim() || c.isItalic())) { cut = x; break; }
+        }
+      }
+      text += line.translateToString(i === end || cut < line.length, 0, cut);
+      if (cut < line.length) break;
+    }
+    return text;
+  }
+  // On Enter in a bottom pane: true when the line runs Claude and was moved to a middle tab.
+  function termClaude(p) {
+    if (p.xt.buffer.active.type !== 'normal') return false; // a full-screen program owns the keys
+    const hit = TermCommand.claudeLine(termLine(p.xt), { win: /^powershell|^pwsh/i.test(p.shell || '') });
+    if (!hit) return false;
+    window.stage.terminal.write(p.id, '\x03');
+    cliOpen(hit.line, hit.cwd || p.cwd);
+    return true;
+  }
+
+  async function cliOpen(line, cwd) {
+    let lib;
+    try { lib = await ensureXterm(); } catch (e) { showBanner(`Terminal: ${e.message}`); return null; }
+    const key = `${CLI}${++CL.seq}`;
+    const host = el('div', { class: 'term-pane cli-pane' });
+    const { xt, fit } = termMake(lib);
+    const p = { kind: 'cli', key, id: null, xt, fit, host, line, cwd: cwd || null, exited: false };
+    CL.panes.set(key, p);
+    // The new tab goes right after the one on screen.
+    const tab = editorTab();
+    const cur = tab === 'editor' && S.ui.file ? FILE + S.ui.file : tab === 'cli' ? S.ui.cli : S.selected;
+    const at = cur ? S.ui.tabs.indexOf(cur) : -1;
+    S.ui.tabs.splice(at >= 0 ? at + 1 : S.ui.tabs.length, 0, key);
+    $('#cliPanes').append(host);
+    showCliTab(key);
+    xt.open(host);
+    termWire(p);
+    termFit(p);
+    xt.focus();
+    const r = await window.stage.terminal.create({ cwd: p.cwd, command: line, cols: xt.cols, rows: xt.rows }).catch((e) => ({ ok: false, error: e.message }));
+    if (!termLive(p)) { if (r && r.ok) window.stage.terminal.kill(r.id); return null; } // closed while starting
+    if (!r || !r.ok) {
+      p.exited = true;
+      xt.write(`\x1b[31mClaude could not start: ${(r && r.error) || 'unknown error'}\x1b[0m\r\n`);
+      $('#tabs').dataset.sig = '';
+      renderShell();
+      return p;
+    }
+    p.id = r.id;
+    p.cwd = r.cwd;
+    if (r.build) xt.options.windowsPty = { backend: 'conpty', buildNumber: r.build };
+    T.byId.set(r.id, p);
+    if (T.early.has(r.id)) { xt.write(T.early.get(r.id)); T.early.delete(r.id); }
+    window.stage.terminal.resize(r.id, xt.cols, xt.rows);
+    $('#tabs').dataset.sig = '';
+    renderShell();
+    return p;
+  }
+
+  function showCliTab(key) {
+    if (!CL.panes.has(key)) return;
+    S.ui.cli = key;
+    S.ui.tab = 'cli';
+    saveShell();
+    $('#tabs').dataset.sig = '';
+    renderShell();
+    dirty();
+    const p = CL.panes.get(key);
+    requestAnimationFrame(() => { if (termLive(p)) p.xt.focus(); });
+  }
+
+  // The tab's × (or exit code 0): ends Claude and removes the tab; the neighbour (left first) takes over.
+  function cliClose(key) {
+    const p = CL.panes.get(key);
+    const wasActive = editorTab() === 'cli' && S.ui.cli === key;
+    if (p) {
+      const hadFocus = p.host.contains(document.activeElement);
+      CL.panes.delete(key);
+      if (p.id) { window.stage.terminal.kill(p.id); T.byId.delete(p.id); T.early.delete(p.id); }
+      if (p.ro) p.ro.disconnect();
+      p.xt.dispose();
+      p.host.remove();
+      if (hadFocus) window.stage.terminal.focus(false);
+    }
+    const j = S.ui.tabs.indexOf(key);
+    if (j >= 0) S.ui.tabs.splice(j, 1);
+    if (S.ui.cli === key) {
+      S.ui.cli = null;
+      const next = j < 0 ? null : S.ui.tabs.slice(0, j).reverse().concat(S.ui.tabs.slice(j)).find((k) => isFileTab(k) || isCliTab(k) || tabSession(k));
+      if (!wasActive) S.ui.cli = cliTabs()[0] || null;
+      else if (next && isCliTab(next)) { showCliTab(next); return; }
+      else if (next && isFileTab(next)) { showFileTab(next.slice(FILE.length), true); return; }
+      else { S.ui.tab = 'chat'; if (next && S.selected !== next) { select(next); return; } }
+    }
+    saveShell();
+    $('#tabs').dataset.sig = '';
+    renderShell();
+    dirty();
+  }
+
+  // After the shell's panels move: only the active terminal Claude pane shows (its ResizeObserver fits it).
+  function syncCli() {
+    const on = shown('cli');
+    for (const [k, p] of CL.panes) {
+      const vis = on && S.ui.cli === k;
+      if (p.host.hidden !== !vis) p.host.hidden = !vis;
+    }
+  }
+
   function wireTerminal() {
     window.stage.terminal.onData(onTermData);
     window.stage.terminal.onExit(onTermExit);
@@ -5297,7 +5650,9 @@
   // ─────────────────────────────────────────────────────────
 
   // ───── Tab-strip tools, settings ────────────────────────────────────────────────────
-  const showBanner = (text) => UI.banner(text);
+  // One-off failures share the 'misc' key as errors; config, bridge, Replace All and update news own
+  // their keys, so clearing one never hides another's unread message (ui.js banner).
+  const showBanner = (text, opts) => UI.banner(text, { key: 'misc', severity: 'error', ...opts });
 
   function setProject(p) {
     const swap = K.persistsShell && S.ui && normPath(p) !== normPath(S.project);
@@ -5470,8 +5825,7 @@
     const ask = ((S.cfg.states || {})['needs-you'] || {}).color;
     if (ask) document.documentElement.style.setProperty('--ask', ask);
     else document.documentElement.style.removeProperty('--ask');
-    const problems = [info.configError].filter(Boolean);
-    showBanner(problems.join('  ·  '));
+    showBanner(info.configError || '', { key: 'config', severity: 'error' });
     renderLegend();
     renderSettings();
     renderSources();
@@ -5756,7 +6110,7 @@
     renderPanel();
     initUsage();
     dirty();
-    setInterval(dirty, 1000);
+    setInterval(tick, 1000);
   }
 
   // ───── Title-bar usage meter ────────────────────────────────────────────────────
@@ -5804,6 +6158,11 @@
   // Dev hook used by CAS_SCRIPT screenshots.
   window.__cas = {
     office: () => (O.view ? O.view.state() : null),
+    // Idle-cost counters since launch: full renders, renderShell runs, terminal fits, label-only ticks,
+    // and the office's drawn frames and shadow-casting meshes.
+    perf: () => ({ ...PERF, nextChangeIn: (S.nextChangeAt || 0) - Date.now(), office: O.view ? O.view.state() : null }),
+    // A bridge status as main would push it (a screenshot run never starts the bridge).
+    bridgeStatus: (s) => onBridgeStatus(s),
     // The office's POV and chess, for the headless check: pov(id|null), chess('play'|'resign'|[from, to]).
     pov: (id) => { if (O.view) { if (id === 'chess') O.view.focus('chess'); else O.view.follow(id); paintPov(); } },
     chess: (what, id) => (O.view ? (what === 'play' ? O.view.chess.play(id) : what === 'resign' ? O.view.chess.resign() : O.view.chess.move(what[0], what[1])) : null),
@@ -5832,7 +6191,15 @@
       summary: () => $('#srSummary').textContent,
       openMatch: (i = 0) => { const r = srRows().filter((x) => x.kind === 'match')[i]; if (r) openAt(r.f.path, r.m, true); return !!r; },
       replaceAll: (text) => { Q.replace = String(text == null ? '' : text); Q.showReplace = true; $('#srReplace').value = Q.replace; return srReplaceAll(false); },
+      // The per-file Replace on the i-th file row; undo() presses the strip's Undo.
+      replaceFile: (text, i = 0) => { Q.replace = String(text == null ? '' : text); Q.showReplace = true; $('#srReplace').value = Q.replace; const r = srRows().filter((x) => x.kind === 'file')[i]; return r ? srReplace([{ f: r.f, ms: r.ms }], false) : 0; },
+      undo: () => srUndo(),
+      undoState: () => (Q.undo ? { n: Q.undo.n, files: Q.undo.files, disk: Q.undo.id != null, docs: Q.undo.docs.length, strip: $('#srUndo').textContent, shown: !$('#srUndo').hidden } : null),
     },
+    // The editor notice: its text and buttons ({ label, primary }); compare() presses Compare.
+    notice: () => { const b = $('#edNotice'); return b.hidden ? null : { text: b.textContent, buttons: [...b.querySelectorAll('button')].map((x) => ({ label: x.textContent, primary: x.classList.contains('primary') })) }; },
+    compare: () => { const d = S.ui && S.ui.file ? E.docs.get(exKey(S.ui.file)) : null; return d ? openCompare(d) : null; },
+    comparing: () => (E.compare ? { key: E.compare.key, shown: !$('#edDiffHost').hidden, original: E.compare.original.getValue() } : null),
     cursor: () => { if (!E.editor) return null; const s = E.editor.getSelection(); return s && { line: s.startLineNumber, col: s.startColumn, endLine: s.endLineNumber, endCol: s.endColumn, text: E.editor.getModel() ? E.editor.getModel().getValueInRange(s) : '' }; },
     editor: () => ({ loaded: !!E.monaco, file: S.ui && S.ui.file, docs: [...E.docs.values()].map((d) => ({ path: d.path, kind: d.kind, dirty: d.dirty, eol: d.eol, conflict: d.conflict, missing: d.missing })) }),
     type: (text) => { if (E.editor) E.editor.trigger('cas', 'type', { text }); },
@@ -5842,6 +6209,11 @@
       list: () => T.groups.map((g) => ({ active: g === T.active, panes: g.panes.map((p) => ({ id: p.id, shell: p.shell, cwd: p.cwd, exited: p.exited, focus: g.focus === p, cols: p.xt.cols, rows: p.xt.rows, w: p.host.offsetWidth })) })),
       create: () => termNew(), split: () => termSplit(), kill: (id) => termKill(id ? T.byId.get(id) : termFocused()), toggle: termToggle,
       write: (id, d) => window.stage.terminal.write(id || (termFocused() || {}).id, d),
+      // As if typed into the focused bottom pane (goes through onData, so Enter on `claude` is caught).
+      input: (d) => { const p = termFocused(); if (p) p.xt.input(d, true); },
+      cli: () => ({ tab: S.ui && editorTab() === 'cli' ? S.ui.cli : null, tabs: cliTabs(), panes: [...CL.panes.values()].map((p) => ({ key: p.key, id: p.id, line: p.line, cwd: p.cwd, exited: p.exited, shown: !p.host.hidden, cols: p.xt.cols, rows: p.xt.rows })) }),
+      cliText: (key) => { const p = CL.panes.get(key || (S.ui && S.ui.cli)); if (!p) return null; const b = p.xt.buffer.active; const out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join('\n').trimEnd(); },
+      cliClose: (key) => cliClose(key || S.ui.cli),
       text: (id) => { const p = id ? T.byId.get(id) : termFocused(); if (!p) return null; const b = p.xt.buffer.active; const out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join('\n').trimEnd(); },
     },
   };

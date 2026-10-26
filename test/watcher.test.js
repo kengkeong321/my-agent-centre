@@ -284,3 +284,18 @@ test('session state stays bounded: answered calls leave tools, the maps are capp
   assert.equal(sess.tools.has('u0'), false, 'oldest dropped first');
   assert.ok(sess.tools.has(`u${STATE_MAX + 49}`));
 });
+
+test('wholeUtf8: a byte window cut inside a character decodes without U+FFFD at either edge', () => {
+  const { wholeUtf8 } = require('../main/watcher');
+  const buf = Buffer.from('a—b🚀c', 'utf8'); // a, — (3 bytes), b, 🚀 (4 bytes), c
+  for (let s = 0; s <= buf.length; s++) {
+    for (let e = s; e <= buf.length; e++) {
+      const out = wholeUtf8(buf.subarray(s, e), s > 0);
+      assert.ok(!out.includes('�'), `window ${s}..${e} gave ${JSON.stringify(out)}`);
+      assert.ok('a—b🚀c'.includes(out), `window ${s}..${e} gave ${JSON.stringify(out)}`);
+    }
+  }
+  assert.equal(wholeUtf8(buf, false), 'a—b🚀c');
+  assert.equal(wholeUtf8(buf.subarray(2), true), 'b🚀c'); // starts inside —
+  assert.equal(wholeUtf8(buf.subarray(0, 7), false), 'a—b'); // ends inside 🚀
+});

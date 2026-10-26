@@ -8,8 +8,8 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const { shell } = require('electron');
 const { Git } = require('./git');
+const FileTypes = require('../renderer/lib/file-types'); // the extension -> MIME map, shared with the page
 
-const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.svg': 'image/svg+xml', '.avif': 'image/avif' };
 const IMAGE_MAX = 20 * 1024 * 1024;
 const BAD_CHARS = /[\\/:*?"<>|\u0000-\u001f]/;
 const collate = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
@@ -149,12 +149,12 @@ class Explorer extends EventEmitter {
     try { st = await fsp.stat(abs); } catch (e) { return { ok: false, error: e.code === 'ENOENT' ? 'File not found.' : e.message, missing: e.code === 'ENOENT' }; }
     if (st.isDirectory()) return { ok: false, error: 'That is a folder.' };
     const base = { ok: true, path: abs, size: st.size, mtimeMs: st.mtimeMs };
-    const ext = path.extname(abs).toLowerCase();
+    const mime = FileTypes.imageMime(abs);
     try {
-      if (IMAGE[ext]) {
+      if (mime) {
         if (st.size > IMAGE_MAX) return { ...base, tooLarge: true };
         const buf = await fsp.readFile(abs);
-        return { ...base, image: true, dataUrl: `data:${IMAGE[ext]};base64,${buf.toString('base64')}` };
+        return { ...base, image: true, dataUrl: `data:${mime};base64,${buf.toString('base64')}` };
       }
       if (st.size > this.cfg().maxFileBytes) return { ...base, tooLarge: true };
       const buf = await fsp.readFile(abs);

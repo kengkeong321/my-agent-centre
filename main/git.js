@@ -16,6 +16,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const FileTypes = require('../renderer/lib/file-types'); // the extension -> MIME map, shared with the page
 
 const LOCAL_MS = 60 * 1000;
 const NET_MS = 10 * 60 * 1000;
@@ -24,12 +25,11 @@ const MAX_OUT = 64 * 1024 * 1024;
 const MAX_DIFF = 2 * 1024 * 1024;
 const MAX_VIEW = 5 * 1024 * 1024; // View file: the whole file, read-only
 const IMAGE_MAX = 20 * 1024 * 1024;
-// The image types the diff shows as pictures (2-up), as GitHub Desktop does.
-const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.svg': 'image/svg+xml' };
 const US = '\x1f';
 const RS = '\x1e';
 const posix = (p) => String(p).split(path.sep).join('/');
-const mimeOf = (p) => IMAGE[path.extname(String(p || '')).toLowerCase()] || null;
+// The image types the diff shows as pictures (2-up), as GitHub Desktop does (FileTypes.IMAGE_PREVIEW).
+const mimeOf = (p) => FileTypes.imageMime(p);
 const dataUrl = (mime, buf) => `data:${mime};base64,${buf.toString('base64')}`;
 // A commit, HEAD or a stash entry, or its parent (^, for a file it deleted): the revisions the page may name.
 const REV_RE = /^(?:[0-9a-f]{4,64}|HEAD|stash@\{\d+\})\^?$/i;
@@ -592,7 +592,7 @@ class Git {
   // mode 'work': HEAD (or the old path of a rename) against the working file.
   // mode 'commit': the commit's first parent against the commit. mode 'stash': the stash's base
   // against the stash (untracked files live in the stash's third parent).
-  // An image (IMAGE) answers { image: true, mime, before, after }, each side { dataUrl, size } or null.
+  // An image (FileTypes.IMAGE_PREVIEW) answers { image: true, mime, before, after }, each side { dataUrl, size } or null.
   // lines: true (mode 'work' only) adds git's hunks for line selection: { hunks, changes, diffId } where
   // diffId names this exact diff (commit() refuses a selection made on another); ws: true shows the diff
   // with whitespace ignored (git diff -w), while diffId stays the full diff's.
@@ -701,7 +701,7 @@ class Git {
         } catch { return { ok: false, error: 'The file is not in the working tree.' }; }
       } else {
         buf = await this.blob(top, `${rev}:${p}`);
-        if (buf == null && /^stash@\{\d+\}$/.test(rev)) buf = await this.blob(top, `${rev}^3:${p}`);
+        if (buf == null && (req.mode === 'stash' || /^stash@\{\d+\}$/.test(rev))) buf = await this.blob(top, `${rev}^3:${p}`);
         if (buf == null) return { ok: false, error: 'The file is not in that version.' };
         if (buf.length > limit) return { ok: true, path: p, size: buf.length, tooLarge: true };
       }
@@ -797,17 +797,18 @@ class Git {
 
   stashList(repo) {
     return this.with(repo, async (top) => {
-      const r = await this.run(top, ['stash', 'list', `--format=%gd${US}%s${US}%ct${RS}`]);
+      const r = await this.run(top, ['stash', 'list', `--format=%gd${US}%H${US}%s${US}%ct${RS}`]);
       if (r.code !== 0) return { ok: false, error: errText(r) };
-      const list = r.stdout.split(RS).map((x) => x.replace(/^\s+/, '').split(US)).filter((f) => f.length >= 3)
-        .map(([ref, message, ct]) => ({ ref, message, date: Number(ct) * 1000 }));
+      const list = r.stdout.split(RS).map((x) => x.replace(/^\s+/, '').split(US)).filter((f) => f.length >= 4)
+        .map(([ref, sha, message, ct]) => ({ ref, sha, message, date: Number(ct) * 1000 }));
       return { ok: true, list };
     });
   }
 
+  // ref: a stash@{N}, or a stash's sha (stashList's sha).
   stashFiles(repo, ref = 'stash@{0}') {
     return this.with(repo, async (top) => {
-      if (!/^stash@\{\d+\}$/.test(ref)) return { ok: false, error: 'Unknown stash.' };
+      if (!/^stash@\{\d+\}$/.test(ref) && !/^[0-9a-f]{40}$/i.test(ref)) return { ok: false, error: 'Unknown stash.' };
       const r = await this.run(top, ['stash', 'show', '--name-status', '-z', '-M', '--include-untracked', ref]);
       if (r.code !== 0) return { ok: false, error: errText(r) };
       return { ok: true, files: parseNameStatus(r.stdout) };
@@ -930,7 +931,32 @@ class Git {
     }
   }
 
-  // Throws away changes. Files in HEAD go back to HEAD; new files go to the Recycle Bin.
+  // Copies the worktree files a Discard is about to reset into one folder, "<repo> discarded <date time>",
+  // and moves that folder to the Recycle Bin, so the edits can be got back from there. Only regular files
+  // are copied (a submodule or symlink entry is a pointer, and HEAD has it). Throws when the copy or the
+  // move fails; the caller then resets nothing. The temporary parent is always removed.
+  async backup(top, rels) {
+    const have = rels.filter((p) => { try { return fs.lstatSync(path.join(top, p)).isFile(); } catch { return false; } });
+    if (!have.length) return;
+    const d = new Date();
+    const n2 = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${n2(d.getMonth() + 1)}-${n2(d.getDate())} ${n2(d.getHours())}-${n2(d.getMinutes())}-${n2(d.getSeconds())}`;
+    const parent = await fsp.mkdtemp(path.join(os.tmpdir(), 'cdt-discard-'));
+    const dir = path.join(parent, `${path.basename(top)} discarded ${stamp}`);
+    try {
+      for (const p of have) {
+        const to = path.join(dir, p);
+        await fsp.mkdir(path.dirname(to), { recursive: true });
+        await fsp.copyFile(path.join(top, p), to);
+      }
+      await this.trash(dir);
+    } finally {
+      await fsp.rm(parent, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  // Throws away changes. Files in HEAD go back to HEAD, after a copy of each goes to the Recycle Bin
+  // (backup above); new files go to the Recycle Bin themselves.
   // files: [{ path, oldPath, status, untracked }].
   discard(repo, list) {
     const files = Array.isArray(list) ? list : [];
@@ -946,6 +972,9 @@ class Git {
         else restore.push(p);
       }
       if (restore.length) {
+        try { await this.backup(top, restore); } catch (e) {
+          return { ok: false, error: `Could not copy the changes to the Recycle Bin, so nothing was discarded: ${e && e.message ? e.message : e}` };
+        }
         const r = await this.run(top, ['restore', '--source=HEAD', '--staged', '--worktree', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: restore.join('\0'), literal: true });
         if (r.code !== 0) return { ok: false, error: errText(r) };
       }
@@ -1291,7 +1320,7 @@ class Git {
     return this.with(repo, async (top) => {
       const base = String(req.base || '').trim();
       if (!base || base.startsWith('-')) return { ok: false, error: 'Choose a branch.' };
-      const rd = await this.ready(top, 'rebase');
+      const rd = await this.ready(top, 'rebase', 'defer');
       if (rd.error) return rd.error;
       const branch = rd.s.branch;
       if (rd.s.detached || !branch) return { ok: false, error: 'Check out a branch before rebasing.' };
@@ -1306,9 +1335,10 @@ class Git {
       const unpushed = await this.countOf(top, [`${o}..HEAD`, '--not', ...(up.code === 0 ? ['@{u}'] : ['--remotes'])]);
       const pushed = ahead - unpushed;
       if (pushed > 0 && !req.force) return { ok: false, pushed: true, error: `Some of ${branch}'s commits are already on the remote. Rebasing rewrites them: pushing afterwards needs a force push.` };
+      if (rd.dirtyError) return rd.dirtyError;
       await fsp.rm(path.join(rd.gd, SQUASH_DIR), { recursive: true, force: true }).catch(() => {});
       const r = await this.run(top, ['rebase', o], { env: { GIT_EDITOR: ':', LC_ALL: 'C', LANGUAGE: 'C' }, timeout: NET_MS });
-      const done = { undo: rd.s.oid, branch, base, count: ahead, rewrotePushed: pushed > 0 };
+      const done = { undo: rd.s.oid, branch, base, count: ahead, rewrotePushed: pushed > 0, upstreamSha: up.code === 0 ? up.stdout.trim() : null };
       if (r.code === 0 && !opState(rd.gd)) {
         const h = await this.run(top, ['rev-parse', 'HEAD']);
         return { ok: true, sha: h.stdout.trim(), ...done };
@@ -1502,7 +1532,10 @@ class Git {
   // Push; a branch with no upstream is published (push -u <remote> <branch>).
   // tags: tag names to push along (GitHub Desktop's tagsToPush: the tags made here and not pushed yet).
   // force: --force-with-lease, after a squash / reorder / amend rewrote commits already on the remote.
-  push(repo, { onProgress, tags, force } = {}) {
+  // force: a force push, only ever with an explicit lease — lease is the sha the upstream branch had when
+  // the history was rewritten here, so the push fails if anyone pushed since (a bare --force-with-lease
+  // would compare with the remote-tracking ref, which every Fetch moves to whatever is there now).
+  push(repo, { onProgress, tags, force, lease } = {}) {
     return this.with(repo, async (top) => {
       const st = parseStatusV2((await this.run(top, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=no'])).stdout);
       if (st.detached || !st.branch) return { ok: false, error: 'Check out a branch before pushing.' };
@@ -1518,15 +1551,16 @@ class Git {
         if (!remote) return { ok: false, error: 'This repository has no remote. Add one with: git remote add origin <url>' };
         args.push('--set-upstream', remote, st.branch, ...tagList.map((t) => `refs/tags/${t}`));
       } else {
-        if (force) args.push('--force-with-lease');
+        if (force && !/^[0-9a-f]{40}$/i.test(String(lease || ''))) return { ok: false, error: 'A force push needs the commit the remote branch was at. Fetch, then try again.' };
+        const [rm, mg] = force || tagList.length ? await Promise.all([
+          this.run(top, ['config', '--get', `branch.${st.branch}.remote`]),
+          this.run(top, ['config', '--get', `branch.${st.branch}.merge`]),
+        ]) : [];
+        const merge = (mg && mg.stdout.trim()) || `refs/heads/${st.branch}`;
+        if (force) args.push(`--force-with-lease=${merge}:${String(lease).toLowerCase()}`);
         if (tagList.length) {
           // Naming tags means naming the branch too: its remote and the branch it merges with there.
-          const [rm, mg] = await Promise.all([
-            this.run(top, ['config', '--get', `branch.${st.branch}.remote`]),
-            this.run(top, ['config', '--get', `branch.${st.branch}.merge`]),
-          ]);
           const remote = rm.stdout.trim() || (await this.remoteOf(top));
-          const merge = mg.stdout.trim() || `refs/heads/${st.branch}`;
           args.push('--', remote, `refs/heads/${st.branch}:${merge}`, ...tagList.map((t) => `refs/tags/${t}`));
         }
       }
@@ -1610,28 +1644,45 @@ class Git {
   }
 
   // ── Stash
+  // → { ok, sha }: sha names the new stash (none: there was nothing to stash, so no sha). Pop and drop
+  // take that sha, never a stash@{N}, which shifts whenever another stash is pushed on top.
   stash(repo, message) {
     return this.with(repo, async (top) => {
       const args = ['stash', 'push', '--include-untracked'];
       if (message) args.push('-m', String(message).slice(0, 200));
+      const before = (await this.run(top, ['rev-parse', '--verify', '-q', 'refs/stash'])).stdout.trim();
       const r = await this.run(top, args);
       if (r.code !== 0) return { ok: false, error: errText(r) };
-      return { ok: true, none: /No local changes to save/i.test(r.stdout) };
+      const after = (await this.run(top, ['rev-parse', '--verify', '-q', 'refs/stash'])).stdout.trim();
+      if (!after || after === before) return { ok: true, none: true };
+      return { ok: true, none: false, sha: after };
     }, true);
   }
 
-  stashPop(repo, ref = 'stash@{0}') {
+  // The stash@{N} that sha is now (git's pop and drop refuse a bare sha: "not a stash reference"), or
+  // null when no stash has that sha any more. Run inside the repository lock.
+  async stashIndex(top, sha) {
+    if (!/^[0-9a-f]{40}$/i.test(String(sha || ''))) return null;
+    const r = await this.run(top, ['stash', 'list', '--format=%H']);
+    if (r.code !== 0) return null;
+    const i = r.stdout.split(/\s+/).filter(Boolean).findIndex((h) => h.toLowerCase() === String(sha).toLowerCase());
+    return i < 0 ? null : `stash@{${i}}`;
+  }
+
+  stashPop(repo, sha) {
     return this.with(repo, async (top) => {
-      if (!/^stash@\{\d+\}$/.test(ref)) return { ok: false, error: 'Unknown stash.' };
+      const ref = await this.stashIndex(top, sha);
+      if (!ref) return { ok: false, error: 'That stash no longer exists.' };
       const r = await this.run(top, ['stash', 'pop', ref]);
       if (r.code === 0) return { ok: true };
       return { ok: false, error: errText(r), conflict: /CONFLICT/.test(r.stdout) };
     }, true);
   }
 
-  stashDrop(repo, ref = 'stash@{0}') {
+  stashDrop(repo, sha) {
     return this.with(repo, async (top) => {
-      if (!/^stash@\{\d+\}$/.test(ref)) return { ok: false, error: 'Unknown stash.' };
+      const ref = await this.stashIndex(top, sha);
+      if (!ref) return { ok: false, error: 'That stash no longer exists.' };
       const r = await this.run(top, ['stash', 'drop', ref]);
       return r.code === 0 ? { ok: true } : { ok: false, error: errText(r) };
     }, true);
@@ -1680,8 +1731,9 @@ class Git {
       if (s.error) return s.error;
       const full = await this.commitOf(top, sha);
       if (!full) return { ok: false, error: 'Unknown commit.' };
+      const up = await this.run(top, ['rev-parse', '--verify', '-q', '@{u}']);
       const r = await this.run(top, ['reset', '-q', full]);
-      return r.code === 0 ? { ok: true, sha: full } : { ok: false, error: errText(r) };
+      return r.code === 0 ? { ok: true, sha: full, upstreamSha: up.code === 0 ? up.stdout.trim() : null } : { ok: false, error: errText(r) };
     }, true);
   }
 
@@ -1725,6 +1777,9 @@ class Git {
   // and (unless allowDirty) a clean working tree, refused with Desktop's "Unable to <op> when changes are
   // present on your branch." and dirty: true, so the page can offer to stash the changes and go on.
   // → { s (parseStatusV2), gd } or { error: answer }
+  // allowDirty 'defer': changes in the working tree do not fail here but come back as dirtyError, for the
+  // caller to return after its own checks. A rewrite asks about pushed commits first, so the offer to
+  // stash comes last and nothing is stashed before every question has been answered.
   async ready(top, op, allowDirty) {
     const st = await this.run(top, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all']);
     if (st.code !== 0) return { error: { ok: false, error: errText(st) } };
@@ -1733,10 +1788,9 @@ class Git {
     const state = opState(gd);
     if (state) return { error: { ok: false, error: `Finish or abort the ${state} in progress first.` } };
     if (!s.oid) return { error: { ok: false, error: 'There are no commits yet.' } };
-    if (!allowDirty && s.files.length) {
-      return { error: { ok: false, dirty: true, files: s.files.slice(0, 50).map((f) => f.path), error: `Unable to ${op} when changes are present on your branch.` } };
-    }
-    return { s, gd };
+    const dirty = s.files.length ? { ok: false, dirty: true, files: s.files.slice(0, 50).map((f) => f.path), error: `Unable to ${op} when changes are present on your branch.` } : null;
+    if (dirty && !allowDirty) return { error: dirty };
+    return { s, gd, dirtyError: allowDirty === 'defer' ? dirty : null };
   }
 
   // The commits a rewrite of shas replays: from the oldest of them (Desktop's lastRetainedCommitRef is
@@ -1771,7 +1825,7 @@ class Git {
     const un = await this.run(top, ['rev-list', spec, '--not', ...(up.code === 0 ? ['@{u}'] : ['--remotes'])]);
     const unpushed = new Set(un.stdout.split(/\s+/).filter(Boolean));
     const pushed = commits.filter((c) => !unpushed.has(c.sha)).map((c) => c.sha);
-    return { base, commits, pushed, full };
+    return { base, commits, pushed, full, upstream: up.code === 0 ? up.stdout.trim() : null };
   }
 
   // Runs a rebase with a todo list written beforehand, GitHub Desktop's rebaseInteractive: the sequence
@@ -1823,7 +1877,7 @@ class Git {
       }
       const desc = String(req.description || '').replace(/\s+$/, '');
       const message = withCoAuthors(desc ? `${summary}\n\n${desc}` : summary, co);
-      const rd = await this.ready(top, 'squash');
+      const rd = await this.ready(top, 'squash', 'defer');
       if (rd.error) return rd.error;
       if (rd.s.detached || !rd.s.branch) return { ok: false, error: 'Check out a branch before squashing.' };
       const list = Array.isArray(req.shas) ? req.shas : [];
@@ -1834,10 +1888,11 @@ class Git {
       const toSquash = rng.full.filter((s) => s !== onto);
       if (!toSquash.length) return { ok: false, error: 'Choose at least one other commit to squash.' };
       if (rng.pushed.length && !req.force) return { ok: false, pushed: true, error: 'Some of these commits are already on the remote. Squashing them rewrites history there: pushing afterwards needs a force push.' };
+      if (rd.dirtyError) return rd.dirtyError;
       let todo;
       try { todo = squashTodo(rng.commits, toSquash, onto); } catch (e) { return { ok: false, error: e.message }; }
       const r = await this.rebaseWith(top, rd.gd, rng.base, todo, message);
-      return { ...r, undo: rd.s.oid, branch: rd.s.branch, count: toSquash.length + 1, rewrotePushed: rng.pushed.length > 0 };
+      return { ...r, undo: rd.s.oid, branch: rd.s.branch, count: toSquash.length + 1, rewrotePushed: rng.pushed.length > 0, upstreamSha: rng.upstream };
     }, true);
   }
 
@@ -1847,7 +1902,7 @@ class Git {
   reorder(repo, opts) {
     const req = opts || {};
     return this.with(repo, async (top) => {
-      const rd = await this.ready(top, 'reorder');
+      const rd = await this.ready(top, 'reorder', 'defer');
       if (rd.error) return rd.error;
       if (rd.s.detached || !rd.s.branch) return { ok: false, error: 'Check out a branch before reordering.' };
       const list = Array.isArray(req.shas) ? req.shas : [];
@@ -1860,10 +1915,11 @@ class Git {
       let todo;
       try { todo = reorderTodo(rng.commits, toMove, before); } catch (e) { return { ok: false, error: e.message }; }
       const same = rng.commits.map((c) => `pick ${c.sha} ${c.summary || ''}`.trimEnd()).join('\n');
-      if (todo.trimEnd() === same) return { ok: true, noop: true };
+      if (todo.trimEnd() === same) return rd.dirtyError || { ok: true, noop: true };
       if (rng.pushed.length && !req.force) return { ok: false, pushed: true, error: 'Some of these commits are already on the remote. Reordering them rewrites history there: pushing afterwards needs a force push.' };
+      if (rd.dirtyError) return rd.dirtyError;
       const r = await this.rebaseWith(top, rd.gd, rng.base, todo, null);
-      return { ...r, undo: rd.s.oid, branch: rd.s.branch, count: toMove.length, rewrotePushed: rng.pushed.length > 0 };
+      return { ...r, undo: rd.s.oid, branch: rd.s.branch, count: toMove.length, rewrotePushed: rng.pushed.length > 0, upstreamSha: rng.upstream };
     }, true);
   }
 

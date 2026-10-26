@@ -41,16 +41,18 @@ option below.
 
 ## Option 1: download the app (no coding)
 
-1. Open the repository on GitHub and go to **Releases** (right-hand side of the repo page).
-2. Download `ClaudeDevTool.exe` from the newest release.
-3. Double-click it. It is a single portable file: no installer, and you can keep it anywhere.
+1. Open the public [my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases/releases)
+   repository's **Releases** page.
+2. Download `ClaudeDevTool-Setup.exe` from the newest release.
+3. Run it and pick where to install. The installed app checks that page and updates itself: a new version
+   downloads in the background and installs on the next restart.
 
-The exe is not code-signed, so the first time Windows SmartScreen asks for confirmation: choose
+The setup is not code-signed, so the first time Windows SmartScreen asks for confirmation: choose
 **More info → Run anyway**.
 
 ## Option 2: run from source
 
-You need [Node.js](https://nodejs.org) 20 or newer and Git.
+You need [Node.js](https://nodejs.org) 22 or newer (the release build uses 22) and Git.
 
 ```powershell
 git clone https://github.com/kengkeong321/my-agent-centre.git
@@ -59,8 +61,9 @@ npm install
 npm start
 ```
 
-To build your own exe: `npm run dist` writes `dist\ClaudeDevTool.exe`
-(`npm run dist:installer` builds an optional installer instead).
+To build your own: `npm run dist` writes the installer `dist\ClaudeDevTool-Setup.exe`, and
+`npm run dist:portable` writes a single portable `dist\ClaudeDevTool.exe` (no installer, keep it anywhere).
+The portable exe never updates itself; releases ship only the installer.
 
 If you start it from a Claude Code terminal and the window does not open, clear `ELECTRON_RUN_AS_NODE`
 first (the VS Code extension sets it): `Remove-Item Env:ELECTRON_RUN_AS_NODE` in PowerShell.
@@ -71,9 +74,19 @@ first (the VS Code extension sets it): `Remove-Item Env:ELECTRON_RUN_AS_NODE` in
 - Claude Code, used on the same computer, in the VS Code extension or the CLI.
 
 The app only reads the session logs Claude Code writes under `%USERPROFILE%\.claude\projects`. It needs no
-login or API key. Its only network calls are the update checks: VS Code's update service
-(`update.code.visualstudio.com`, plus the download of a new VS Code setup) and the Visual Studio
-Marketplace (the Claude extension). Sessions from the last 12 hours appear automatically.
+login or API key. Sessions from the last 12 hours appear automatically. Its network calls are:
+
+- VS Code's update service (`update.code.visualstudio.com`), plus the download of a new VS Code setup.
+- The Visual Studio Marketplace, for the Claude extension's latest version.
+- The app's own update check, to the releases repository on GitHub (installed copies only; not the
+  portable exe or `npm start`).
+- The GitHub tab: the GitHub REST API (`api.github.com`, with the token Git Credential Manager already
+  holds) for your repositories and publishing, and GitHub avatars (`avatars.githubusercontent.com`).
+- Git fetch, pull, push and clone, when you run them from the GitHub tab.
+- Chats started in this app, through the Claude Agent SDK (the same `claude` login Claude Code uses), and the
+  plan-usage meter in the title bar, which asks that SDK for `/usage` once a minute.
+
+The approvals bridge listens on `127.0.0.1` only and makes no outside calls.
 
 ## Using it
 
@@ -132,11 +145,15 @@ badge, and pin two project folders:
 
 ## Making a release (owner)
 
-1. Bump `version` in [package.json](package.json) and commit.
-2. Tag and push: `git tag v1.0.1` then `git push origin v1.0.1`.
+Push to `main`. Every push (except one that changes only `*.md` or `docs/`), or a manual run of the
+workflow, makes GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) build the
+installer and publish `ClaudeDevTool-Setup.exe` with `latest.yml` as a release in the public
+[my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases) repository. Tags do
+not trigger it.
 
-GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) builds the portable exe
-and attaches it to a Release for that tag. Collaborators can then download it.
+The version is major.minor from [package.json](package.json) plus the next free patch number in the
+releases repository, so 2.1 publishes 2.1.0, 2.1.1, 2.1.2, and so on. Nothing is committed back. Edit
+major.minor in package.json by hand for a bigger release. The workflow needs the `RELEASES_TOKEN` secret.
 
 ## Layout
 

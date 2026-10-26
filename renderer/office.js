@@ -322,7 +322,8 @@ export function mount(host) {
     text(P.detail, a.detail);
     const persona = a.persona && a.persona.name && !a.idle ? `${a.persona.name} · ${a.persona.blurb}` : '';
     const rank = a.rank ? `Chess: ${rankLabel(a.rank)}` : '';
-    text(P.meta, [a.elapsed && `for ${a.elapsed}`, persona, rank].filter(Boolean).join('  ·  '));
+    const elapsed = a.since ? fmtDur(Date.now() - a.since) : a.elapsed; // live while the card is open (refreshPop)
+    text(P.meta, [elapsed && `for ${elapsed}`, persona, rank].filter(Boolean).join('  ·  '));
     const runs = a.runs && a.runs.length > 1 ? a.runs : null;
     P.promptH.hidden = !!runs;
     P.prompt.hidden = !!runs;
@@ -350,6 +351,14 @@ export function mount(host) {
     P.act.hidden = !a.open;
     const p = people.get(popS.id);
     P.play.hidden = !a.rank || !p || !p.rest || !!(env.game && env.game.human && env.game.black === popS.id);
+  }
+  // 12s, 3m 4s, 1h 2m — as app.js shows how long an agent has been in its state.
+  function fmtDur(ms) {
+    const sec = Math.max(0, Math.floor(ms / 1000));
+    if (sec < 60) return `${sec}s`;
+    const m = Math.floor(sec / 60);
+    if (m < 60) return `${m}m ${sec % 60}s`;
+    return `${Math.floor(m / 60)}h ${m % 60}m`;
   }
   // "Club 1420 · W2 L1"
   const rankLabel = (r) => `${r.name} ${r.rating}${r.wins || r.losses ? ` · W${r.wins} L${r.losses}` : ''}`;
@@ -688,11 +697,17 @@ export function mount(host) {
   let frames = 0;
   let raf = 0;
   let last = 0;
+  let drawn = -Infinity;
+  // 30 frames a second is plenty for people walking about, and halves the GPU work of a 60 Hz display
+  // (more on 120/144 Hz). dt is measured from the last drawn frame, so the motion keeps its speed.
+  const FRAME_MS = 1000 / 30;
   const v = new THREE.Vector3();
   const v2 = new THREE.Vector3();
   let hudSig = '';
   function frame(ms) {
     raf = requestAnimationFrame(frame);
+    if (ms - drawn < FRAME_MS - 1) return;
+    drawn = ms;
     const w = host.clientWidth;
     const h = host.clientHeight;
     if (!host.isConnected || !w || !h) return;
@@ -799,6 +814,8 @@ export function mount(host) {
   raf = requestAnimationFrame(frame);
 
   const api = {
+    // The open card's "for 3m 4s", once a second from app.js's tick (update() is not called then).
+    refreshPop: () => { if (popS && !pop.hidden) fillPop(); },
     update,
     zoom,
     fit,
@@ -821,6 +838,7 @@ export function mount(host) {
     // For the headless check (window.__cas.office()).
     state: () => ({
       desks: stations.size, labels: labels.childElementCount, frames, size, chessMoving: room.chess.moving(),
+      shadowCasters: (() => { let n = 0; scene.traverse((o) => { if (o.isMesh && o.castShadow) n++; }); return n; })(),
       agents: [...stations.values()].map((s) => {
         const p = people.get(s.id) || {};
         const d = s.desk.group.position;

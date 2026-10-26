@@ -67,7 +67,18 @@ test('git commands on a scratch repository', { skip: !hasGit() && 'git not insta
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cas-git-'));
   const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cas-git-remote-'));
   const trashed = [];
-  const g = new Git({ trash: async (p) => { trashed.push(p); fs.rmSync(p, { force: true }); } });
+  // A folder sent to the bin is a Discard's backup: its files are read here before it goes.
+  const binned = [];
+  const g = new Git({ trash: async (p) => {
+    trashed.push(p);
+    if (fs.statSync(p).isDirectory()) {
+      for (const f of fs.readdirSync(p, { recursive: true })) {
+        const abs = path.join(p, f);
+        if (fs.statSync(abs).isFile()) binned.push([path.basename(p), f.split(path.sep).join('/'), fs.readFileSync(abs, 'utf8')]);
+      }
+    }
+    fs.rmSync(p, { recursive: true, force: true });
+  } });
   const sh = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
   try {
     const init = await g.init(dir);
@@ -137,7 +148,24 @@ test('git commands on a scratch repository', { skip: !hasGit() && 'git not insta
     r = await g.discard(dir, [{ path: 'a.txt', status: 'M' }, { path: 'new.txt', status: 'A', untracked: true }]);
     assert.ok(r.ok, r.error);
     assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), 'two\n');
-    assert.equal(trashed.length, 1);
+    // The edit went to the bin first, in one "<repo> discarded <date time>" folder; then the new file.
+    assert.equal(trashed.length, 2);
+    assert.match(binned[0][0], new RegExp(`^${path.basename(dir)} discarded \\d{4}-\\d\\d-\\d\\d \\d\\d-\\d\\d-\\d\\d$`));
+    assert.deepEqual(binned.map((b) => [b[1], b[2]]), [['a.txt', 'changed\n']]);
+    assert.equal(path.basename(trashed[1]), 'new.txt');
+    assert.ok(!fs.existsSync(path.dirname(trashed[0])), 'the temporary parent is removed');
+
+    // A backup that cannot reach the bin discards nothing.
+    w('a.txt', 'kept\n');
+    const failing = new Git({ trash: async () => { throw new Error('bin full'); } });
+    r = await failing.discard(dir, [{ path: 'a.txt', status: 'M' }]);
+    assert.equal(r.ok, false);
+    assert.match(r.error, /nothing was discarded: bin full/);
+    assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), 'kept\n');
+    r = await g.discard(dir, [{ path: 'a.txt', status: 'M' }]);
+    assert.ok(r.ok, r.error);
+    trashed.length = 0;
+    binned.length = 0;
 
     // Branches: create, switch, commit, merge back, delete.
     r = await g.createBranch(dir, 'feature/x');
@@ -159,14 +187,27 @@ test('git commands on a scratch repository', { skip: !hasGit() && 'git not insta
     w('u.txt', 'untracked\n');
     r = await g.stash(dir, 'wip');
     assert.ok(r.ok, r.error);
+    assert.match(r.sha, /^[0-9a-f]{40}$/);
+    const first = r.sha;
     assert.equal((await g.info(dir)).stash, 1);
-    const sf = await g.stashFiles(dir);
+    assert.equal((await g.stashList(dir)).list[0].sha, first);
+    const sf = await g.stashFiles(dir, first);
     assert.deepEqual(sf.files.map((f) => f.path).sort(), ['a.txt', 'u.txt']);
-    const sd = await g.diff(dir, { mode: 'stash', sha: 'stash@{0}', path: 'u.txt', status: 'A' });
+    const sd = await g.diff(dir, { mode: 'stash', sha: first, path: 'u.txt', status: 'A' });
     assert.equal(sd.modified, 'untracked\n');
-    assert.ok((await g.stashPop(dir)).ok);
+    // A second stash on top: pop and drop act on the stash whose sha they get, never on stash@{0}.
+    w('b.txt', 'second\n');
+    const second = (await g.stash(dir)).sha;
+    assert.ok(second && second !== first);
+    assert.equal((await g.stashPop(dir, 'stash@{0}')).error, 'That stash no longer exists.', 'positional refs are refused');
+    { const sp = await g.stashPop(dir, first); assert.ok(sp.ok, sp.error); }
     assert.equal(fs.readFileSync(path.join(dir, 'u.txt'), 'utf8'), 'untracked\n');
+    assert.equal(fs.existsSync(path.join(dir, 'b.txt')), false, 'the newer stash stayed stashed');
+    assert.equal((await g.stashPop(dir, first)).error, 'That stash no longer exists.');
+    assert.ok((await g.stashDrop(dir, second)).ok);
+    assert.equal((await g.info(dir)).stash, 0);
     assert.ok((await g.discard(dir, [{ path: 'a.txt', status: 'M' }, { path: 'u.txt', status: 'A', untracked: true }])).ok);
+    { const n = await g.stash(dir); assert.ok(n.ok && n.none && !n.sha, 'nothing to stash: no sha'); }
 
     // Conflict: merge stops, abort cleans up.
     assert.ok((await g.createBranch(dir, 'other')).ok);
@@ -462,6 +503,11 @@ test('image diffs and View file', { skip: !hasGit() && 'git not installed' }, as
     assert.match(d.after.dataUrl, /^data:image\/png;base64,/);
     d = await g.diff(dir, { path: 'pic.png', status: 'A', untracked: true });
     assert.equal(d.before, null);
+    // .avif is a picture in the diff too, as it is in the Explorer (renderer/lib/file-types.js).
+    fs.writeFileSync(path.join(dir, 'pic.avif'), png1);
+    d = await g.diff(dir, { path: 'pic.avif', status: 'A', untracked: true });
+    assert.deepEqual([d.ok, d.image, d.mime], [true, true, 'image/avif']);
+    fs.unlinkSync(path.join(dir, 'pic.avif'));
     sh('rm', '-q', 'gone.txt');
     sh('commit', '-qam', 'change');
     const head = sh('rev-parse', 'HEAD').trim();
@@ -507,7 +553,7 @@ test('squash and reorder todo lists, as GitHub Desktop writes them', () => {
 // A scratch repository with commits one..five, each adding its own file. → { dir, g, sh, shas, subjects }
 function historyRepo(prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const g = new Git({ trash: async (p) => fs.rmSync(p, { force: true }) });
+  const g = new Git({ trash: async (p) => fs.rmSync(p, { recursive: true, force: true }) });
   const sh = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
   sh('init', '-q', '-b', 'main');
   sh('config', 'user.name', 'Test');
@@ -592,10 +638,29 @@ test('rewriting pushed commits needs force; push carries tags', { skip: !hasGit(
     r = await g.squash(dir, { shas: [shas.five], onto: shas.four, summary: 'merged', force: true });
     assert.ok(r.ok, r.error);
     assert.equal(r.rewrotePushed, true);
-    // A plain push is rejected; force-with-lease goes through.
+    assert.equal(r.upstreamSha, shas.five, 'the lease: where origin/main was when the history was rewritten');
+    const lease = r.upstreamSha;
+    // A plain push is rejected; a force push with no lease sha is refused (never a bare --force-with-lease).
     r = await g.push(dir);
     assert.equal(r.ok, false);
     r = await g.push(dir, { force: true });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /needs the commit the remote branch was at/);
+    // Someone else pushes, and a Fetch moves origin/main: a bare lease would now pass, the recorded sha does not.
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'cas-git-other-'));
+    try {
+      execFileSync('git', ['clone', '-q', '-b', 'main', remote, other]);
+      fs.writeFileSync(path.join(other, 'theirs.txt'), 'theirs\n');
+      execFileSync('git', ['-C', other, 'add', '-A']);
+      execFileSync('git', ['-C', other, '-c', 'user.name=Other', '-c', 'user.email=o@x', 'commit', '-qm', 'theirs']);
+      execFileSync('git', ['-C', other, 'push', '-q', 'origin', 'main']);
+    } finally { fs.rmSync(other, { recursive: true, force: true }); }
+    sh('fetch', '-q', 'origin');
+    r = await g.push(dir, { force: true, lease });
+    assert.equal(r.ok, false);
+    assert.equal(r.rejected, true);
+    // Leasing against what the remote is now (after looking at their commit) goes through.
+    r = await g.push(dir, { force: true, lease: sh('rev-parse', 'origin/main').trim() });
     assert.ok(r.ok, r.error);
     // Tags: annotated, shown in the log's refs, pushed when named, deleted locally.
     assert.equal((await g.createTag(dir, 'bad name', shas.one)).ok, false);
@@ -878,15 +943,23 @@ test('rebase current branch: refusals, a pushed branch needs force, conflicts co
     fs.rmSync(path.join(R.dir, 'x.txt'));
     // Published: the rewrite needs force first.
     R.sh('push', '-q', '-u', 'origin', 'feature');
+    // Pushed and dirty: the force question comes before the offer to stash, so nothing is stashed early.
+    fs.writeFileSync(path.join(R.dir, 'x.txt'), 'dirty\n');
+    r = await R.g.rebase(R.dir, { base: 'main' });
+    assert.deepEqual([r.pushed, !!r.dirty], [true, false]);
+    r = await R.g.rebase(R.dir, { base: 'main', force: true });
+    assert.equal(r.dirty, true);
+    fs.rmSync(path.join(R.dir, 'x.txt'));
     r = await R.g.rebase(R.dir, { base: 'main' });
     assert.equal(r.pushed, true);
     r = await R.g.rebase(R.dir, { base: 'main', force: true });
     assert.ok(r.ok, r.error);
+    assert.equal(r.upstreamSha, R.sh('rev-parse', 'origin/feature').trim());
     assert.deepEqual([r.branch, r.base, r.count, r.rewrotePushed], ['feature', 'main', 2, true]);
     assert.deepEqual(R.subjects(), ['f2.txt', 'f1.txt', 'five', 'four', 'three', 'two', 'one']);
     const i = await R.g.info(R.dir);
     assert.deepEqual([i.ahead, i.behind], [4, 2], 'diverged from origin/feature: a force push follows');
-    assert.ok((await R.g.push(R.dir, { force: true })).ok);
+    assert.ok((await R.g.push(R.dir, { force: true, lease: r.upstreamSha })).ok);
     r = await R.g.rebase(R.dir, { base: 'main' });
     assert.equal(r.upToDate, true);
     assert.equal(r.error, 'feature is already up to date with main.');

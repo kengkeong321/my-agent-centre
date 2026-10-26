@@ -111,14 +111,24 @@ class Bridge extends EventEmitter {
       srv.on('error', reject);
       srv.listen(port, '127.0.0.1', () => {
         srv.off('error', reject);
-        srv.on('error', (e) => { this.error = e.message; });
+        // After it listens, an error or a close nobody asked for (stop() drops this.server first) is
+        // pushed to the page too: hooks keep posting here, so cards would stop with no word otherwise.
+        srv.on('error', (e) => { this.error = e.message; this.emit('status', this.status()); });
+        srv.on('close', () => {
+          if (this.server !== srv) return;
+          this.server = null;
+          this.port = null;
+          this.error = this.error || 'The approvals bridge stopped listening.';
+          this.emit('status', this.status());
+        });
         this.server = srv;
         resolve();
       });
     });
   }
 
-  // Every held prompt goes back to its host, then the server closes.
+  // Every held prompt goes back to its host, then the server closes. A bridge that never started (the
+  // screenshot harness skips start) leaves bridge.json alone: that file is the running app's.
   stop() {
     for (const reqId of [...this.holds.keys()]) {
       this.finish(reqId, null);
@@ -129,7 +139,7 @@ class Bridge extends EventEmitter {
       this.server = null;
     }
     this.port = null;
-    this.saveState();
+    if (this.token) this.saveState();
   }
   // ─────────────────────────────────────────────────────────
 
@@ -141,16 +151,22 @@ class Bridge extends EventEmitter {
     if (!this.authorized(req)) return end(res, 401, '{}');
     if (req.method === 'GET' && u === HEALTH_PATH) return end(res, 200, JSON.stringify({ ok: true, version: this.version, port: this.port }));
     if (req.method !== 'POST' || u !== ASK_PATH) return end(res, 404, '{}');
-    let body = '';
+    // The body is kept as bytes and decoded once: a chunk can end inside a multi-byte character (→, ─, —),
+    // and decoding each chunk alone turns it into U+FFFD, so the card's signature never matches the
+    // transcript's and the card is never dismissed.
+    const chunks = [];
+    let size = 0;
     let over = false;
     req.on('data', (c) => {
-      body += c;
-      if (body.length > BODY_MAX) { over = true; end(res, 413, '{}'); req.destroy(); }
+      if (over) return;
+      size += c.length;
+      if (size > BODY_MAX) { over = true; end(res, 413, '{}'); req.destroy(); return; }
+      chunks.push(c);
     });
     req.on('end', () => {
       if (over) return;
       let p;
-      try { p = JSON.parse(body); } catch { return end(res, 400, '{}'); }
+      try { p = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return end(res, 400, '{}'); }
       this.ask(req, res, p && typeof p === 'object' ? p : {});
     });
   }

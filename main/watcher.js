@@ -38,6 +38,24 @@ const NL = 0x0a;
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+// The whole characters of a byte window cut out of a file. midStart: the window starts inside the file,
+// so leading continuation bytes belong to a character before it and are dropped. A character cut off at
+// the end is dropped too. Neither edge then decodes to U+FFFD. (The live tail needs none of this: it
+// keeps the bytes after the last newline undecoded, see processText.)
+function wholeUtf8(buf, midStart) {
+  let a = 0;
+  if (midStart) while (a < buf.length && a < 3 && (buf[a] & 0xc0) === 0x80) a++;
+  let b = buf.length;
+  for (let i = b - 1; i >= Math.max(a, b - 4); i--) {
+    const c = buf[i];
+    if ((c & 0xc0) === 0x80) continue;
+    const need = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+    if (b - i < need) b = i;
+    break;
+  }
+  return buf.subarray(a, b).toString('utf8');
+}
+
 // The bytes in [start, end), fewer when the file is shorter.
 async function readRange(file, start, end) {
   const fh = await fsp.open(file, 'r');
@@ -388,8 +406,8 @@ class Watcher extends EventEmitter {
     this.stats.headReads++;
     let head, end = '';
     try {
-      head = (await readRange(file, 0, Math.min(size, DORMANT_HEAD))).toString('utf8');
-      if (size > DORMANT_HEAD) end = (await readRange(file, Math.max(DORMANT_HEAD, size - DORMANT_TAIL), size)).toString('utf8');
+      head = wholeUtf8(await readRange(file, 0, Math.min(size, DORMANT_HEAD)), false);
+      if (size > DORMANT_HEAD) end = wholeUtf8(await readRange(file, Math.max(DORMANT_HEAD, size - DORMANT_TAIL), size), true);
     } catch { return null; }
     const t = Facts.titlesIn(end, Facts.titlesIn(head));
     return {
@@ -415,7 +433,7 @@ class Watcher extends EventEmitter {
   // A subagent's task is its transcript's first line; a long transcript's tail window skips it.
   async readHeadPrompt(file, size) {
     try {
-      return Facts.headPromptOf((await readRange(file, 0, Math.min(size, 256e3))).toString('utf8'));
+      return Facts.headPromptOf(wholeUtf8(await readRange(file, 0, Math.min(size, 256e3)), false));
     } catch { return ''; }
   }
 
@@ -424,8 +442,8 @@ class Watcher extends EventEmitter {
   async readTitles(f, end) {
     let head, near = '';
     try {
-      head = (await readRange(f.file, 0, Math.min(end, TITLE_HEAD))).toString('utf8');
-      if (end > TITLE_HEAD) near = (await readRange(f.file, Math.max(TITLE_HEAD, end - TITLE_TAIL), end)).toString('utf8');
+      head = wholeUtf8(await readRange(f.file, 0, Math.min(end, TITLE_HEAD)), false);
+      if (end > TITLE_HEAD) near = wholeUtf8(await readRange(f.file, Math.max(TITLE_HEAD, end - TITLE_TAIL), end), true);
     } catch { return; }
     const s = this.session(f.ctx.sessionId, f.ctx.projectKey);
     const t = Facts.titlesIn(near, Facts.titlesIn(head));
@@ -832,4 +850,4 @@ class Watcher extends EventEmitter {
   // ─────────────────────────────────────────────────────────
 }
 
-module.exports = { Watcher, PROJECTS_ROOT, ignoreRegex };
+module.exports = { Watcher, PROJECTS_ROOT, ignoreRegex, wholeUtf8 };

@@ -1,6 +1,10 @@
 // Small, safe markdown renderer for chat replies: everything is escaped first, then a limited
 // set of constructs (fences, inline code, bold/italic, headings, lists, tables, links) is added.
-(function () {
+// Its output goes into innerHTML. A classic <script> that sets window.Markdown, and a module for the tests.
+(function (root, factory) {
+  if (typeof module === 'object' && module && module.exports) module.exports = factory();
+  else root.Markdown = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   function inline(s) {
@@ -83,5 +87,5 @@
     return out.join('');
   }
 
-  window.Markdown = { render, esc };
-})();
+  return { render, esc };
+});

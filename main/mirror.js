@@ -46,7 +46,9 @@ class Mirror extends EventEmitter {
 
   running() { return [...this.procs.keys()]; }
 
-  async start(deviceId, name) {
+  // audio: where the phone's sound plays. 'phone' keeps it on the phone (--no-audio), 'both' plays it on
+  // the phone and the PC (--audio-dup, Android 13+), anything else forwards it to the PC (scrcpy's default).
+  async start(deviceId, name, audio) {
     if (!deviceId || !SAFE_ARG.test(deviceId)) return { ok: false, error: 'Pick an Android device first.' };
     if (this.procs.has(deviceId)) return { ok: true, already: true };
     const exe = this.find();
@@ -58,9 +60,12 @@ class Mirror extends EventEmitter {
     const adb = sdkAdb();
     if (adb) env.ADB = adb;
     const title = `${String(name || deviceId).replace(/[^\w .()·-]/g, '')} · Claude Dev Tool`;
+    const args = ['-s', deviceId, '--window-title', title];
+    if (audio === 'phone') args.push('--no-audio');
+    else if (audio === 'both') args.push('--audio-dup');
     let child;
     try {
-      child = spawn(exe, ['-s', deviceId, '--window-title', title], { cwd: path.dirname(exe), env, windowsHide: false });
+      child = spawn(exe, args,{ cwd: path.dirname(exe), env, windowsHide: false });
     } catch (e) { return { ok: false, error: e.message }; }
     this.procs.set(deviceId, child);
     let tail = '';

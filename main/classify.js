@@ -1,13 +1,20 @@
 // Turns a tool call into a state name plus a one-line detail, using config.stateRules.
 const toList = (x) => (x == null ? [] : Array.isArray(x) ? x : [x]);
 
-function compileRules(rules) {
-  return (rules || []).map((r) => {
+// A rule whose regex does not compile never matches, and is reported: bad gets { index, state, regex,
+// error } for each, and the log says which rule it was, so a typo in config.json is not silent.
+function compileRules(rules, bad = []) {
+  return (rules || []).map((r, index) => {
     let re = null;
+    let broken = false;
     if (r.match && r.match.regex) {
-      try { re = new RegExp(r.match.regex, r.match.flags || 'i'); } catch { re = /$^/; }
+      try { re = new RegExp(r.match.regex, r.match.flags || 'i'); } catch (e) {
+        broken = true;
+        bad.push({ index, state: r.state, regex: r.match.regex, error: e.message });
+        console.warn(`config.json stateRules[${index}] (${r.state}): bad regex, the rule never matches: ${e.message}`);
+      }
     }
-    return { ...r, match: r.match || {}, re };
+    return { ...r, match: r.match || {}, re, broken };
   });
 }
 
@@ -39,10 +46,12 @@ function detailOf(tool, input, config) {
 }
 
 function makeClassifier(config) {
-  const rules = compileRules(config.stateRules);
-  return function classify(tool, input) {
+  const badRules = [];
+  const rules = compileRules(config.stateRules, badRules);
+  function classify(tool, input) {
     const detail = detailOf(tool, input, config);
     for (const r of rules) {
+      if (r.broken) continue;
       const m = r.match;
       if (m.tool && !toList(m.tool).includes(tool)) continue;
       if (m.toolPrefix && !tool.startsWith(m.toolPrefix)) continue;
@@ -53,7 +62,9 @@ function makeClassifier(config) {
       return { state: r.state, detail };
     }
     return { state: config.fallbackState || 'running', detail };
-  };
+  }
+  classify.badRules = badRules;
+  return classify;
 }
 
-module.exports = { makeClassifier, clip, shortPath };
+module.exports = { makeClassifier, compileRules, clip, shortPath };

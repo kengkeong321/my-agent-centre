@@ -185,14 +185,40 @@ test('preload exposes every forwarded channel, and only channels main registers'
   assert.deepEqual(fromPreload, [...fwd].sort());
 });
 
-test('window.stage keeps its shape: 144 calls, 27 subscriptions, attach.pathOf local', () => {
+test('window.stage keeps its shape: 145 calls, 27 subscriptions, attach.pathOf local', () => {
   const tree = stageTree();
   const leaves = Object.values(tree);
-  assert.equal(leaves.filter((x) => x && x.kind === 'invoke').length, 144);
+  assert.equal(leaves.filter((x) => x && x.kind === 'invoke').length, 145);
   assert.equal(leaves.filter((x) => x && x.kind === 'on').length, 27);
   assert.equal(tree['attach.pathOf'], null);
   assert.deepEqual(tree['git.undo'], { kind: 'invoke', ch: 'git:undo' });
   assert.deepEqual(tree['terminal.create'], { kind: 'invoke', ch: 'term:create' });
   assert.deepEqual(tree['github.localMap'], { kind: 'invoke', ch: 'github:localMap' });
+});
+
+// Every window.stage.<a>.<b> the page names (app.js, github.js, the other renderer scripts and lib/)
+// exists in preload: a call that is missing there is undefined at run time, not at load. A path may
+// also stop at a namespace (window.stage.git[op], const g = window.stage.git).
+test('parity: every window.stage path the renderer uses is exposed by preload', () => {
+  const tree = stageTree();
+  const leaves = new Set(Object.keys(tree));
+  const spaces = new Set();
+  for (const k of leaves) { const p = k.split('.'); for (let i = 1; i < p.length; i++) spaces.add(p.slice(0, i).join('.')); }
+  const dir = path.join(__dirname, '..', 'renderer');
+  const files = [
+    ...fs.readdirSync(dir).filter((f) => f.endsWith('.js')).map((f) => path.join(dir, f)),
+    ...fs.readdirSync(path.join(dir, 'lib')).filter((f) => f.endsWith('.js')).map((f) => path.join(dir, 'lib', f)),
+  ];
+  const missing = [];
+  let seen = 0;
+  for (const f of files) {
+    const src = fs.readFileSync(f, 'utf8');
+    for (const m of src.matchAll(/window\.stage\.([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)/g)) {
+      seen++;
+      if (!leaves.has(m[1]) && !spaces.has(m[1])) missing.push(`${path.basename(f)}: window.stage.${m[1]}`);
+    }
+  }
+  assert.ok(seen > 100, `only ${seen} window.stage uses found; the scan is broken`);
+  assert.deepEqual([...new Set(missing)], []);
 });
 // ─────────────────────────────────────────────────────────

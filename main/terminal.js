@@ -16,6 +16,16 @@ function defaultShell() {
   return { file, args: ['-l'], name: file.split('/').pop() };
 }
 
+// One command line run through the same shell instead of an interactive prompt, so PATH, profile
+// aliases and quoting resolve exactly as if it had been typed there; the pty ends when it does.
+// PowerShell gets it base64-encoded (UTF-16LE), which needs no quoting at all.
+function commandShell(command) {
+  const sh = defaultShell();
+  const line = String(command);
+  if (WIN) return { file: sh.file, args: ['-NoLogo', '-EncodedCommand', Buffer.from(line, 'utf16le').toString('base64')], name: 'claude' };
+  return { file: sh.file, args: ['-lc', line], name: 'claude' };
+}
+
 class Terminals extends EventEmitter {
   constructor() {
     super();
@@ -25,11 +35,12 @@ class Terminals extends EventEmitter {
   }
 
   // Starts a shell in cwd (the user's home when cwd is missing or gone) for the page in webContents wc.
+  // With opts.command it runs that one command line instead (the middle tab's terminal Claude).
   create(wc, opts) {
-    const { cwd, cols, rows } = opts || {};
+    const { cwd, cols, rows, command } = opts || {};
     if (!pty) pty = require('node-pty');
     const dir = cwd && fs.existsSync(cwd) && fs.statSync(cwd).isDirectory() ? cwd : os.homedir();
-    const sh = defaultShell();
+    const sh = typeof command === 'string' && command.trim() ? commandShell(command) : defaultShell();
     const p = pty.spawn(sh.file, sh.args, {
       name: 'xterm-256color',
       cols: Math.max(2, cols | 0 || 80),
@@ -115,4 +126,4 @@ class Terminals extends EventEmitter {
   }
 }
 
-module.exports = { Terminals };
+module.exports = { Terminals, commandShell };

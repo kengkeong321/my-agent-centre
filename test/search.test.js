@@ -176,4 +176,47 @@ test('replace refuses a path outside the root', async () => {
   assert.equal(r.results[0].ok, false);
   assert.equal(fs.readFileSync(path.join(other, 'b.txt'), 'utf8'), 'x');
 });
+
+test('undo puts back the exact bytes, BOM and CRLF included, and only once', async () => {
+  const before = Buffer.from('﻿old one\r\nold two\r\n', 'utf8');
+  const root = tree({ 'a.txt': before, 'b.txt': 'old' });
+  const s = engine();
+  const files = (await s.find({ root, query: 'old' })).files.map((f) => ({ path: f.path, mtimeMs: f.mtimeMs }));
+  const r = await s.replace({ root, query: 'old', replacement: 'new', files });
+  assert.equal(typeof r.undoId, 'number');
+  const u = await s.undo({ id: r.undoId });
+  assert.equal(u.ok, true);
+  assert.equal(u.count, 2);
+  assert.deepEqual(fs.readFileSync(path.join(root, 'a.txt')), before);
+  assert.equal(fs.readFileSync(path.join(root, 'b.txt'), 'utf8'), 'old');
+  assert.equal((await s.undo({ id: r.undoId })).ok, false);
+});
+
+test('undo leaves a file changed after the replace alone, and refuses an older batch', async () => {
+  const root = tree({ 'a.txt': 'x', 'b.txt': 'x' });
+  const s = engine();
+  const files = (await s.find({ root, query: 'x' })).files.map((f) => ({ path: f.path, mtimeMs: f.mtimeMs }));
+  const first = await s.replace({ root, query: 'x', replacement: 'y', files });
+  const again = (await s.find({ root, query: 'y' })).files.map((f) => ({ path: f.path, mtimeMs: f.mtimeMs }));
+  const second = await s.replace({ root, query: 'y', replacement: 'z', files: again });
+  assert.equal((await s.undo({ id: first.undoId })).ok, false);
+  const b = path.join(root, 'b.txt');
+  fs.writeFileSync(b, 'z edited');
+  fs.utimesSync(b, new Date(), new Date(Date.now() + 5000));
+  const u = await s.undo({ id: second.undoId });
+  assert.equal(u.count, 1);
+  assert.equal(fs.readFileSync(path.join(root, 'a.txt'), 'utf8'), 'y');
+  assert.equal(u.results.find((x) => x.path === b).stale, true);
+  assert.equal(fs.readFileSync(b, 'utf8'), 'z edited');
+});
+
+test('replace keeps no undo when the old text is over the cap', async () => {
+  const root = tree({ 'a.txt': 'x x x x' });
+  const s = engine();
+  s.undoCap = 3;
+  const f = (await s.find({ root, query: 'x' })).files[0];
+  const r = await s.replace({ root, query: 'x', replacement: 'y', files: [{ path: f.path, mtimeMs: f.mtimeMs }] });
+  assert.equal(r.count, 4);
+  assert.equal(r.undoId, null);
+});
 // ─────────────────────────────────────────────────────────

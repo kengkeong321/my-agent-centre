@@ -2,11 +2,13 @@
 // streamed reply is kept until the transcript has it, when the chat list must redraw an item, and how an
 // attachment is labelled. Pure: every input is passed in, so the same file serves the page (a classic
 // <script> that sets window.ChatRules) and the tests (require). It never touches the DOM, window.stage,
-// localStorage or app.js state; app.js keeps thin adapters with the old names.
+// localStorage or app.js state; app.js keeps thin adapters with the old names. Needs lib/file-types.js
+// loaded first (window.FileTypes) for sizes and file types; main/claude.js and main/approvals.js read the
+// modes, efforts and PLAN_MODES from here too.
 (function (root, factory) {
-  if (typeof module === 'object' && module && module.exports) module.exports = factory();
-  else root.ChatRules = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+  if (typeof module === 'object' && module && module.exports) module.exports = factory(require('./file-types'));
+  else root.ChatRules = factory(root.FileTypes);
+})(typeof self !== 'undefined' ? self : this, function (FileTypes) {
   'use strict';
 
   // ───── Modes and effort ────────────────────────────────────────────────────
@@ -27,6 +29,8 @@
   const CYCLE = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
   const nextMode = (cur) => CYCLE[(CYCLE.indexOf(cur) + 1) % CYCLE.length];
   const modeLabel = (id) => (MODES.find((m) => m.id === id) || MODES[0]).label;
+  // The mode a plan answer starts the chat in (main/approvals.js applies it; the page moves the chip).
+  const PLAN_MODES = Object.freeze({ 'plan-edits': 'acceptEdits', 'plan-ask': 'default', 'plan-bypass': 'bypassPermissions' });
 
   // The answers to a plan that are sent as a message: Not approve, and Keep planning.
   const PLAN_STOP = 'The user did not approve this plan. Stop here and wait for the user\'s next message. Do not revise the plan and do not start working.';
@@ -103,24 +107,35 @@
     const keep = list.filter((m) => !(m.final && (!m.blocks.size || now - m.at > 15000)));
     if (keep.length) st.set(sessionId, keep); else st.delete(sessionId);
   }
+  // The turn ended or the chat closed while messages were still streaming (an interrupt, an error, a
+  // process that died): they are finished as they stand, so pruneStream's rules drop them. → how many.
+  function endStreams(st, sessionId, now) {
+    let n = 0;
+    for (const m of st.get(sessionId) || []) if (!m.final) { m.final = true; m.at = now; n++; }
+    return n;
+  }
   // ─────────────────────────────────────────────────────────
 
   // ───── Attachments ────────────────────────────────────────────────────
   const MAX_FILES = 20;
-  const fmtBytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n || 0} B`);
+  const { fmtBytes } = FileTypes;
   const attIcon = (t) => (/^image\//.test(t) ? '🖼' : /^video\//.test(t) ? '🎞' : t === 'application/pdf' ? '📄' : /^audio\//.test(t) ? '🎵' : '📎');
-  // A dropped path with no MIME type: the kind its extension names, '' for anything else.
+  // A dropped path with no MIME type: the kind its extension names, '' for anything else. Images, video
+  // and audio stay 'image/x' etc. on purpose: main/claude.js inlines only real image types it was handed.
   const typeFromName = (p) => {
-    const ext = String(p).split('.').pop().toLowerCase();
-    return /^(png|jpe?g|gif|webp|bmp|svg)$/.test(ext) ? 'image/x' : /^(mp4|mov|webm|mkv|avi)$/.test(ext) ? 'video/x' : ext === 'pdf' ? 'application/pdf' : /^(mp3|wav|m4a)$/.test(ext) ? 'audio/x' : '';
+    const m = FileTypes.mimeOf(p);
+    if (!m) return '';
+    if (m === 'application/pdf') return m;
+    const major = m.split('/')[0];
+    return major === 'image' || major === 'video' || major === 'audio' ? `${major}/x` : '';
   };
   // ─────────────────────────────────────────────────────────
 
   return {
-    MODES, NEW_CHAT_MODE, EFFORTS, CYCLE, PLAN_STOP, PLAN_REVISE, MAX_FILES,
+    MODES, NEW_CHAT_MODE, EFFORTS, CYCLE, PLAN_MODES, PLAN_STOP, PLAN_REVISE, MAX_FILES,
     capital, effortName, nextMode, modeLabel,
     liveChat, itemSig,
-    streamMsg, applyStream, pruneStream,
+    streamMsg, applyStream, pruneStream, endStreams,
     fmtBytes, attIcon, typeFromName,
   };
 });

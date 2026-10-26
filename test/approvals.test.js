@@ -472,3 +472,90 @@ test('Bridge with planAutoAllow on answers a plan-mode prompt with allow straigh
   for (const h of bridge.holds.values()) bridge.clear(h);
 });
 // ─────────────────────────────────────────────────────────
+
+// ───── Bridge request body ────────────────────────────────────────────────────
+test('Bridge decodes a body whose chunks split multi-byte characters, so the transcript dismisses its card', () => {
+  const { EventEmitter } = require('events');
+  const { Bridge, ASK_PATH } = require('../main/bridge');
+  const ap = new Approvals();
+  const bridge = new Bridge({ userDir: require('os').tmpdir(), chats: { approvals: ap, bySession: () => null }, getConfig: () => ({}), version: 't' });
+  bridge.token = 'x'.repeat(48);
+  const input = { command: 'echo "a → b ─ c — d"' };
+  const bytes = Buffer.from(JSON.stringify({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: input, session_id: 's1' }), 'utf8');
+  // Every multi-byte character is cut in the middle by a chunk edge.
+  const cuts = [];
+  for (const ch of ['→', '─', '—']) cuts.push(bytes.indexOf(Buffer.from(ch, 'utf8')) + 1);
+  const req = Object.assign(new EventEmitter(), {
+    url: ASK_PATH, method: 'POST', socket: { remoteAddress: '127.0.0.1' },
+    headers: { authorization: `Bearer ${bridge.token}`, 'x-claude-entrypoint': 'claude-vscode' },
+  });
+  const res = Object.assign(new EventEmitter(), { body: null, writeHead() {}, flushHeaders() {}, write() {}, end(b) { res.body = b; } });
+  bridge.handle(req, res);
+  let from = 0;
+  for (const at of [...cuts, bytes.length]) { req.emit('data', bytes.subarray(from, at)); from = at; }
+  req.emit('end');
+  assert.deepEqual(ap.list().map(([, x]) => x.input), [input]);
+  // The transcript side builds its signature from correctly decoded text; it must match.
+  bridge.onToolResult({ sessionId: 's1', sigs: [sigOf('Bash', input)] });
+  assert.deepEqual(ap.list(), []);
+  assert.equal(res.body, '{}');
+});
+
+test('Bridge caps the body by bytes', () => {
+  const { EventEmitter } = require('events');
+  const { Bridge, ASK_PATH } = require('../main/bridge');
+  const bridge = new Bridge({ userDir: require('os').tmpdir(), chats: { approvals: new Approvals(), bySession: () => null }, getConfig: () => ({}), version: 't' });
+  bridge.token = 'x'.repeat(48);
+  const req = Object.assign(new EventEmitter(), {
+    url: ASK_PATH, method: 'POST', socket: { remoteAddress: '127.0.0.1' }, destroy() {},
+    headers: { authorization: `Bearer ${bridge.token}` },
+  });
+  const res = { code: null, writeHead(c) { res.code = c; }, end() {} };
+  bridge.handle(req, res);
+  // 1.5M three-byte characters: 4.5 MB of bytes, but only 1.5M string units.
+  req.emit('data', Buffer.from('─'.repeat(1.5e6), 'utf8'));
+  req.emit('end');
+  assert.equal(res.code, 413);
+});
+// ─────────────────────────────────────────────────────────
+
+// ───── Bridge listen failures reach the page ────────────────────────────────────────────────────
+test('Bridge that cannot listen reports running:false with the error in its status event', async () => {
+  const { Bridge } = require('../main/bridge');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'cas-bridge-'));
+  try {
+    const bridge = new Bridge({ userDir: dir, chats: { approvals: new Approvals() }, getConfig: () => ({ bridge: { port: 70000 } }), version: 't' });
+    const seen = [];
+    bridge.on('status', (s) => seen.push(s));
+    await bridge.start();
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].running, false);
+    assert.ok(seen[0].error, 'the listen error is in the status');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Bridge server closing on its own is pushed as a status; stop() is not', async () => {
+  const { Bridge } = require('../main/bridge');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'cas-bridge-'));
+  try {
+    const bridge = new Bridge({ userDir: dir, chats: { approvals: new Approvals() }, getConfig: () => ({}), version: 't' });
+    const seen = [];
+    bridge.on('status', (s) => seen.push(s));
+    await bridge.listen(0);
+    await new Promise((resolve) => { bridge.server.once('close', resolve); bridge.server.close(); });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].running, false);
+    assert.equal(seen[0].error, 'The approvals bridge stopped listening.');
+    await bridge.listen(0);
+    bridge.error = null;
+    const srv = bridge.server;
+    bridge.stop();
+    await new Promise((resolve) => (srv.listening ? srv.once('close', resolve) : resolve()));
+    assert.equal(seen.length, 1, 'stop() closes without an alert');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+// ─────────────────────────────────────────────────────────

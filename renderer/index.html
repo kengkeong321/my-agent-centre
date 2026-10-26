@@ -22,7 +22,7 @@
   <nav id="actbar" class="actbar" aria-label="Views">
     <button class="act" data-view="explorer" title="Explorer (Ctrl+Shift+E)" aria-label="Explorer" aria-pressed="false"><span class="ic files" aria-hidden="true"></span></button>
     <button class="act" data-view="search" title="Search (Ctrl+Shift+F)" aria-label="Search" aria-pressed="false"><span class="ic search" aria-hidden="true"></span></button>
-    <button class="act" data-view="activity" title="Activity (Ctrl+J)" aria-label="Activity" aria-pressed="false"><span class="ic pulse" aria-hidden="true"></span></button>
+    <button class="act" data-view="activity" title="Activity" aria-label="Activity" aria-pressed="false"><span class="ic pulse" aria-hidden="true"></span></button>
     <button class="act" data-view="flutter" title="Flutter" aria-label="Flutter" aria-pressed="false"><span class="ic phone" aria-hidden="true"></span></button>
     <button class="act" data-view="terminal" title="Terminal (Ctrl+`)" aria-label="Terminal" aria-pressed="false"><span class="ic terminal" aria-hidden="true"></span></button>
     <button class="act" data-view="github" title="GitHub" aria-label="GitHub" aria-pressed="false"><span class="ic github" aria-hidden="true"></span></button>
@@ -114,6 +114,7 @@
     <label class="menu-row"><span>Show finished agents</span><input id="chkFinished" type="checkbox"></label>
     <label class="menu-row"><span>Notify when a session finishes</span><input id="chkNotify-done" type="checkbox"></label>
     <label class="menu-row"><span>Notify when Claude needs you</span><input id="chkNotify-needsYou" type="checkbox"></label>
+    <label class="menu-row"><span>Notify when a chat stops with an error</span><input id="chkNotify-errors" type="checkbox"></label>
     <label class="menu-row"><span>Notification sound</span><input id="chkNotify-sound" type="checkbox"></label>
     <label class="menu-row"><span>Update VS Code automatically</span><input id="chkVscodeAuto" type="checkbox"></label>
     <label class="menu-row" title="Prompts from VS Code and terminal sessions show here as cards; the host keeps showing them too"><span>Answer VS Code / terminal prompts here</span><input id="chkBridge" type="checkbox"></label>
@@ -252,6 +253,7 @@
           <button id="srCollapse" class="icon-sm" title="Collapse All" aria-label="Collapse All"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h12M6 8h8M6 12.5h8"/><path d="M3.5 6.5v5l-1.5-1.5"/></svg></button>
         </span>
       </div>
+      <div id="srUndo" class="sr-undo small" hidden></div>
       <div id="srResults" class="sr-results" role="tree" tabindex="0" aria-label="Search results"></div>
     </div>
 
@@ -353,17 +355,23 @@
       </div>
     </div>
 
+    <!-- Terminal Claude: `claude` typed in the bottom Terminal runs here, one pane per tab, only the
+         active one shown (app.js, Terminal section). -->
+    <div class="dpanel cli-panel" data-panel="cli"><div id="cliPanes" class="cli-panes"></div></div>
+
     <!-- Editor: one Monaco editor showing the active file tab (app.js, Editor section). -->
     <div class="dpanel ed-panel" data-panel="editor">
       <div id="edCrumbs" class="ed-crumbs" aria-label="File path"></div>
       <div id="edNotice" class="ed-notice" hidden></div>
       <div id="edHost" class="ed-host"></div>
+      <div id="edDiffHost" class="ed-host" hidden></div>
       <div id="edView" class="ed-view" hidden></div>
     </div>
   </div>
 </div>
 
 <script src="lib/paths.js"></script>
+<script src="lib/file-types.js"></script>
 <script src="lib/session-model.js"></script>
 <script src="lib/window-kind.js"></script>
 <script src="lib/search-query.js"></script>
@@ -371,6 +379,8 @@
 <script src="lib/shortcuts.js"></script>
 <script src="lib/git-rules.js"></script>
 <script src="lib/chat-rules.js"></script>
+<script src="lib/banner-model.js"></script>
+<script src="lib/term-command.js"></script>
 <script src="markdown.js"></script>
 <script src="ui.js"></script>
 <script src="github.js"></script>

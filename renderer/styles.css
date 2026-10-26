@@ -202,6 +202,13 @@ body.agents-window .titlebar, body.github-window .titlebar { display: none; }
 .seg button.on { background: var(--brand); color: var(--brand-ink); }
 
 .banner { padding: 8px 14px; background: color-mix(in srgb, var(--warn) 14%, var(--surface)); border-bottom: 1px solid var(--border); font-size: 13px; }
+/* #banner: one message with a severity and a ✕ (ui.js banner). .banner.bridge is the separate offer. */
+#banner { display: flex; gap: 10px; align-items: flex-start; border-left: 3px solid var(--warn); }
+#banner.info { background: color-mix(in srgb, var(--info) 12%, var(--surface)); border-left-color: var(--info); }
+#banner.error { background: color-mix(in srgb, var(--danger) 16%, var(--surface)); border-left-color: var(--danger); }
+#banner .banner-text { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
+#banner .banner-x { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1.4; }
+#banner .banner-x:hover { color: var(--text); }
 
 /* Sessions pop-up (under the clock button): search, folder filter, one row per session */
 .menu.sessions { position: fixed; top: 0; left: 0; width: 420px; max-width: 92vw; max-height: 70vh; padding: 8px; display: flex; flex-direction: column; overflow: visible; }
@@ -223,7 +230,7 @@ body.agents-window .titlebar, body.github-window .titlebar { display: none; }
 .session-item.sel .title { font-weight: 600; }
 .session-item .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .session-item .dot.on { background: var(--ok); }
-.session-item .dot.ask { background: var(--info); }
+.session-item .dot.ask { background: var(--ask, var(--warn)); }
 .session-item .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .session-item .folder { font-size: 11.5px; color: var(--faint); white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
 .session-item .age { font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 28px; text-align: right; }
@@ -681,10 +688,10 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .agents-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .agents-pill .dot.on { background: var(--ok); }
 .agents-pill .dot.ask { background: var(--ask, var(--warn)); }
-/* Tab status: done → green dot, needs you → sky-blue dot (the coral sunburst means working) */
+/* Tab status: done → green dot, needs you → the Needs you color, amber (the coral sunburst means working) */
 .stab .tdot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .stab .tdot.done { background: var(--ok); }
-.stab .tdot.ask { background: var(--info); }
+.stab .tdot.ask { background: var(--ask, var(--warn)); }
 /* Dragging a tab */
 body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; user-select: none; }
 .drag-ghost { position: fixed; left: 0; top: 0; z-index: 200; pointer-events: none; opacity: .9; background: var(--surface) !important; color: var(--text) !important; border-right: 0; box-shadow: 0 8px 24px rgba(0, 0, 0, .5), 0 0 0 1px var(--brand); border-radius: 6px; }
@@ -954,6 +961,9 @@ body.github-window .editor { grid-column: 1 / -1; }
 .sr-acts .icon-sm { width: 20px; height: 20px; }
 .sr-acts .icon-sm svg { width: 14px; height: 14px; }
 .sr-empty { padding: 6px 20px; font-size: 12px; color: var(--muted); }
+.sr-undo { display: flex; align-items: center; gap: 8px; padding: 2px 4px 4px 20px; color: var(--muted); flex-shrink: 0; }
+.sr-undo[hidden] { display: none; }
+.sr-undo .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ex-head { display: flex; align-items: center; height: 22px; padding: 0 4px 0 10px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text); flex-shrink: 0; }
 .ex-root { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ex-tools { display: flex; opacity: 0; transition: opacity .12s; }
@@ -1088,6 +1098,11 @@ body.github-window .editor { grid-column: 1 / -1; }
 .term-group { flex: 1; min-width: 0; min-height: 0; display: flex; }
 .term-pane { min-width: 0; min-height: 0; padding: 4px 4px 0 12px; overflow: hidden; position: relative; }
 .term-pane .xterm { height: 100%; }
+/* Terminal Claude tabs in the editor area: the active pane fills the panel. */
+.dpanel.cli-panel { background: #181818; }
+.cli-panes { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.cli-pane { flex: 1; padding: 6px 4px 0 12px; }
+.cli-pane[hidden] { display: none; }
 .term-pane .xterm-viewport { background: transparent !important; }
 /* Split terminals: a draggable line between panes, and the focused pane marked */
 .term-split { flex: 0 0 5px; margin: 0 -2px; position: relative; z-index: 1; cursor: col-resize; touch-action: none; background: linear-gradient(var(--border), var(--border)) center / 1px 100% no-repeat; }

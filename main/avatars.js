@@ -6,6 +6,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
+const FileTypes = require('../renderer/lib/file-types'); // the extension -> MIME map, shared with the page
 
 const SIZE = 64;
 const TIMEOUT_MS = 10 * 1000;
@@ -14,8 +15,10 @@ const MAX_BYTES = 512 * 1024;
 const DISK_TTL = 7 * 24 * 60 * 60 * 1000;
 const FAIL_TTL = 60 * 60 * 1000;
 const MAX_PER_CALL = 200;
-const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
-const MIME = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
+// The picture types kept on disk: ext -> MIME (MIME) and MIME -> ext (EXT), from the shared map.
+const AVATAR_EXTS = ['png', 'jpg', 'gif', 'webp'];
+const MIME = Object.fromEntries(AVATAR_EXTS.map((e) => [e, FileTypes.MIME[e]]));
+const EXT = Object.fromEntries(AVATAR_EXTS.map((e) => [FileTypes.MIME[e], e]));
 
 const norm = (e) => String(e || '').trim().toLowerCase();
 

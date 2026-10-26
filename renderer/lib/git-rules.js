@@ -2,11 +2,12 @@
 // filter and a commit drag do, and the small text rules (names, sizes, the merge preview sentence). Pure:
 // every input is passed in (the repository status from main/git.js, the tab's selection), so the same
 // file serves the page (a classic <script> that sets window.GitRules) and the tests (require). It never
-// touches the DOM, window.stage, localStorage or github.js state; github.js keeps thin adapters.
+// touches the DOM, window.stage, localStorage or github.js state; github.js keeps thin adapters. Needs
+// lib/file-types.js loaded first (window.FileTypes): sizes use its one format.
 (function (root, factory) {
-  if (typeof module === 'object' && module && module.exports) module.exports = factory();
-  else root.GitRules = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+  if (typeof module === 'object' && module && module.exports) module.exports = factory(require('./file-types'));
+  else root.GitRules = factory(root.FileTypes);
+})(typeof self !== 'undefined' ? self : this, function (FileTypes) {
   'use strict';
 
   // ───── Text ────────────────────────────────────────────────────
@@ -14,7 +15,7 @@
   const login = (email) => { const m = /^(?:\d+\+)?([a-z0-9][a-z0-9-]{0,38})@users\.noreply\.github\.com$/i.exec(String(email || '').trim()); return m ? m[1] : null; };
   // The folder of a Windows path; a bare name is its own folder.
   const dirOf = (p) => { const s = String(p || ''); const i = s.lastIndexOf('\\'); return i > 0 ? s.slice(0, i) : s; };
-  const bytes = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+  const bytes = FileTypes.fmtBytes;
   // A repository name GitHub accepts: emoji and anything but letters, digits, '.', '-' and '_' become '-'.
   const repoName = (s) => String(s || '').replace(/\ud83c[\udf00-\udfff]|\ud83d[\udc00-\ude4f]|\ud83d[\ude80-\udeff]/g, '-').replace(/[^\w.-]/g, '-');
   // git refuses a name made only of these (Desktop's identifier-rules).
