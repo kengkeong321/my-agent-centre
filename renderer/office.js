@@ -6,7 +6,7 @@
 import * as THREE from '../node_modules/three/build/three.module.js';
 import { layout, tick, personaFor, pick, playChess, humanMove, resignChess, rankFor } from './office-life.js';
 import { makeRoom, makeDesk, makeCeoDesk, makePerson, applyPose, LOOKS, CEO_LOOK } from './office-room.js';
-import { start as chessStart, moves as chessMoves, sqName, diffBoards } from './chess.js';
+import { start as chessStart, moves as chessMoves, sqName, diffBoards, PROMOS } from './chess.js';
 
 const GAP_X = 3.2; // desk to desk, side by side
 const GAP_Z = 3.8; // row to row, front to back
@@ -597,6 +597,22 @@ export function mount(host) {
       B.cells.push(c);
     }
     B.layer = add('div', 'cp', bd);
+    // Promotion picker: a pawn reaching the last rank asks what it becomes (any piece but the king).
+    // A click outside the four choices cancels the move.
+    B.pick = add('div', 'cpromo', bd);
+    B.pick.hidden = true;
+    B.pick.addEventListener('click', (e) => { if (e.target === B.pick) closePromo(); });
+    const row = add('div', 'cprow', B.pick);
+    for (const p of PROMOS) {
+      const b = add('button', 'cpbtn', row, GLYPH[p.toLowerCase()]);
+      b.title = { Q: 'Queen', R: 'Rook', B: 'Bishop', N: 'Knight' }[p];
+      b.setAttribute('aria-label', b.title);
+      b.addEventListener('click', () => {
+        const pr = B.promo;
+        closePromo();
+        if (pr) humanMove(env, pr.from, pr.to, last, p);
+      });
+    }
     B.me = bar('me', 'You');
     B.quit = add('button', 'btn sm', B.me.el, 'Resign');
     B.quit.addEventListener('click', () => { api.chess.resign(); if (onFollowFn) onFollowFn(cam.follow ? cam.follow.id : null); });
@@ -643,9 +659,19 @@ export function mount(host) {
     if (!g || !g.human || g.side !== 'w' || g.status !== 'play') return [];
     return chessMoves(g.board, 'w', g.castle).filter((m) => m.from === sq).map((m) => m.to);
   }
+  function closePromo() {
+    B.promo = null;
+    B.from = null;
+    if (B.pick) B.pick.hidden = true;
+    B.sig = '';
+  }
   function pickSquare(sq) {
     const g = env.game;
     if (!g || !g.human || sq < 0) return;
+    if (B.promo) { closePromo(); return; }
+    const promotes = B.from != null && g.side === 'w' && g.status === 'play'
+      && chessMoves(g.board, 'w', g.castle).some((m) => m.from === B.from && m.to === sq && m.promo);
+    if (promotes) { B.promo = { from: B.from, to: sq }; B.pick.hidden = false; B.sig = ''; return; }
     if (B.from != null && humanMove(env, B.from, sq, last)) { B.from = null; }
     else if (g.board[sq] !== '.' && g.board[sq] === g.board[sq].toUpperCase() && legalFrom(sq).length) B.from = sq;
     else B.from = null;
@@ -655,8 +681,9 @@ export function mount(host) {
     const g = env.game;
     const show = !!(g && g.human);
     if (boardEl.hidden === show) boardEl.hidden = !show;
-    if (!show) { if (B.sig) { B.sig = ''; B.shown = ''; room.chess.highlight([]); } return; }
+    if (!show) { if (B.promo) closePromo(); if (B.sig) { B.sig = ''; B.shown = ''; room.chess.highlight([]); } return; }
     if (!B.head) { buildBoard(); B.head = true; }
+    if (B.promo && (g.side !== 'w' || g.status !== 'play')) closePromo();
     renderPieces(g.board, g.last);
     const sig = `${g.board}|${B.from}|${g.side}|${g.status}|${g.black}|${env.wantPlayer || ''}|${B.over || ''}`;
     if (sig === B.sig) return;
@@ -827,8 +854,8 @@ export function mount(host) {
     // Chess against an agent (see chessPanel()). play() returns false when nobody has free time.
     chess: {
       // play(id): challenge that agent (it must have free time); play(): whoever is free and likes chess.
-      play: (id) => { const ok = playChess(people, list, env, last, id || null); if (ok) { B.from = null; B.sig = ''; B.over = ''; focus('chess'); } return ok; },
-      move: (from, to) => humanMove(env, from, to, last),
+      play: (id) => { const ok = playChess(people, list, env, last, id || null); if (ok) { closePromo(); B.over = ''; focus('chess'); } return ok; },
+      move: (from, to, promo) => humanMove(env, from, to, last, promo),
       resign: () => { resignChess(env); boardEl.hidden = true; room.chess.highlight([]); },
       playing: () => !!(env.game && env.game.human),
       // A line the panel shows instead of its status for a while (the app says what the result did to the rank).

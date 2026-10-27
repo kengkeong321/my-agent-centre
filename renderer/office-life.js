@@ -551,10 +551,12 @@ export function playChess(people, list, env, t, opponent) {
 
 // Your move, as square indexes (see chess.js). Returns true when it was legal and played. The agent
 // answers after its tier's pause (at least CHESS_REPLY), thinking meanwhile (thinkTick).
-export function humanMove(env, from, to, t) {
+// `promo` ('Q', 'R', 'B' or 'N') is what a pawn reaching the last rank becomes; left out, a queen.
+export function humanMove(env, from, to, t, promo) {
   const g = env.game;
   if (!g || !g.human || g.side !== 'w' || g.status !== 'play') return false;
-  const mv = chessMoves(g.board, 'w', g.castle).find((m) => m.from === from && m.to === to);
+  const want = promo ? String(promo).toUpperCase() : null;
+  const mv = chessMoves(g.board, 'w', g.castle).find((m) => m.from === from && m.to === to && (!want || !m.promo || m.promo === want));
   if (!mv) return false;
   playMove(g, mv, 'you', t);
   g.nextAt = t + Math.max(CHESS_REPLY, pauseFor(TIERS[g.tier] || TIERS.club, mix(0x9a05e, g.ply)));

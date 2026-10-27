@@ -49,6 +49,29 @@ test('a white pawn on the 7th rank promotes to a queen', async () => {
   assert.equal(c.apply(board, push)[sq('b8')], 'Q');
 });
 
+test('a pawn reaching the last rank may become any piece except a king', async () => {
+  const c = await load();
+  const white = place('Ke1', 'Pb7', 'kh8');
+  const pushes = c.moves(white, 'w', '').filter((m) => m.from === sq('b7') && m.to === sq('b8'));
+  assert.deepEqual(pushes.map((m) => m.promo), ['Q', 'R', 'B', 'N']);
+  assert.deepEqual(pushes.map((m) => c.apply(white, m)[sq('b8')]), ['Q', 'R', 'B', 'N']);
+  const black = place('ke8', 'pg2', 'Ka1');
+  const blackPushes = c.moves(black, 'b', '').filter((m) => m.from === sq('g2') && m.to === sq('g1'));
+  assert.deepEqual(blackPushes.map((m) => c.apply(black, m)[sq('g1')]), ['q', 'r', 'b', 'n']);
+  // Older callers passing promo: true still get a queen.
+  assert.equal(c.apply(white, { from: sq('b7'), to: sq('b8'), promo: true })[sq('b8')], 'Q');
+});
+
+test('the search under-promotes to a knight when only the knight mates', async () => {
+  const c = await load();
+  // Black king h7 boxed in by its own pieces; f8=N checks it and nothing can take the knight.
+  // f8=Q gives no check (the g7 pawn and g8 bishop block it), so only the knight mates.
+  const board = place('Kb1', 'Pf7', 'kh7', 'bg8', 'nh8', 'pg7', 'pg6', 'ph6');
+  const r = c.bestMove(board, 'w', '', c.TIERS.master, 0.5);
+  assert.equal(r.move.from, sq('f7'));
+  assert.equal(r.move.promo, 'N');
+});
+
 test("fool's mate is mate for white", async () => {
   const c = await load();
   let board = c.start();

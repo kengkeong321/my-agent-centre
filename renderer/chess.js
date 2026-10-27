@@ -7,10 +7,13 @@
 //
 // En passant is left out on purpose. The game is background decoration, nobody watches closely
 // enough to miss it, and keeping it would mean threading a last-move square through every caller.
-// Promotion is always to a queen for the same reason.
+// A pawn reaching the last rank may become a queen, rook, bishop or knight (never a king): each is
+// its own move, with `promo` the uppercase letter. The queen is listed first, so a caller that
+// matches only from/to gets the queen.
 
 const START = 'rnbqkbnr' + 'pppppppp' + '........'.repeat(4) + 'PPPPPPPP' + 'RNBQKBNR';
 const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+export const PROMOS = ['Q', 'R', 'B', 'N']; // what a pawn may become — every piece except the king
 const FILES = 'abcdefgh';
 
 // (file, row) deltas. Rows grow downward, toward rank 1, because index 0 is a8.
@@ -69,7 +72,10 @@ function pseudo(board, side) {
     const kind = board[i].toLowerCase();
     if (kind === 'p') {
       const dr = side === 'w' ? -1 : 1, home = side === 'w' ? 6 : 1, last = side === 'w' ? 0 : 7;
-      const pawn = (to) => out.push(Math.floor(to / 8) === last ? { from: i, to, promo: 'Q' } : { from: i, to });
+      const pawn = (to) => {
+        if (Math.floor(to / 8) !== last) return add(i, to);
+        for (const promo of PROMOS) out.push({ from: i, to, promo });
+      };
       const one = step(i, 0, dr), two = step(one, 0, dr);
       if (one >= 0 && board[one] === '.') {
         pawn(one);
@@ -114,9 +120,12 @@ function castling(board, side, castle, out) {
   }
 }
 
+// The piece letter a promotion becomes. `promo: true` (older callers) still means a queen.
+const promoOf = (move) => (PROMOS.includes(String(move.promo).toUpperCase()) ? String(move.promo).toUpperCase() : 'Q');
+
 export function apply(board, move) {
   const a = board.split('');
-  a[move.to] = move.promo ? piece('q', sideOf(a[move.from])) : a[move.from];
+  a[move.to] = move.promo ? piece(promoOf(move), sideOf(a[move.from])) : a[move.from];
   a[move.from] = '.';
   if (move.castle) {
     const row = move.from - 4;
@@ -225,7 +234,7 @@ export function evaluate(board, side) {
 // first is what makes alpha-beta prune.
 function order(list, board, first) {
   const key = (m) => {
-    let k = m.promo ? 100 : 0;
+    let k = m.promo ? 100 + value(promoOf(m)) : 0;
     if (board[m.to] !== '.') k += 10 * value(board[m.to]) - value(board[m.from]);
     if (first && m.from === first.from && m.to === first.to) k += 1000;
     return k;
