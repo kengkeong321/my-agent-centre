@@ -745,6 +745,10 @@ body.github-window .editor { grid-column: 1 / -1; }
 
 /* ───── Flutter ───── */
 .fl-bar { flex: 1; flex-wrap: nowrap; overflow-x: auto; gap: 6px; }
+/* Items keep their natural width; a narrow window scrolls the bar instead of wrapping "Run output"
+   or clipping "Device logs" (.seg has overflow:hidden, so it would shrink below its content). */
+.fl-bar > :not(.grow) { flex-shrink: 0; }
+.fl-bar button { white-space: nowrap; }
 .fl-bar .fl-proj { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
 .msg.cmd-out { border-left: 2px solid var(--border); padding: 4px 10px; color: var(--text); }
 .msg.cmd-out pre { margin: 0; white-space: pre-wrap; font-family: var(--mono); font-size: 12px; }
