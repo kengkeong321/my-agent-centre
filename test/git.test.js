@@ -402,6 +402,58 @@ test('co-author trailers', () => {
   assert.equal(withCoAuthors('Fix', []), 'Fix\n');
 });
 
+test('tracked files under a gitignored folder are left out of the commit, unstaged', { skip: !hasGit() && 'git not installed' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cas-git-ignored-'));
+  const g = new Git({ trash: async () => {} });
+  const sh = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
+  const w = (n, t) => fs.writeFileSync(path.join(dir, n), t);
+  try {
+    sh('init', '-q', '-b', 'main');
+    sh('config', 'user.name', 'Test');
+    sh('config', 'user.email', 't@example.com');
+    sh('config', 'commit.gpgsign', 'false');
+    sh('config', 'core.autocrlf', 'false');
+    // As Flutter's macos/Flutter/ephemeral: tracked, and its folder ignored by a nested .gitignore.
+    fs.mkdirSync(path.join(dir, 'macos', 'Flutter', 'ephemeral'), { recursive: true });
+    w('macos/.gitignore', '**/Flutter/ephemeral/\n');
+    w('macos/Flutter/ephemeral/gen.xcconfig', 'g1\n');
+    w('a.txt', 'a1\n');
+    sh('add', '-f', '-A');
+    sh('commit', '-qm', 'base');
+    w('macos/Flutter/ephemeral/gen.xcconfig', 'g2\n');
+    w('a.txt', 'a2\n');
+    w('b.txt', 'b\n');
+    const eph = 'macos/Flutter/ephemeral/gen.xcconfig';
+
+    let r = await g.commit(dir, { summary: 'Skip ignored', paths: ['a.txt', 'b.txt', eph] });
+    assert.ok(r.ok, r.error);
+    assert.deepEqual(r.skipped, [eph]);
+    assert.equal(sh('show', 'HEAD:a.txt'), 'a2\n');
+    assert.equal(sh('show', 'HEAD:b.txt'), 'b\n');
+    assert.equal(sh('show', `HEAD:${eph}`), 'g1\n', 'the ignored file keeps its old content in the commit');
+    assert.equal(sh('diff', '--cached', '--name-only').trim(), '', 'nothing is left staged');
+    assert.equal(sh('diff', '--name-only').trim(), eph, 'the ignored file is still a change');
+
+    // Only the ignored file selected: nothing to commit, and it names the file.
+    r = await g.commit(dir, { summary: 'Only ignored', paths: [eph] });
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.skipped, [eph]);
+    assert.equal(sh('diff', '--cached', '--name-only').trim(), '');
+
+    // The same with a file committed in part (the temporary index).
+    w('a.txt', 'a2\na3\n');
+    const da = await g.diff(dir, { path: 'a.txt', status: 'M', lines: true });
+    r = await g.commit(dir, { summary: 'Part skip', paths: [eph], partial: [{ path: 'a.txt', status: 'M', id: da.diffId, excluded: [] }] });
+    assert.ok(r.ok, r.error);
+    assert.deepEqual(r.skipped, [eph]);
+    assert.equal(sh('show', 'HEAD:a.txt'), 'a2\na3\n');
+    assert.equal(sh('show', `HEAD:${eph}`), 'g1\n');
+    assert.equal(sh('diff', '--cached', '--name-only').trim(), '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('partial commits stage only the selected lines', { skip: !hasGit() && 'git not installed' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cas-git-partial-'));
   const g = new Git({ trash: async () => {} });

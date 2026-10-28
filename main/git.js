@@ -249,6 +249,23 @@ function withCoAuthors(message, list) {
 }
 
 // git's own message, without hints and blank lines: the first few lines are what the user needs.
+// The entries a failed `git add` named in "The following paths are ignored by one of your .gitignore
+// files:" (a tracked file inside an ignored folder makes git list the folder and exit 1), or null when
+// the add failed for another reason. Entries may be folders; underAny matches the files inside them.
+function ignoredPaths(r) {
+  const lines = String((r && r.stderr) || '').split(/\r?\n/);
+  const at = lines.findIndex((l) => /^The following paths are ignored by one of your \.gitignore files:/.test(l.trim()));
+  if (at < 0) return null;
+  const out = [];
+  for (const l of lines.slice(at + 1)) {
+    const t = l.trim();
+    if (!t || /^hint:/i.test(t)) break;
+    out.push(t.replace(/^"(.*)"$/, '$1').replace(/\/+$/, ''));
+  }
+  return out.length ? out : null;
+}
+const underAny = (p, list) => list.some((e) => p === e || p.startsWith(`${e}/`));
+
 function errText(r, fallback) {
   if (r.spawnError) return r.spawnError.code === 'ENOENT' ? 'git is not installed or not on PATH.' : r.spawnError.message;
   if (r.timedOut) return 'git took too long and was stopped.';
@@ -841,7 +858,7 @@ class Git {
         id: String(x.id || ''), excluded: new Set((Array.isArray(x.excluded) ? x.excluded : []).map(Number)),
       }));
       const inPart = new Set(partial.map((f) => f.path));
-      const paths = [...new Set((req.paths || []).map((p) => this.rel(top, p)))].filter((p) => !inPart.has(p));
+      let paths = [...new Set((req.paths || []).map((p) => this.rel(top, p)))].filter((p) => !inPart.has(p));
       const gd = await this.gitDir(top);
       const merging = fs.existsSync(path.join(gd, 'MERGE_HEAD'));
       if (partial.length && merging) return { ok: false, error: 'During a merge every changed line goes into the commit.' };
@@ -853,11 +870,30 @@ class Git {
         if (partial.length) return await this.commitPartial(top, gd, { paths, partial, msgFile, amend: !!req.amend });
         // Files on disk are added; missing ones are deletions (git add fails on a path that is in
         // neither the working tree nor the index, e.g. after git rm).
-        const onDisk = paths.filter((p) => fs.existsSync(path.join(top, p)));
-        const gone = paths.filter((p) => !onDisk.includes(p));
+        let onDisk = paths.filter((p) => fs.existsSync(path.join(top, p)));
+        let gone = paths.filter((p) => !onDisk.includes(p));
+        let skipped = [];
         if (onDisk.length) {
-          const add = await this.run(top, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: onDisk.join('\0'), literal: true });
-          if (add.code !== 0) return { ok: false, error: errText(add) };
+          const addArgs = ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'];
+          let add = await this.run(top, addArgs, { input: onDisk.join('\0'), literal: true });
+          const ign = add.code !== 0 && !merging ? ignoredPaths(add) : null;
+          if (ign) {
+            // Files under a gitignored folder (tracked ones git still refuses to add by name) are left
+            // out of this commit. git staged them before it gave up, so their index entries go back.
+            skipped = paths.filter((p) => underAny(p, ign));
+            if (skipped.length) {
+              const head = await this.run(top, ['rev-parse', '--verify', '-q', 'HEAD']);
+              await this.run(top, head.code === 0
+                ? ['reset', '-q', 'HEAD', '--pathspec-from-file=-', '--pathspec-file-nul']
+                : ['rm', '--cached', '-q', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: skipped.join('\0'), literal: true });
+              paths = paths.filter((p) => !skipped.includes(p));
+              onDisk = onDisk.filter((p) => !skipped.includes(p));
+              gone = gone.filter((p) => !skipped.includes(p));
+              if (!paths.length && !req.amend) return { ok: false, skipped, error: `Nothing committed: the selected files are ignored by .gitignore (${ign.join(', ')}).` };
+              add = onDisk.length ? await this.run(top, addArgs, { input: onDisk.join('\0'), literal: true }) : { code: 0 };
+            }
+          }
+          if (add.code !== 0) return { ok: false, skipped, error: errText(add) };
         }
         if (gone.length) {
           const rm = await this.run(top, ['rm', '--cached', '-q', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: gone.join('\0'), literal: true });
@@ -871,9 +907,9 @@ class Git {
           if (paths.length) { args.push('--pathspec-from-file=-', '--pathspec-file-nul'); input = paths.join('\0'); }
         }
         const r = await this.run(top, args, { input, literal: true, timeout: NET_MS }); // hooks can be slow
-        if (r.code !== 0) return { ok: false, error: errText(r, 'Commit failed.') };
+        if (r.code !== 0) return { ok: false, skipped, error: errText(r, 'Commit failed.') };
         const sha = await this.run(top, ['rev-parse', 'HEAD']);
-        return { ok: true, sha: sha.stdout.trim() };
+        return { ok: true, sha: sha.stdout.trim(), skipped };
       } finally { fsp.unlink(msgFile).catch(() => {}); }
     }, true);
   }
@@ -903,9 +939,28 @@ class Git {
       const head = await this.run(top, ['rev-parse', '--verify', '-q', 'HEAD']);
       let e = await step(head.code === 0 ? ['read-tree', 'HEAD'] : ['read-tree', '--empty']);
       if (e) return e;
-      const onDisk = paths.filter((p) => fs.existsSync(path.join(top, p)));
-      const gone = paths.filter((p) => !onDisk.includes(p));
-      if (onDisk.length && (e = await step(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: onDisk.join('\0') }))) return e;
+      let onDisk = paths.filter((p) => fs.existsSync(path.join(top, p)));
+      let gone = paths.filter((p) => !onDisk.includes(p));
+      let skipped = [];
+      if (onDisk.length) {
+        const addArgs = ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'];
+        let add = await this.run(top, addArgs, { input: onDisk.join('\0'), literal: true, env });
+        const ign = add.code !== 0 ? ignoredPaths(add) : null;
+        if (ign) {
+          // As in commit(): files under a gitignored folder stay out. This index is temporary, so it is
+          // simply rebuilt from HEAD before the rest are added again.
+          skipped = paths.filter((p) => underAny(p, ign));
+          if (skipped.length) {
+            paths = paths.filter((p) => !skipped.includes(p));
+            onDisk = onDisk.filter((p) => !skipped.includes(p));
+            gone = gone.filter((p) => !skipped.includes(p));
+            if (!paths.length && !patches.length && !amend) return { ok: false, skipped, error: `Nothing committed: the selected files are ignored by .gitignore (${ign.join(', ')}).` };
+            if ((e = await step(head.code === 0 ? ['read-tree', 'HEAD'] : ['read-tree', '--empty']))) return e;
+            add = onDisk.length ? await this.run(top, addArgs, { input: onDisk.join('\0'), literal: true, env }) : { code: 0 };
+          }
+        }
+        if (add.code !== 0) return { ok: false, skipped, error: errText(add) };
+      }
       if (gone.length && (e = await step(['rm', '--cached', '-q', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: gone.join('\0') }))) return e;
       for (const { f, patch, isNew } of patches) {
         if (!isNew && f.status === 'R' && f.oldPath && f.oldPath !== f.path) {
@@ -920,11 +975,11 @@ class Git {
       }
       const args = ['commit', '-F', msgFile, '--cleanup=whitespace'];
       if (amend) args.push('--amend');
-      if ((e = await step(args, { timeout: NET_MS, fail: 'Commit failed.' }))) return e;
+      if ((e = await step(args, { timeout: NET_MS, fail: 'Commit failed.' }))) return { ...e, skipped };
       const all = [...new Set([...paths, ...partial.flatMap((f) => (f.oldPath ? [f.path, f.oldPath] : [f.path]))])];
       await this.run(top, ['reset', '-q', 'HEAD', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: all.join('\0'), literal: true });
       const sha = await this.run(top, ['rev-parse', 'HEAD']);
-      return { ok: true, sha: sha.stdout.trim() };
+      return { ok: true, sha: sha.stdout.trim(), skipped };
     } finally {
       fsp.unlink(index).catch(() => {});
       fsp.unlink(`${index}.lock`).catch(() => {});

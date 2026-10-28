@@ -1909,6 +1909,13 @@ window.GitHubTab = function install(app) {
       if (await ghIdentity({ configure: true })) { await ghRefresh(); ghCommit(); }
       return;
     }
+    // Files under a gitignored folder were left out of the commit (main/git.js): they stay listed, unticked.
+    const skipped = (r && Array.isArray(r.skipped)) ? r.skipped : [];
+    const untickSkipped = () => {
+      if (!skipped.length) return;
+      for (const p of skipped) G.unchecked.add(p);
+      for (const f of (G.info && G.info.files) || []) if (f.oldPath && skipped.includes(f.oldPath)) G.unchecked.add(f.path);
+    };
     if (r && r.ok) {
       $('#ghSummary').value = '';
       $('#ghDesc').value = '';
@@ -1918,9 +1925,14 @@ window.GitHubTab = function install(app) {
       ghSaveDraft();
       G.unchecked.clear();
       G.lines.clear();
+      untickSkipped();
       G.undo = { sha: r.sha, summary: summary.trim() };
+      if (skipped.length) ghSay(`Committed. Skipped ${skipped.length} file${skipped.length === 1 ? '' : 's'} ignored by .gitignore: ${skipped.join(', ')}`);
       ghRender();
       ghLinesPaint();
+    } else if (r && skipped.length) {
+      untickSkipped();
+      ghRender();
     } else if (r && r.stale && G.info && G.info.files.some((f) => f.path === r.stale)) {
       ghSelect({ kind: 'file', path: r.stale }); // show it again: its new diff resets the picked lines
     }
