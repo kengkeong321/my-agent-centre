@@ -327,6 +327,8 @@
           <div id="ghInfo" class="gh-info" hidden></div>
           <div class="gh-diffhead">
             <span id="ghDiffPath" class="gh-diffpath grow"></span>
+            <!-- A conflicted file: open it in the editor, where each block offers Accept Current / Incoming / Both. -->
+            <button id="ghResolve" class="btn sm primary" type="button" hidden>Resolve in editor</button>
             <label id="ghWsWrap" class="small muted gh-ws"><input id="ghWs" type="checkbox"> Hide whitespace</label>
             <span id="ghSplitSeg" class="seg gh-seg"><button id="ghSplit" type="button">Split</button><button id="ghUnified" type="button">Unified</button></span>
             <span class="seg gh-seg" title="The changes, or the whole file at this version"><button id="ghShowDiff" type="button">Diff</button><button id="ghShowFile" type="button">File</button></span>
@@ -378,6 +380,7 @@
 <script src="lib/flutter-devices.js"></script>
 <script src="lib/shortcuts.js"></script>
 <script src="lib/git-rules.js"></script>
+<script src="lib/merge-conflicts.js"></script>
 <script src="lib/chat-rules.js"></script>
 <script src="lib/banner-model.js"></script>
 <script src="lib/term-command.js"></script>

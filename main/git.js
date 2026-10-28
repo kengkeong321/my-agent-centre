@@ -1523,9 +1523,10 @@ class Git {
       const cfg = await this.run(top, ['config', '--get', 'pull.rebase']);
       const args = ['pull', '--progress'];
       if (!cfg.stdout.trim()) args.push('--no-rebase');
-      const r = await this.run(top, args, { timeout: NET_MS, onProgress, key: top.toLowerCase() });
+      // English output, so the CONFLICT check holds whatever language git is installed in.
+      const r = await this.run(top, args, { env: { LC_ALL: 'C', LANGUAGE: 'C' }, timeout: NET_MS, onProgress, key: top.toLowerCase() });
       if (r.code === 0) return { ok: true };
-      return { ok: false, error: errText(r), conflict: /CONFLICT/.test(r.stdout) };
+      return { ok: false, error: errText(r), conflict: /CONFLICT/.test(r.stdout) || !!opState(await this.gitDir(top)) };
     }, true);
   }
 

@@ -1065,6 +1065,14 @@ body.github-window .editor { grid-column: 1 / -1; }
 .ed-notice { display: flex; align-items: center; gap: 10px; padding: 6px 12px; font-size: 12.5px; background: color-mix(in srgb, var(--warn) 14%, var(--surface)); border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .ed-notice.danger { background: color-mix(in srgb, var(--danger) 14%, var(--surface)); }
 .ed-notice .grow { flex: 1; }
+.ed-notice.merge { background: color-mix(in srgb, var(--info) 14%, var(--surface)); flex-wrap: wrap; }
+/* Git merge-conflict blocks in the editor, in VS Code's dark colours. */
+.monaco-editor .mc-cur-head { background: #40c8ae80; }
+.monaco-editor .mc-cur { background: #40c8ae33; }
+.monaco-editor .mc-base { background: #60606066; }
+.monaco-editor .mc-inc { background: #40a6ff33; }
+.monaco-editor .mc-inc-head { background: #40a6ff80; }
+.monaco-editor .mc-label { color: #cccccc99; font-style: italic; }
 .ed-host { flex: 1; min-height: 0; position: relative; }
 .ed-view { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; color: var(--muted); text-align: center; overflow: auto; }
 .ed-view img { max-width: 100%; max-height: calc(100% - 40px); object-fit: contain; background: repeating-conic-gradient(#2a2d2e 0 25%, #1f1f1f 0 50%) 0 0 / 16px 16px; border: 1px solid var(--border); }

@@ -4699,8 +4699,9 @@
   const isFileTab = (k) => typeof k === 'string' && k.startsWith(FILE);
   const fileTabs = () => (S.ui ? S.ui.tabs.filter(isFileTab) : []);
   // revealNext: { key, line, col, len } — the match a Search result opened, selected once its model is shown.
-  // compare: { key, original } while a conflicted file is shown against its text on disk (diff: that view's
-  // diff editor, kept for reuse).
+  // compare: { key, original } while a conflicted file is shown against its text on disk, or
+  // { key, mode: 'merge', original, modified, labels, reveal } while a file's merge-conflict blocks are
+  // compared Current against Incoming (diff: that view's diff editor, kept for reuse).
   const E = { monaco: null, loading: null, editor: null, docs: new Map(), focusNext: false, revealNext: null, compare: null, diff: null };
   const MONACO_BASE = new URL('../node_modules/monaco-editor/min/', location.href).href;
   const LANG_EXT = {
@@ -4765,6 +4766,7 @@
     // UI thread; colouring and editing do not need them.
     const ts = m.languages.typescript;
     if (ts) for (const d of [ts.javascriptDefaults, ts.typescriptDefaults]) d.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: true, noSuggestionDiagnostics: true });
+    setupMergeLens(m);
   }
   function ensureEditor() {
     if (E.editor) return E.editor;
@@ -4940,7 +4942,10 @@
       d.dirty = d.model.getAlternativeVersionId() !== d.saved;
       if (d.dirty && S.ui.preview === d.path) { S.ui.preview = null; saveShell(); }
       if (was !== d.dirty) { $('#tabs').dataset.sig = ''; renderShell(); }
+      scheduleMerge(d);
     });
+    d.mergeDeco = [];
+    updateMerge(d);
   }
   function disposeDoc(p) {
     const k = exKey(p);
@@ -4948,6 +4953,7 @@
     if (!d) return;
     E.docs.delete(k);
     if (d.sub) d.sub.dispose();
+    clearTimeout(d.mergeTimer);
     closeCompare(k);
     if (d.model) { if (E.editor && E.editor.getModel() === d.model) E.editor.setModel(null); d.model.dispose(); }
   }
@@ -5011,7 +5017,7 @@
     if (!r.ok) { if (r.missing && !d.missing) { d.missing = true; renderShell(); } return; }
     if (Math.abs(r.mtimeMs - d.mtimeMs) < 1 && r.size === d.size) { if (d.missing) { d.missing = false; renderShell(); } return; }
     if (d.kind !== 'text' || !d.dirty) reloadDoc(d);
-    else { d.conflict = true; if (E.compare && E.compare.key === d.key) openCompare(d); renderShell(); }
+    else { d.conflict = true; if (E.compare && E.compare.key === d.key && !E.compare.mode) openCompare(d); renderShell(); }
   }
   // Compare (from the conflict notice): the file on disk on the left, read-only, and the open document on
   // the right. The right side is the document's own model, so edits there are the unsaved text that
@@ -5022,30 +5028,159 @@
     if (!r.ok || typeof r.text !== 'string') { showBanner(`Could not read ${baseName(d.path)} from disk: ${r.error || 'not a text file'}`); return; }
     const m = E.monaco;
     const eol = r.eol === '\r\n' ? m.editor.EndOfLineSequence.CRLF : m.editor.EndOfLineSequence.LF;
-    if (E.compare && E.compare.key === d.key) { E.compare.original.setValue(r.text); E.compare.original.setEOL(eol); return; }
+    if (E.compare && E.compare.key === d.key && !E.compare.mode) { E.compare.original.setValue(r.text); E.compare.original.setEOL(eol); return; }
     closeCompare();
     const original = m.editor.createModel(r.text, langFor(d.path));
     original.setEOL(eol);
-    if (!E.diff) {
-      E.diff = m.editor.createDiffEditor($('#edDiffHost'), {
-        theme: 'cas', readOnly: false, originalEditable: false, automaticLayout: true, renderSideBySide: true,
-        useInlineViewWhenSpaceIsLimited: false, fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13,
-        minimap: { enabled: false }, scrollBeyondLastLine: false, renderOverviewRuler: true, renderMarginRevertIcon: true,
-        hideUnchangedRegions: { enabled: true, contextLineCount: 3, minimumLineCount: 5, revealLineCount: 20 },
-      });
-      bindShortcuts(E.diff.getModifiedEditor(), m);
-    }
+    ensureDiff().getModifiedEditor().updateOptions({ readOnly: false });
     E.compare = { key: d.key, original };
     E.diff.setModel({ original, modified: d.model });
     renderShell();
+  }
+  function ensureDiff() {
+    if (E.diff) return E.diff;
+    const m = E.monaco;
+    E.diff = m.editor.createDiffEditor($('#edDiffHost'), {
+      theme: 'cas', readOnly: false, originalEditable: false, automaticLayout: true, renderSideBySide: true,
+      useInlineViewWhenSpaceIsLimited: false, fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13,
+      minimap: { enabled: false }, scrollBeyondLastLine: false, renderOverviewRuler: true, renderMarginRevertIcon: true,
+      hideUnchangedRegions: { enabled: true, contextLineCount: 3, minimumLineCount: 5, revealLineCount: 20 },
+    });
+    bindShortcuts(E.diff.getModifiedEditor(), m);
+    return E.diff;
   }
   // Ends the compare view, of the given document only when a key is passed.
   function closeCompare(key) {
     const c = E.compare;
     if (!c || (key && c.key !== key)) return;
     E.compare = null;
-    if (E.diff) E.diff.setModel(null);
+    if (E.diff) { E.diff.setModel(null); E.diff.getModifiedEditor().updateOptions({ readOnly: false }); }
+    if (c.reveal) c.reveal.dispose();
     c.original.dispose();
+    if (c.mode === 'merge') c.modified.dispose();
+  }
+  // ── Git merge conflicts, the VS Code way: Current (local) and Incoming (pulled) blocks are coloured,
+  // each gets Accept Current / Incoming / Both and Compare lenses, and the notice bar counts them. The
+  // markers are re-read from the text (lib/merge-conflicts.js), so a hand edit counts too. d.merge is
+  // this; d.conflict is the unrelated "changed on disk" state above.
+  const MERGE_SIDES = { current: 'Accept Current Change', incoming: 'Accept Incoming Change', both: 'Accept Both Changes' };
+  function setupMergeLens(m) {
+    m.editor.registerCommand('cas.mergeAccept', (_acc, key, line, side) => { const d = E.docs.get(key); if (d) mergeAccept(d, side, line); });
+    m.editor.registerCommand('cas.mergeCompare', (_acc, key, line) => { const d = E.docs.get(key); if (d) openMergeCompare(d, line); });
+    m.languages.registerCodeLensProvider('*', {
+      provideCodeLenses(model) {
+        const d = [...E.docs.values()].find((o) => o.model === model);
+        const blocks = d ? MergeConflicts.parseConflicts(model.getLinesContent()) : [];
+        const lenses = [];
+        for (const b of blocks) {
+          const range = new m.Range(b.start, 1, b.start, 1);
+          for (const side of Object.keys(MERGE_SIDES)) lenses.push({ range, command: { id: 'cas.mergeAccept', title: MERGE_SIDES[side], arguments: [d.key, b.start, side] } });
+          lenses.push({ range, command: { id: 'cas.mergeCompare', title: 'Compare Changes', arguments: [d.key, b.start] } });
+        }
+        return { lenses, dispose() {} };
+      },
+    });
+  }
+  function scheduleMerge(d) {
+    clearTimeout(d.mergeTimer);
+    d.mergeTimer = setTimeout(() => { if (E.docs.get(d.key) === d && d.model && !d.model.isDisposed()) updateMerge(d); }, 100);
+  }
+  // Re-reads the blocks, repaints their colours, and redraws the notice when the count changes.
+  function updateMerge(d) {
+    const m = E.monaco;
+    const blocks = MergeConflicts.parseConflicts(d.model.getLinesContent());
+    const was = d.merge ? d.merge.length : 0;
+    d.merge = blocks;
+    if (blocks.length) d.mergeSeen = true;
+    const ruler = (color) => ({ color, position: m.editor.OverviewRulerLane.Full });
+    const lines = (a, b, cls, color) => (a <= b ? [{ range: new m.Range(a, 1, b, 1), options: { isWholeLine: true, className: cls, overviewRuler: color ? ruler(color) : undefined, minimap: color ? { color, position: m.editor.MinimapPosition.Inline } : undefined } }] : []);
+    const head = (n, cls, text) => ({ range: new m.Range(n, 1, n, d.model.getLineMaxColumn(n)), options: { isWholeLine: true, className: cls, after: { content: text, inlineClassName: 'mc-label' } } });
+    const decos = [];
+    for (const b of blocks) {
+      const curEnd = (b.base || b.sep) - 1;
+      decos.push(head(b.start, 'mc-cur-head', ' (Current Change)'));
+      decos.push(...lines(b.start + 1, curEnd, 'mc-cur', '#367366'));
+      if (b.base) decos.push(...lines(b.base, b.sep - 1, 'mc-base'));
+      decos.push(...lines(b.sep + 1, b.end - 1, 'mc-inc', '#395f8f'));
+      decos.push(head(b.end, 'mc-inc-head', ' (Incoming Change)'));
+    }
+    d.mergeDeco = d.model.deltaDecorations(d.mergeDeco || [], decos);
+    if (was !== blocks.length) renderShell();
+  }
+  // One edit that swaps a block (its marker lines too) for the chosen side's lines. Whole lines go, so
+  // an empty side leaves no blank line behind.
+  function mergeEdit(model, b, side) {
+    const m = E.monaco;
+    const text = MergeConflicts.resolve(b, side);
+    const eol = model.getEOL();
+    const last = model.getLineCount();
+    if (b.end < last) return { range: new m.Range(b.start, 1, b.end + 1, 1), text: text.length ? text.join(eol) + eol : '' };
+    if (!text.length && b.start > 1) return { range: new m.Range(b.start - 1, model.getLineMaxColumn(b.start - 1), b.end, model.getLineMaxColumn(b.end)), text: '' };
+    return { range: new m.Range(b.start, 1, b.end, model.getLineMaxColumn(b.end)), text: text.join(eol) };
+  }
+  // Accepts one side for the block starting at line, or for every block when line is omitted. One undo
+  // step; the file is not saved, as in VS Code.
+  function mergeAccept(d, side, line) {
+    if (!d.model) return;
+    const blocks = MergeConflicts.parseConflicts(d.model.getLinesContent()).filter((b) => line == null || b.start === line);
+    if (!blocks.length) return;
+    d.model.pushStackElement();
+    d.model.pushEditOperations([], blocks.map((b) => mergeEdit(d.model, b, side)), () => null);
+    d.model.pushStackElement();
+    clearTimeout(d.mergeTimer);
+    updateMerge(d);
+  }
+  // Moves the cursor to the next (dir 1) or previous (dir -1) block, wrapping around.
+  function mergeGo(d, dir) {
+    const ed = E.editor;
+    if (!ed || ed.getModel() !== d.model || !d.merge || !d.merge.length) return;
+    const at = ed.getPosition() ? ed.getPosition().lineNumber : 0;
+    const bs = d.merge;
+    const b = dir > 0 ? bs.find((x) => x.start > at) || bs[0] : [...bs].reverse().find((x) => x.start < at) || bs[bs.length - 1];
+    ed.setPosition({ lineNumber: b.start, column: 1 });
+    ed.revealLineInCenter(b.start);
+    ed.focus();
+  }
+  // Compare Changes: every block taken as Current on the left, as Incoming on the right, both read-only.
+  // line: the block to scroll to (the first one when omitted).
+  function openMergeCompare(d, line) {
+    if (!d.model || !E.monaco) return;
+    const m = E.monaco;
+    const lines = d.model.getLinesContent();
+    const blocks = MergeConflicts.parseConflicts(lines);
+    if (!blocks.length) return;
+    closeCompare();
+    const lang = d.model.getLanguageId();
+    const original = m.editor.createModel(MergeConflicts.resolveAll(lines, 'current').join('\n'), lang);
+    const modified = m.editor.createModel(MergeConflicts.resolveAll(lines, 'incoming').join('\n'), lang);
+    const b0 = blocks.find((b) => b.start === line) || blocks[0];
+    // Where that block lands on the left: every earlier block shrinks to its Current lines.
+    let shift = 0;
+    for (const b of blocks) { if (b.start >= b0.start) break; shift += (b.end - b.start + 1) - b.current.length; }
+    const target = Math.max(1, b0.start - shift);
+    const diff = ensureDiff();
+    diff.getModifiedEditor().updateOptions({ readOnly: true });
+    E.compare = { key: d.key, mode: 'merge', original, modified, labels: [b0.currentLabel, b0.incomingLabel], reveal: null };
+    diff.setModel({ original, modified });
+    const c = E.compare;
+    c.reveal = diff.onDidUpdateDiff(() => {
+      if (E.compare !== c) return;
+      diff.getOriginalEditor().revealLineInCenter(target);
+      c.reveal.dispose();
+      c.reveal = null;
+    });
+    renderShell();
+  }
+  // Stages the file (git add) once no markers are left; saves first when it has unsaved edits.
+  async function markMergeResolved(d) {
+    if (d.dirty && !(await saveDoc(d.path))) return;
+    const dir = d.path.slice(0, Math.max(d.path.lastIndexOf('\\'), d.path.lastIndexOf('/')));
+    const r = await window.stage.git.markResolved(dir, [d.path]);
+    if (!r.ok) { showBanner(`Could not mark ${baseName(d.path)} as resolved: ${r.error}`); return; }
+    d.mergeSeen = false;
+    scheduleGit(0);
+    if (G.live) ghSchedule(0);
+    renderShell();
   }
   // A rename in the tree moves the open tabs with it. A model's URI is fixed, so the text moves to a
   // new model and the unsaved state comes along.
@@ -5143,20 +5278,37 @@
     return el('div', { class: 'ed-msg' }, el('b', { text: name }), el('p', { class: 'muted', text: why }), el('div', { class: 'row' }, open, reveal));
   }
   function renderNotice(box, d) {
-    const kind = d.conflict ? 'conflict' : d.missing ? 'missing' : d.saveError ? 'error' : null;
+    const nMerge = d.merge ? d.merge.length : 0;
+    // Merge: blocks left, or none left in a file git still lists as conflicted (or, with no git badges,
+    // that had markers here).
+    const gitC = !!(X.root && X.git.files[exRel(d.path)] === 'C');
+    const merge = d.kind === 'text' && !!d.model && (nMerge > 0 || gitC || (!!d.mergeSeen && !X.git.repo));
+    const kind = d.conflict ? 'conflict' : d.missing ? 'missing' : d.saveError ? 'error' : merge ? 'merge' : null;
     const comparing = !!(E.compare && E.compare.key === d.key);
-    const sig = kind ? `${kind}|${d.path}|${d.saveError || ''}|${comparing}` : '';
+    const sig = kind ? `${kind}|${d.path}|${d.saveError || ''}|${comparing}|${nMerge}|${!!d.dirty}|${E.compare ? E.compare.mode || '' : ''}` : '';
     if (box.dataset.sig === sig) { if (box.hidden !== !kind) box.hidden = !kind; return; }
     box.dataset.sig = sig;
     box.hidden = !kind;
     if (!kind) return;
     toggle(box, 'danger', kind === 'error');
+    toggle(box, 'merge', kind === 'merge');
     const btn = (label, fn, cls) => el('button', { class: `btn sm${cls ? ` ${cls}` : ''}`, onclick: fn }, label);
     // Compare leads; Overwrite is secondary, since it throws away what changed on disk.
-    if (kind === 'conflict') box.replaceChildren(el('span', { class: 'grow', text: comparing ? 'Comparing: on disk (left) with your unsaved changes (right).' : 'This file changed on disk since you opened it.' }),
-      comparing ? btn('Close Compare', () => { closeCompare(d.key); renderShell(); }, 'primary') : btn('Compare', () => openCompare(d), 'primary'),
+    if (kind === 'conflict') box.replaceChildren(el('span', { class: 'grow', text: comparing && !E.compare.mode ? 'Comparing: on disk (left) with your unsaved changes (right).' : 'This file changed on disk since you opened it.' }),
+      comparing && !E.compare.mode ? btn('Close Compare', () => { closeCompare(d.key); renderShell(); }, 'primary') : btn('Compare', () => openCompare(d), 'primary'),
       btn('Reload from disk', () => reloadDoc(d)), btn('Overwrite', () => saveDoc(d.path, { force: true })));
-    else if (kind === 'missing') box.replaceChildren(el('span', { class: 'grow', text: 'This file was deleted or moved on disk.' }), btn('Save anyway', () => saveDoc(d.path, { force: true }), 'primary'), btn('Close', () => closeFileTab(d.path, { force: true })));
+    else if (kind === 'merge') {
+      const plural = (n) => `${n} merge conflict${n === 1 ? '' : 's'}`;
+      const ls = E.compare && E.compare.labels ? E.compare.labels : [];
+      if (comparing) box.replaceChildren(el('span', { class: 'grow', text: `Comparing: Current${ls[0] ? ` (${ls[0]})` : ''} on the left, Incoming${ls[1] ? ` (${ls[1]})` : ''} on the right.` }),
+        btn('Close Compare', () => { closeCompare(d.key); renderShell(); }, 'primary'));
+      else if (nMerge) box.replaceChildren(el('span', { class: 'grow', text: `${plural(nMerge)} in this file.` }),
+        btn('‹ Previous', () => mergeGo(d, -1)), btn('Next ›', () => mergeGo(d, 1)),
+        btn('Accept All Current', () => mergeAccept(d, 'current')), btn('Accept All Incoming', () => mergeAccept(d, 'incoming')),
+        btn('Accept All Both', () => mergeAccept(d, 'both')), btn('Compare', () => openMergeCompare(d), 'primary'));
+      else box.replaceChildren(el('span', { class: 'grow', text: d.dirty ? 'All conflicts resolved. Save, then mark the file as resolved.' : 'All conflicts resolved.' }),
+        btn(d.dirty ? 'Save and Mark as Resolved' : 'Mark as Resolved', () => markMergeResolved(d), 'primary'));
+    } else if (kind === 'missing') box.replaceChildren(el('span', { class: 'grow', text: 'This file was deleted or moved on disk.' }), btn('Save anyway', () => saveDoc(d.path, { force: true }), 'primary'), btn('Close', () => closeFileTab(d.path, { force: true })));
     else box.replaceChildren(el('span', { class: 'grow', text: d.saveError }), btn('Dismiss', () => { d.saveError = null; renderShell(); }));
   }
   // Breadcrumbs from the root; a segment reveals that folder (or file) in the tree.
@@ -6243,7 +6395,7 @@
     // The editor notice: its text and buttons ({ label, primary }); compare() presses Compare.
     notice: () => { const b = $('#edNotice'); return b.hidden ? null : { text: b.textContent, buttons: [...b.querySelectorAll('button')].map((x) => ({ label: x.textContent, primary: x.classList.contains('primary') })) }; },
     compare: () => { const d = S.ui && S.ui.file ? E.docs.get(exKey(S.ui.file)) : null; return d ? openCompare(d) : null; },
-    comparing: () => (E.compare ? { key: E.compare.key, shown: !$('#edDiffHost').hidden, original: E.compare.original.getValue() } : null),
+    comparing: () => (E.compare ? { key: E.compare.key, mode: E.compare.mode || null, shown: !$('#edDiffHost').hidden, original: E.compare.original.getValue(), modified: E.compare.modified ? E.compare.modified.getValue() : null } : null),
     cursor: () => { if (!E.editor) return null; const s = E.editor.getSelection(); return s && { line: s.startLineNumber, col: s.startColumn, endLine: s.endLineNumber, endCol: s.endColumn, text: E.editor.getModel() ? E.editor.getModel().getValueInRange(s) : '' }; },
     editor: () => ({ loaded: !!E.monaco, file: S.ui && S.ui.file, docs: [...E.docs.values()].map((d) => ({ path: d.path, kind: d.kind, dirty: d.dirty, eol: d.eol, conflict: d.conflict, missing: d.missing })) }),
     type: (text) => { if (E.editor) E.editor.trigger('cas', 'type', { text }); },

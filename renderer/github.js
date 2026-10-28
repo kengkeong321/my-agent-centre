@@ -409,8 +409,21 @@ window.GitHubTab = function install(app) {
   function ghHeadControls() {
     toggle($('#ghShowDiff'), 'on', !G.fileView);
     toggle($('#ghShowFile'), 'on', G.fileView);
+    const rf = ghResolvable();
+    if ($('#ghResolve').hidden !== !rf) $('#ghResolve').hidden = !rf;
     if ($('#ghWsWrap').hidden !== G.fileView) $('#ghWsWrap').hidden = G.fileView;
     if ($('#ghSplitSeg').hidden !== G.fileView) $('#ghSplitSeg').hidden = G.fileView;
+  }
+  // The selected change when it is a conflicted file the main window's editor can open, else null.
+  function ghResolvable() {
+    const s = G.sel;
+    if (A.gh || G.prv || G.view === 'history' || !s || s.kind === 'stash' || !G.info) return null;
+    const f = G.info.files.find((x) => x.path === s.path);
+    return f && f.conflicted && f.status !== 'D' ? f : null;
+  }
+  function ghResolveInEditor() {
+    const f = ghResolvable();
+    if (f) openFile(ghAbs(f.path), { pin: true, focus: true });
   }
   function ghSetFileView(v) {
     G.fileView = !!v;
@@ -798,7 +811,7 @@ window.GitHubTab = function install(app) {
         const what = GH_STATE[st] || 'Operation';
         const cont = (st === 'rebase' || st === 'cherry-pick') && !i.conflicted;
         const text = i.conflicted
-          ? `${what} in progress: ${i.conflicted} conflicted file${i.conflicted === 1 ? '' : 's'}. Open each one, fix the conflict markers, then right-click it and choose Mark as resolved.`
+          ? `${what} in progress: ${i.conflicted} conflicted file${i.conflicted === 1 ? '' : 's'}. ${A.gh ? 'Open each one, fix the conflict markers, then right-click it and choose Mark as resolved.' : 'Select each one and choose Resolve in editor to accept the Current, Incoming or Both changes, then Mark as Resolved.'}`
           : cont ? `${what} in progress. Every conflict is resolved: continue to finish.`
             : st === 'squash' ? `${what} in progress. The changes are staged: commit them to finish.` : `${what} in progress. Every conflict is resolved: commit to finish.`;
         c.replaceChildren(...[el('span', { class: 'grow', text }),
@@ -2940,6 +2953,7 @@ window.GitHubTab = function install(app) {
     $('#ghCoAuthors').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); if (!$('#ghCommit').disabled) ghCommit(); } });
     $('#ghShowDiff').addEventListener('click', () => ghSetFileView(false));
     $('#ghShowFile').addEventListener('click', () => ghSetFileView(true));
+    $('#ghResolve').addEventListener('click', ghResolveInEditor);
     ghLinesWire();
     $('#ghAmend').addEventListener('change', ghAmendToggle);
     $('#ghCommit').addEventListener('click', ghCommit);
