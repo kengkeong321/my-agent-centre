@@ -23,9 +23,11 @@ const { Git } = require('./git');
 const { Avatars } = require('./avatars');
 const { GithubRepos } = require('./github-repos');
 const { Usage } = require('./usage');
+const { McpLive } = require('./mcp-live');
 const { definedAgents } = require('./defined-agents');
 const { forward } = require('./ipc');
 const { Lifecycle } = require('./lifecycle');
+const orphans = require('./orphans');
 const Paths = require('../renderer/lib/paths'); // folder identity, shared with the page
 const SessionModel = require('../renderer/lib/session-model'); // how an event merges into its session, shared with the page
 
@@ -270,6 +272,9 @@ life.add('usage', usage, { stop: (x) => x.stop(), events: { update: 'usage:updat
 chats.on('rate-limit', () => usage.nudge());
 chats.on('chat', (ev) => { if (ev.type === 'result') usage.nudge(); });
 watcher.on('event', (ev) => { if (ev.kind === 'agent' && !ev.replay) usage.nudge(); });
+// Title-bar MCP meter: live MCP server processes of every Claude session on this computer (main/mcp-live.js).
+const mcpLive = new McpLive(chats);
+life.add('mcpLive', mcpLive, { stop: (x) => x.stop(), events: { update: 'mcplive:update' } });
 // Terminal output goes only to the window that owns the shell, so its fan-out stays here (toOwner).
 const terminals = new Terminals();
 life.add('terminals', terminals, { stop: (x) => x.killAll() });
@@ -406,6 +411,10 @@ function registerIpc() {
   // which a VS Code swap would pull out from under it.
   ipcMain.handle('update:status', () => updates.status(false));
   ipcMain.handle('usage:get', () => usage.get());
+  ipcMain.handle('mcplive:get', () => mcpLive.get());
+  ipcMain.handle('mcplive:scan', () => mcpLive.scan());
+  ipcMain.handle('mcplive:stop', (_e, pid) => mcpLive.stopServer(pid));
+  ipcMain.handle('mcplive:remote', () => mcpLive.remote());
   ipcMain.handle('update:check', () => updates.poll(true));
   ipcMain.handle('update:run', () => (vscode.phase !== 'idle' ? { ok: false, error: 'Wait for the VS Code update to finish first.' } : updates.upgrade()));
 
@@ -630,7 +639,7 @@ function createWindow(project = null, opts = {}) {
       appIconIndex: 0,
     });
   }
-  w.on('focus', () => { w.flashFrame(false); updates.onFocus(); vscode.onFocus(); usage.onFocus(); });
+  w.on('focus', () => { w.flashFrame(false); updates.onFocus(); vscode.onFocus(); usage.onFocus(); mcpLive.onFocus(); });
   const wcId = w.webContents.id;
   w.on('closed', () => {
     winProject.delete(wcId);
@@ -766,6 +775,8 @@ if (!app.requestSingleInstanceLock()) {
     // CAS_WINDOW=agents [CAS_SESSION=key] opens the Agents window (the 3D office) the same way.
     if (process.env.CAS_WINDOW === 'agents') openAgentsWindow(process.env.CAS_SESSION || null, process.env.CAS_PROJECT || undefined);
     createTray();
+    // Claude processes a crashed or killed previous run left behind (main/orphans.js).
+    startSafe('orphans', () => orphans.sweep(USER_DIR));
     startSafe('watcher', () => watcher.start());
     // A screenshot run never starts the bridge: it would take the next free port and a token of its own,
     // rewrite the hook in ~/.claude/settings.json, then exit, and the running app's prompts break.
@@ -774,13 +785,14 @@ if (!app.requestSingleInstanceLock()) {
     startSafe('selfUpdate', () => selfUpdate.start());
     startSafe('vscode', () => vscode.start());
     startSafe('usage', () => usage.start());
+    startSafe('mcpLive', () => mcpLive.start());
     attachments.prune();
   });
   // Stops every registered module (main/lifecycle.js) in this order; one left out of the list still
   // stops, after these. A failing stop is logged and the rest go on.
   app.on('before-quit', () => {
     quitting = true;
-    life.stopAll(['watcher', 'explorerWatchers', 'bridge', 'chats', 'flutter', 'terminals', 'mirror', 'updates', 'selfUpdate', 'vscode', 'usage']);
+    life.stopAll(['watcher', 'explorerWatchers', 'bridge', 'chats', 'flutter', 'terminals', 'mirror', 'updates', 'selfUpdate', 'vscode', 'usage', 'mcpLive']);
   });
   app.on('window-all-closed', () => app.quit());
 }

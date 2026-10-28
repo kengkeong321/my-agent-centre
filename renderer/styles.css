@@ -86,6 +86,17 @@ body.agents-window .titlebar, body.github-window .titlebar { display: none; }
 .usage-meter { display: flex; align-items: center; gap: 14px; height: 100%; padding: 0 6px; -webkit-app-region: no-drag; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .usage-meter:hover { background: var(--surface-2); }
 .usage-meter.stale { opacity: .55; }
+/* Live MCP meter: plug dot, MCP, count of live MCP server processes on this computer. Click lists them. */
+.mcp-meter { display: flex; align-items: center; gap: 6px; height: 100%; padding: 0 8px; -webkit-app-region: no-drag; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.mcp-meter:hover { background: var(--surface-2); }
+.mcp-meter.stale { opacity: .55; }
+.mcp-meter b { color: var(--text); font-weight: 600; }
+.mcp-meter .dot { width: 7px; height: 7px; border-radius: 99px; background: var(--ok); }
+.mcp-meter .n { color: var(--text); font-variant-numeric: tabular-nums; }
+.mcp-meter.zero .dot { background: var(--surface-3); }
+.mcp-meter.zero .n { color: var(--faint); }
+.mcp-group { display: flex; flex-direction: column; gap: 6px; }
+.mcp-group h4 { margin: 6px 0 0; }
 .um { display: flex; align-items: center; gap: 6px; }
 .um b { color: var(--text); font-weight: 600; }
 .um .track { width: 60px; height: 6px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }

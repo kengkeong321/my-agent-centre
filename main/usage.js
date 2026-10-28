@@ -1,5 +1,6 @@
 // Plan usage for the title-bar meter: the same data as /usage (5-hour window, week, per-model week),
-// polled from one idle Claude process that is kept for the life of the app. A poll also runs on window
+// polled from one idle Claude process that is kept for the life of the app, started with no MCP servers so
+// it holds no MCP or database connections (Chats.probe lean). A poll also runs on window
 // focus, and shortly after activity in any session (app chats, VS Code, terminal), so the meter follows
 // usage without a reload.
 const { EventEmitter } = require('events');
@@ -44,7 +45,7 @@ class Usage extends EventEmitter {
     if (this.busy) return this.busy;
     this.checkedAt = Date.now();
     this.busy = (async () => {
-      const r = await this.chats.control({ kind: 'usage', keep: true });
+      const r = await this.chats.control({ kind: 'usage', keep: true, lean: true });
       if (r.ok) {
         const d = r.data || {};
         this.state = { ok: true, loading: false, available: d.rate_limits_available !== false, rows: usageRows(d), at: Date.now(), error: null };

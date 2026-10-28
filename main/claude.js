@@ -11,7 +11,6 @@ const FileTypes = require('../renderer/lib/file-types'); // the size format, sha
 
 const MODES = ChatRules.CYCLE; // permission-mode ids, in menu order
 const EFFORTS = ChatRules.EFFORTS;
-const IDLE_CLOSE_MS = 30 * 60 * 1000;
 const PROBE_MS = 2 * 60 * 1000;
 const SPARE_MS = 5 * 60 * 1000; // a prewarmed process nobody claimed is closed after this
 const DELTA_MS = 30; // streamed text is batched this long per chat before it crosses IPC
@@ -32,6 +31,29 @@ function catalogKey(rt, cwd) {
   try { mtime = fs.statSync(rt.path).mtimeMs; } catch { /* missing: key still differs by path */ }
   return `${rt.path}|${mtime}|${rt.version || ''}|${cwd || ''}`;
 }
+
+// ───── Process limits ────────────────────────────────────────────────────
+// Every live chat is one claude.exe with its own MCP servers (and so its own database connections).
+// config.json "chats": idleCloseMinutes = an idle chat's process is closed after this (the chat resumes
+// on its next message), maxLive = most chat processes at once; opening one more closes the oldest idle.
+const CHATS_DEFAULTS = { idleCloseMinutes: 10, maxLive: 6 };
+
+function chatsConfig(cfg) {
+  const c = (cfg && cfg.chats) || {};
+  const num = (v, d, lo, hi) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Math.min(hi, Math.max(lo, Math.round(Number(v)))) : d);
+  const idle = num(c.idleCloseMinutes, CHATS_DEFAULTS.idleCloseMinutes, 1, 240);
+  return { idleCloseMs: idle * 60 * 1000, maxLive: num(c.maxLive, CHATS_DEFAULTS.maxLive, 1, 50) };
+}
+
+// Ids of the chats to close so one more fits under maxLive: idle ones, least recently used first.
+// null = not enough idle chats (every other one is busy). Pure, so the tests can call it.
+function pickEvictions(live, maxLive) {
+  const over = live.length - maxLive + 1;
+  if (over <= 0) return [];
+  const idle = live.filter((c) => !c.busy).sort((a, b) => (a.lastUsed || 0) - (b.lastUsed || 0));
+  return idle.length < over ? null : idle.slice(0, over).map((c) => c.id);
+}
+// ─────────────────────────────────────────────────────────
 
 const withTimeout = (p, ms, what) => Promise.race([
   p,
@@ -341,12 +363,26 @@ class Chats extends EventEmitter {
     if (!rt) return { ok: false, error: this.runtime().error };
     const v = cwd && fs.existsSync(cwd) ? cwd : null;
     if (!v) return { ok: false, error: `Folder not found: ${cwd || '(none)'}` };
+    const room = this.makeRoom();
+    if (!room.ok) return room;
     chat = this.claimSpare(v, rt, sessionId);
     if (chat) await this.configure(chat, { model, effort, mode, ultracode });
     else chat = await this.open({ sessionId, cwd: v, model, effort, mode, ultracode, rt });
     this.pushText(chat, text, content);
     this.touch(chat, true);
     return { ok: true, chatId: chat.id, runtime: rt, prewarmed: !!chat.claimed };
+  }
+
+  // Room for one more chat process under chats.maxLive: closes the least recently used idle chats.
+  makeRoom() {
+    const { maxLive } = chatsConfig(this.getConfig());
+    const live = [...this.chats.values()].filter((c) => !c.closed);
+    const ids = pickEvictions(live, maxLive);
+    if (!ids) {
+      return { ok: false, error: `${live.length} chats are working right now, the most this app runs at once (chats.maxLive in config.json). Stop one or wait for one to finish.` };
+    }
+    for (const id of ids) this.close(id, false, 'limit');
+    return { ok: true };
   }
 
   // A prompt starting with '/' runs a command; its turn's result text is passed on (see pump()).
@@ -534,9 +570,10 @@ class Chats extends EventEmitter {
 
   touch(chat, busy) {
     chat.busy = busy;
+    chat.lastUsed = Date.now();
     this.emit('chat', { type: busy ? 'busy' : 'idle', chatId: chat.id, sessionId: chat.sessionId });
     clearTimeout(chat.timer);
-    if (!busy) chat.timer = setTimeout(() => this.close(chat.id), IDLE_CLOSE_MS);
+    if (!busy) chat.timer = setTimeout(() => this.close(chat.id, false, 'idle'), chatsConfig(this.getConfig()).idleCloseMs);
   }
 
   async interrupt({ chatId, sessionId }) {
@@ -547,7 +584,8 @@ class Chats extends EventEmitter {
     return { ok: true };
   }
 
-  close(chatId, ended) {
+  // reason (on the 'closed' event): 'idle' = idle timeout, 'limit' = closed to stay under chats.maxLive.
+  close(chatId, ended, reason) {
     const chat = this.chats.get(chatId);
     if (!chat || chat.closed) return;
     chat.closed = true;
@@ -557,7 +595,7 @@ class Chats extends EventEmitter {
     chat.input.end();
     if (!ended) { try { chat.q.close(); } catch { /* already closed */ } }
     this.chats.delete(chatId);
-    this.emit('chat', { type: 'closed', chatId, sessionId: chat.sessionId });
+    this.emit('chat', { type: 'closed', chatId, sessionId: chat.sessionId, ...(reason ? { reason } : {}) });
   }
 
   closeAll() {
@@ -569,8 +607,10 @@ class Chats extends EventEmitter {
   // A CLI that is never sent a message: the pop-ups read from it when no chat is live for a session.
   // `resume` makes it load that session, so /context reports that session's numbers. Kept 2 minutes,
   // or for the life of the app with `keep` (the title-bar usage meter polls it every minute).
-  async probe(cwd, resume, keep) {
-    const k = `${cwd || ''}|${resume || ''}`;
+  // `lean` starts it with no MCP servers at all (--strict-mcp-config with none given): the usage meter
+  // needs none, and a process kept for the life of the app must not hold MCP or database connections.
+  async probe(cwd, resume, keep, lean) {
+    const k = `${cwd || ''}|${resume || ''}|${lean ? 'lean' : ''}`;
     const have = this.probes.get(k);
     if (have) {
       clearTimeout(have.timer);
@@ -584,8 +624,9 @@ class Chats extends EventEmitter {
     const input = new Queue();
     const options = { cwd: cwd && fs.existsSync(cwd) ? cwd : os.homedir(), env: childEnv(), pathToClaudeCodeExecutable: rt.path, settingSources: ['user', 'project', 'local'] };
     if (resume) options.resume = resume;
+    if (lean) options.strictMcpConfig = true;
     const q = query({ prompt: input, options });
-    const entry = { q, input, keep: !!keep, timer: keep ? null : setTimeout(() => this.dropProbe(k), PROBE_MS) };
+    const entry ={ q, input, keep: !!keep, timer: keep ? null : setTimeout(() => this.dropProbe(k), PROBE_MS) };
     // A probe whose process ended is forgotten, so the next call starts a fresh one.
     (async () => { try { for await (const _ of q) { /* drain */ } } catch { /* closed */ } if (this.probes.get(k) === entry) this.dropProbe(k); })();
     this.probes.set(k, entry);
@@ -603,7 +644,8 @@ class Chats extends EventEmitter {
 
   // Data behind the commands that open a dialog in VS Code (/usage, /mcp, /context, …). Some of these
   // control calls are untyped in the SDK; a CLI without one answers with a clear "not supported".
-  async control({ chatId, sessionId, cwd, kind, arg, keep }) {
+  // lean: a probe without MCP servers (see probe()); only for kinds that never read MCP state.
+  async control({ chatId, sessionId, cwd, kind, arg, keep, lean }) {
     const live = (chatId && this.chats.get(chatId)) || (sessionId && this.bySession(sessionId)) || null;
     const calls = {
       usage: (q) => q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
@@ -621,7 +663,7 @@ class Chats extends EventEmitter {
     const call = calls[kind];
     if (!call) return { ok: false, error: `Unknown panel: ${kind}` };
     try {
-      const q = live && !live.closed ? live.q : await this.probe(cwd, kind === 'context' ? sessionId : null, !!keep);
+      const q = live && !live.closed ? live.q : await this.probe(cwd, kind === 'context' ? sessionId : null, !!keep, !!lean && kind === 'usage');
       const data = await Promise.race([
         call(q),
         new Promise((_, rej) => setTimeout(() => rej(new Error('Claude did not answer within 30 seconds.')), 30000)),
@@ -665,9 +707,9 @@ class Chats extends EventEmitter {
   // ─────────────────────────────────────────────────────────
 
   state() {
-    return [...this.chats.values()].map((c) => ({ chatId: c.id, sessionId: c.sessionId, busy: c.busy, model: c.model, effort: c.effort, mode: c.mode, ultracode: c.ultracode }));
+    return [...this.chats.values()].map((c) => ({ chatId: c.id, sessionId: c.sessionId, cwd: c.cwd, busy: c.busy, model: c.model, effort: c.effort, mode: c.mode, ultracode: c.ultracode }));
   }
 }
 // ─────────────────────────────────────────────────────────
 
-module.exports = { Chats, resolveClaude, fromExtensions, cmpVersion, defaults, MODES, EFFORTS };
+module.exports = { Chats, resolveClaude, fromExtensions, cmpVersion, defaults, chatsConfig, pickEvictions, MODES, EFFORTS };

@@ -117,6 +117,14 @@ contextBridge.exposeInMainWorld('stage', {
     get: call('usage:get'),
     onUpdate: on('usage:update'),
   },
+  // Live MCP servers of every Claude session on this computer, for the title-bar meter (main/mcp-live.js).
+  mcpLive: {
+    get: call('mcplive:get'),
+    scan: call('mcplive:scan'),
+    stop: call('mcplive:stop'),
+    remote: call('mcplive:remote'),
+    onUpdate: on('mcplive:update'),
+  },
   update: {
     status: call('update:status'),
     check: call('update:check'),

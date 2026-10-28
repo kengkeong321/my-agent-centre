@@ -6305,6 +6305,7 @@
     }
     renderPanel();
     initUsage();
+    initMcpLive();
     dirty();
     setInterval(tick, 1000);
   }
@@ -6351,6 +6352,101 @@
   }
   // ─────────────────────────────────────────────────────────
 
+  // ───── Title-bar MCP meter ────────────────────────────────────────────────────
+  // Live MCP server processes of every Claude session on this computer (main/mcp-live.js), rescanned every
+  // 20 seconds and on focus. Click lists them by session with a Stop button per server.
+  const MM = { state: null };
+  function renderMcpLive(st) {
+    MM.state = st || null;
+    const box = $('#mcpMeter');
+    if (!box) return;
+    if (!st || st.available === false) { box.hidden = true; return; }
+    box.hidden = false;
+    const n = st.total || 0;
+    toggle(box, 'zero', !n);
+    toggle(box, 'stale', !!st.error);
+    box.replaceChildren(el('span', { class: 'dot' }), el('b', { text: 'MCP' }), el('span', { class: 'n', text: st.loading && !st.at ? '…' : String(n) }));
+    if (document.querySelector('.overlay.popup .mcp-live')) drawMcpLive();
+  }
+  function mcpTip() {
+    const st = MM.state;
+    if (!st) return '';
+    const n = st.total || 0;
+    const lines = [`${n} MCP server${n === 1 ? '' : 's'} live in ${st.sessions.length} Claude session${st.sessions.length === 1 ? '' : 's'} on this computer`];
+    for (const s of st.sessions) lines.push(`${s.label} (claude.exe ${s.pid}): ${s.servers.map((x) => x.name).join(', ')}`);
+    if (st.at) lines.push(`Updated ${fmtDur(Date.now() - st.at)} ago`);
+    if (st.error) lines.push(`Last scan failed: ${st.error}`);
+    lines.push('Click to view');
+    return lines.join('\n');
+  }
+  // The pop-up's list, redrawn from MM.state after every scan while it is open.
+  function drawMcpLive() {
+    const body = document.querySelector('.overlay.popup .mcp-live');
+    if (!body) return;
+    const st = MM.state || { sessions: [] };
+    const out = [];
+    if (st.error) out.push(el('div', { class: 'pop-err', text: `Last scan failed: ${st.error}` }));
+    if (!st.sessions.length) out.push(el('div', { class: 'muted', text: st.loading ? 'Scanning…' : 'No MCP server process is running on this computer.' }));
+    for (const s of st.sessions) {
+      out.push(el('div', { class: 'mcp-group' },
+        el('h4', { text: `${s.label} · claude.exe ${s.pid} · since ${s.created ? fmtClock(s.created) : '—'}` }),
+        ...s.servers.map((m) => el('div', { class: 'prow', title: m.cmd },
+          el('div', { class: 'grow' },
+            el('div', {}, el('b', { text: m.name }), el('span', { class: 'pill st-connected', text: m.scope })),
+            el('div', { class: 'muted small mono', text: `${m.exe} · pid ${m.pid} · running ${fmtDur(Date.now() - m.created)} · ${fmtBytes(m.mem)}` })),
+          el('div', { class: 'acts' },
+            el('button', { class: 'btn sm danger', onclick: () => stopMcpServer(s, m) }, 'Stop'))))));
+    }
+    out.push(el('div', { class: 'pop-note', text: 'Stop ends that server process and its children. Its session then shows the server as failed; use /mcp → Reconnect in that session to start it again.' }));
+    const remote = el('div', { class: 'mcp-group mcp-remote' });
+    out.push(remote);
+    body.replaceChildren(...out);
+    if (MM.remote) fillMcpRemote(remote, MM.remote);
+  }
+  function fillMcpRemote(box, list) {
+    if (!list.length) { box.replaceChildren(); return; }
+    box.replaceChildren(el('h4', { text: 'Remote connectors (chats in this app)' }),
+      ...list.map((c) => el('div', { class: 'prow' },
+        el('div', { class: 'grow' },
+          el('div', {}, el('b', { text: c.cwd ? baseName(c.cwd) : c.chatId })),
+          el('div', { class: 'muted small', text: c.servers.map((x) => `${x.name} (${x.type})`).join(', ') })))));
+  }
+  async function stopMcpServer(s, m) {
+    if (!window.confirm(`Stop the MCP server "${m.name}" (pid ${m.pid})?\n\nIt belongs to ${s.label} · claude.exe ${s.pid}. That session will show the server as failed until you reconnect it with /mcp.`)) return;
+    const r = await window.stage.mcpLive.stop(m.pid);
+    if (!r.ok) showBanner(r.error);
+  }
+  function openMcpLive() {
+    closePopup();
+    MM.remote = null;
+    const body = el('div', { class: 'pop-body mcp-live' });
+    const refresh = () => {
+      window.stage.mcpLive.scan().then(renderMcpLive).catch(() => {});
+      window.stage.mcpLive.remote().then((list) => { MM.remote = list || []; const box = document.querySelector('.overlay.popup .mcp-remote'); if (box) fillMcpRemote(box, MM.remote); }).catch(() => {});
+    };
+    const sheet = el('div', { class: 'sheet pop', role: 'dialog', 'aria-label': 'Live MCP servers' },
+      el('header', {},
+        el('div', {}, el('b', { text: 'Live MCP servers' }), el('span', { class: 'muted small', text: '  every Claude session on this computer' })),
+        el('span', { class: 'grow' }),
+        el('button', { class: 'btn sm', onclick: refresh }, '↻ Refresh'),
+        el('button', { class: 'btn sm', onclick: closePopup }, 'Close')),
+      body);
+    const ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov) closePopup(); } }, sheet);
+    document.body.append(ov);
+    drawMcpLive();
+    refresh();
+  }
+  function initMcpLive() {
+    const box = $('#mcpMeter');
+    if (!box || A.solo) return;
+    box.addEventListener('mouseenter', () => { box.title = mcpTip(); });
+    box.addEventListener('click', openMcpLive);
+    box.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openMcpLive(); } });
+    window.stage.mcpLive.onUpdate(renderMcpLive);
+    window.stage.mcpLive.get().then(renderMcpLive).catch(() => {});
+  }
+  // ─────────────────────────────────────────────────────────
+
   // Dev hook used by CAS_SCRIPT screenshots.
   window.__cas = {
     office: () => (O.view ? O.view.state() : null),
@@ -6363,6 +6459,7 @@
     pov: (id) => { if (O.view) { if (id === 'chess') O.view.focus('chess'); else O.view.follow(id); paintPov(); } },
     chess: (what, id) => (O.view ? (what === 'play' ? O.view.chess.play(id) : what === 'resign' ? O.view.chess.resign() : O.view.chess.move(what[0], what[1])) : null),
     usage: renderUsage,
+    mcpLive: renderMcpLive, openMcpLive,
     select, setProject, activate, setSideOpen, setDockOpen, closeDockTab, openPopup: (kind) => openPopup(kind),
     ui: () => ({ ...S.ui }), curSession, onChatEvent, onPermission, onBridgeStatus,
     viewImage: (path) => viewSentImage({ path }),

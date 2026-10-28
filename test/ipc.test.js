@@ -185,11 +185,11 @@ test('preload exposes every forwarded channel, and only channels main registers'
   assert.deepEqual(fromPreload, [...fwd].sort());
 });
 
-test('window.stage keeps its shape: 145 calls, 27 subscriptions, attach.pathOf local', () => {
+test('window.stage keeps its shape: 149 calls, 28 subscriptions, attach.pathOf local', () => {
   const tree = stageTree();
   const leaves = Object.values(tree);
-  assert.equal(leaves.filter((x) => x && x.kind === 'invoke').length, 145);
-  assert.equal(leaves.filter((x) => x && x.kind === 'on').length, 27);
+  assert.equal(leaves.filter((x) => x && x.kind === 'invoke').length, 149);
+  assert.equal(leaves.filter((x) => x && x.kind === 'on').length, 28);
   assert.equal(tree['attach.pathOf'], null);
   assert.deepEqual(tree['git.undo'], { kind: 'invoke', ch: 'git:undo' });
   assert.deepEqual(tree['terminal.create'], { kind: 'invoke', ch: 'term:create' });

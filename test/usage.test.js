@@ -42,7 +42,7 @@ test('a failed poll keeps the last numbers and reports the error', async () => {
   const seen = [];
   u.on('update', (s) => seen.push(s));
   await u.poll();
-  assert.deepEqual(calls[0], { kind: 'usage', keep: true });
+  assert.deepEqual(calls[0], { kind: 'usage', keep: true, lean: true });
   assert.equal(u.get().rows[0].pct, 10);
   answer = { ok: false, error: 'offline' };
   await u.poll();
