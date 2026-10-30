@@ -691,6 +691,8 @@ class Watcher extends EventEmitter {
     if (ep && agentId === 'main' && !s.entrypoint) s.entrypoint = ep;
     const title = Facts.titleOf(o); // { key: 'aiTitle' | 'customTitle', text }
     if (title) { s[title.key] = title.text; this.emitSession(s); return; }
+    // A queued task-notification only updates the count of background tasks still running.
+    if (o.type === 'attachment') { if (agentId === 'main') interpret(s.state, agentId, o, this.classify); return; }
     if (o.type !== 'assistant' && o.type !== 'user') return;
     if (o.type === 'user' && !replay) this.answered(s, o);
 
@@ -765,6 +767,7 @@ class Watcher extends EventEmitter {
       agentId: ch.agentId, parentId: ch.parentId, agentType: ch.agentType, label: ch.label,
       state: ch.state, detail: ch.detail || '', tool: ch.tool || null,
       prompt: ch.prompt ? ch.text : undefined, msg: ch.msg || undefined,
+      pending: ch.pending, // main agent turn end: background tasks still running (notify.js)
     });
   }
   // ─────────────────────────────────────────────────────────

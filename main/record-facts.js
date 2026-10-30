@@ -152,9 +152,38 @@ function spawnOf(block) {
 const panePromptOf = (input) => cut((input || {}).prompt, PANE_PROMPT_MAX);
 // ─────────────────────────────────────────────────────────
 
+// ───── Background tasks ────────────────────────────────────────────────────
+// A tool call run in the background (Agent, Bash, Workflow) answers at once with a task id; the task's
+// end comes back later as a <task-notification> prompt naming the same id. Between the two the session
+// still has work running, so its turn ends are not the task's end.
+const BG_LAUNCH_RE = [
+  /^\s*Async agent launched successfully[\s\S]*?\bagentId:\s*([\w-]+)/,
+  /^\s*Command running in background with ID:\s*([\w-]+)/,
+  /^\s*Workflow launched in background\. Task ID:\s*([\w-]+)/,
+];
+const TASK_NOTE_RE = /^\s*<task-notification>[\s\S]*?<task-id>\s*([\w-]+)\s*<\/task-id>/;
+
+// A tool result's text -> the background task id it launched, or null.
+function backgroundIdOf(text) {
+  const t = String(text || '');
+  for (const re of BG_LAUNCH_RE) {
+    const m = re.exec(t);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+// A user record's text -> the task id a <task-notification> reports finished, or null.
+function taskNotificationIdOf(text) {
+  const m = TASK_NOTE_RE.exec(String(text || ''));
+  return m ? m[1] : null;
+}
+// ─────────────────────────────────────────────────────────
+
 module.exports = {
   AGENT_PROMPT_MAX, PANE_PROMPT_MAX, FIRST_PROMPT_MAX, SPAWN_TOOLS,
   cut, textOf, unescapeJson,
   titlesIn, cwdIn, entrypointIn, firstPromptIn, headPromptOf,
   titleOf, cwdOf, entrypointOf, sourceOf, toolResultsOf, promptOf, isSpawnTool, spawnOf, panePromptOf,
+  backgroundIdOf, taskNotificationIdOf,
 };

@@ -94,3 +94,55 @@ test('click without a session source brings up the owner window', () => {
   assert.deepEqual(shownSessions, []);
   assert.equal(b.fronted, 1);
 });
+
+// ───── Task end: no background tasks left ────────────────────────────────────────────────────
+const mainDone = (detail, pending, o = {}) => ({ kind: 'agent', agentId: 'main', sessionId: 's1', state: 'done', detail, pending, ...o });
+const working = { kind: 'agent', agentId: 'main', sessionId: 's1', state: 'thinking', detail: '' };
+
+test('turn ends with background tasks running: one toast, at the last one', () => {
+  const { n } = setup([fakeWindow('C:\\Y')], SESSIONS);
+  n.onWatcherEvent(mainDone('Waiting on two.', 2));
+  n.onWatcherEvent(working);
+  n.onWatcherEvent(mainDone('One left.', 1));
+  n.onWatcherEvent(working);
+  n.onWatcherEvent(mainDone('All done.', 0));
+  assert.equal(FakeNotification.made.length, 1);
+  assert.equal(FakeNotification.made[0].o.body, 'Fix bug\nAll done.');
+});
+
+test('no background work: each prompt finished still toasts', () => {
+  const { n } = setup([fakeWindow('C:\\Y')], SESSIONS);
+  n.onWatcherEvent(mainDone('First.', 0));
+  n.onWatcherEvent(working);
+  n.onWatcherEvent(mainDone('Second.', 0));
+  assert.equal(FakeNotification.made.length, 2);
+});
+
+test('interrupted turn: no toast', () => {
+  const { n } = setup([fakeWindow('C:\\Y')], SESSIONS);
+  n.onWatcherEvent(mainDone('Interrupted', 0));
+  assert.equal(FakeNotification.made.length, 0);
+});
+
+test('chat result: held, then toasts only when no background task runs, once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { n } = setup([fakeWindow('C:\\Y')], SESSIONS);
+  n.onWatcherEvent(mainDone('Waiting.', 1));
+  n.onChatEvent({ type: 'result', sessionId: 's1' });
+  t.mock.timers.tick(Notifier.HOLD_MS);
+  assert.equal(FakeNotification.made.length, 0);
+  n.onWatcherEvent(working);
+  n.onChatEvent({ type: 'result', sessionId: 's1' });
+  assert.equal(FakeNotification.made.length, 0, 'held');
+  n.onWatcherEvent(mainDone('All done.', 0));
+  t.mock.timers.tick(Notifier.HOLD_MS);
+  assert.equal(FakeNotification.made.length, 1);
+});
+
+test('chat error: toasts at once', () => {
+  const { n } = setup([fakeWindow('C:\\Y')], SESSIONS);
+  n.onChatEvent({ type: 'result', sessionId: 's1', error: 'boom' });
+  assert.equal(FakeNotification.made.length, 1);
+  assert.equal(FakeNotification.made[0].o.title, 'Claude stopped with an error');
+});
+// ─────────────────────────────────────────────────────────

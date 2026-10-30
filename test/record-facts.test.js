@@ -197,3 +197,56 @@ test('interpret: a typed prompt rides on its event cut to 4000', () => {
   assert.equal(ch.text, 'q'.repeat(4000) + '\n…');
 });
 // ─────────────────────────────────────────────────────────
+
+// ───── Background tasks ────────────────────────────────────────────────────
+const AGENT_LAUNCH = 'Async agent launched successfully. (This tool result is internal metadata.)\nagentId: a1b8022b1d792c2aa (internal ID - do not mention to user.)';
+const BASH_LAUNCH = 'Command running in background with ID: bb5z7xg0p. Output is being written to: C:\\Temp\\x.output';
+const FLOW_LAUNCH = 'Workflow launched in background. Task ID: wegjzox2n\nSummary: audit';
+const note = (id, status = 'completed') => `<task-notification>\n<task-id>${id}</task-id>\n<output-file>C:/Temp/${id}.output</output-file>\n<status>${status}</status>\n<summary>done</summary>\n</task-notification>`;
+
+test('backgroundIdOf: the task id of each background launch, null otherwise', () => {
+  assert.equal(F.backgroundIdOf(AGENT_LAUNCH), 'a1b8022b1d792c2aa');
+  assert.equal(F.backgroundIdOf(BASH_LAUNCH), 'bb5z7xg0p');
+  assert.equal(F.backgroundIdOf(FLOW_LAUNCH), 'wegjzox2n');
+  assert.equal(F.backgroundIdOf('Agent finished. agentId: abc'), null);
+  assert.equal(F.backgroundIdOf(''), null);
+});
+
+test('taskNotificationIdOf: the reported task id, null for other text', () => {
+  assert.equal(F.taskNotificationIdOf(note('a1b8022b1d792c2aa')), 'a1b8022b1d792c2aa');
+  assert.equal(F.taskNotificationIdOf(note('bb5z7xg0p', 'killed')), 'bb5z7xg0p');
+  assert.equal(F.taskNotificationIdOf('please read <task-id>x</task-id>'), null);
+  assert.equal(F.taskNotificationIdOf(null), null);
+});
+
+test('interpret: a main turn end carries the background tasks still running', () => {
+  const sess = newSessionState();
+  const result = (id, content) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } });
+  const end = (text) => interpret(sess, 'main', { type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text }] } }, classify)[0];
+  interpret(sess, 'main', { type: 'assistant', message: { content: [toolUse('Agent', { prompt: 'a', run_in_background: true }, 't1'), toolUse('Bash', { command: 'x' }, 't2')] } }, classify);
+  interpret(sess, 'main', result('t1', [{ type: 'text', text: AGENT_LAUNCH }]), classify);
+  interpret(sess, 'main', result('t2', BASH_LAUNCH), classify);
+  assert.equal(end('Waiting on two.').pending, 2);
+  interpret(sess, 'main', userRec(note('a1b8022b1d792c2aa')), classify);
+  assert.equal(end('One left.').pending, 1);
+  interpret(sess, 'main', userRec(note('bb5z7xg0p', 'failed')), classify);
+  const last = end('All done.');
+  assert.equal(last.state, 'done');
+  assert.equal(last.pending, 0);
+});
+
+test('interpret: a subagent neither counts background tasks nor carries pending', () => {
+  const sess = newSessionState();
+  interpret(sess, 'a1', { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: BASH_LAUNCH }] } }, classify);
+  assert.equal(sess.bg.size, 0);
+  const ch = interpret(sess, 'a1', { type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }, classify)[0];
+  assert.equal(ch.pending, undefined);
+});
+test('interpret: a task-notification queued mid-turn as an attachment also ends its task', () => {
+  const sess = newSessionState();
+  interpret(sess, 'main', { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: FLOW_LAUNCH }] } }, classify);
+  assert.equal(sess.bg.size, 1);
+  assert.deepEqual(interpret(sess, 'main', { type: 'attachment', attachment: { type: 'queued_command', prompt: note('wegjzox2n') } }, classify), []);
+  assert.equal(sess.bg.size, 0);
+});
+// ─────────────────────────────────────────────────────────

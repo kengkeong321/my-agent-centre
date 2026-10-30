@@ -2,14 +2,15 @@
 const { clip } = require('./classify');
 // Record facts (prompt, spawn, tool results, text) and the prompt cut lengths live in record-facts.js;
 // they are re-exported below under their old names for transcript.js and the watcher.
-const { textOf, toolResultsOf, promptOf, cut, spawnOf, isSpawnTool, panePromptOf, AGENT_PROMPT_MAX } = require('./record-facts');
+const { textOf, toolResultsOf, promptOf, cut, spawnOf, isSpawnTool, panePromptOf, AGENT_PROMPT_MAX, backgroundIdOf, taskNotificationIdOf } = require('./record-facts');
 
 function newSessionState() {
   // owner: Agent tool_use id -> agent that issued it; spawns: Agent tool_use id -> what it asked for;
   // tools: tool_use id -> its call signature (sigOf), so a tool_result can be matched to a held prompt.
-  // tools loses each entry when its result arrives; all three are capped (STATE_MAX, oldest out), so a
-  // session left running for weeks holds a bounded amount.
-  return { owner: new Map(), spawns: new Map(), tools: new Map() };
+  // bg: background task id -> launch time, for tasks the main agent started that have not reported back.
+  // tools loses each entry when its result arrives, bg when its <task-notification> does; all four are
+  // capped (STATE_MAX, oldest out), so a session left running for weeks holds a bounded amount.
+  return { owner: new Map(), spawns: new Map(), tools: new Map(), bg: new Map() };
 }
 
 const STATE_MAX = 2000;
@@ -29,8 +30,18 @@ const sigOf = (name, input) => `${name}|${stable(input || {})}`;
 
 const INTERRUPTED = /^\[Request interrupted/;
 
+// A state made before bg existed (or by hand in a test) gets it on first use.
+const bgOf = (sess) => sess.bg || (sess.bg = new Map());
+
 function interpret(sess, agentId, rec, classify) {
   const out = [];
+  // A task-notification that lands mid-turn is queued into the turn as an attachment, not a prompt.
+  if (rec.type === 'attachment') {
+    const a = rec.attachment;
+    const done = agentId === 'main' && a && a.type === 'queued_command' ? taskNotificationIdOf(textOf(a.prompt)) : null;
+    if (done) bgOf(sess).delete(done);
+    return out;
+  }
   const msg = rec.message;
   if (!msg) return out;
   const content = msg.content;
@@ -41,7 +52,10 @@ function interpret(sess, agentId, rec, classify) {
         out.push({ agentId, state: 'thinking', detail: '' });
       } else if (c.type === 'text' && c.text && c.text.trim()) {
         const end = msg.stop_reason === 'end_turn';
-        out.push({ agentId, state: end ? 'done' : 'thinking', detail: clip(c.text, 140) });
+        const ch = { agentId, state: end ? 'done' : 'thinking', detail: clip(c.text, 140) };
+        // pending: background tasks still running when the main agent ends its turn; the task is done at 0.
+        if (end && agentId === 'main') ch.pending = bgOf(sess).size;
+        out.push(ch);
       } else if (c.type === 'tool_use') {
         const input = c.input || {};
         capped(sess.tools, c.id, sigOf(c.name, input));
@@ -65,12 +79,20 @@ function interpret(sess, agentId, rec, classify) {
     const results = toolResultsOf(rec);
     if (results.length) {
       // The watcher's answered() has read the signatures by now; a matched call needs none.
-      for (const b of results) sess.tools.delete(b.tool_use_id);
+      for (const b of results) {
+        sess.tools.delete(b.tool_use_id);
+        const id = agentId === 'main' ? backgroundIdOf(textOf(b.content)) : null;
+        if (id) capped(bgOf(sess), id, Date.parse(rec.timestamp) || Date.now());
+      }
       const failed = results.find((c) => c.is_error);
       out.push(failed
         ? { agentId, state: 'error', detail: clip(textOf(failed.content) || 'Tool failed', 140) }
         : { agentId, state: 'thinking', detail: '' });
       return out;
+    }
+    if (agentId === 'main') {
+      const done = taskNotificationIdOf(textOf(msg.content));
+      if (done) bgOf(sess).delete(done);
     }
     const t = promptOf(rec);
     if (!t) return out;
