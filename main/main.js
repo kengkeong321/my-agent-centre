@@ -338,6 +338,7 @@ function registerIpc() {
   ipcMain.handle('agents:open', (_e, req) => { openAgentsWindow((req || {}).key, (req || {}).project); return { ok: true }; });
   ipcMain.handle('agents:defined', (_e, req) => definedAgents((req || {}).project, app.getPath('home')));
   ipcMain.handle('github:open', (_e, req) => { openGithubWindow((req || {}).project); return { ok: true }; });
+  ipcMain.handle('github:isOpen', () => !!(githubWin && !githubWin.isDestroyed()));
 
   ipcMain.handle('chat:runtime', () => chats.runtime());
   ipcMain.handle('chat:lists', async (_e, cwd) => {
@@ -677,6 +678,8 @@ function openAgentsWindow(key, project) {
 // The GitHub view in its own window: the same page in "GitHub mode" (?view=github&project=folder), opened
 // from the activity bar's GitHub icon. One window; opening again brings it to the front as it is.
 const githubBoundsPath = path.join(USER_DIR, 'github-window.json');
+// Main windows mark the activity bar's GitHub icon while the GitHub window is open.
+const sendGithubOpen = (open) => { for (const w of mainWindows()) w.webContents.send('github:state', open); };
 function openGithubWindow(project) {
   if (githubWin && !githubWin.isDestroyed()) {
     if (githubWin.isMinimized()) githubWin.restore();
@@ -700,7 +703,8 @@ function openGithubWindow(project) {
     saveMaximized: true,
   });
   githubWin = w;
-  w.on('closed', () => { if (githubWin === w) githubWin = null; });
+  sendGithubOpen(true);
+  w.on('closed', () => { if (githubWin === w) { githubWin = null; sendGithubOpen(false); } });
 }
 
 // Dev aid: CAS_SCREENSHOT=out.png [CAS_SCRIPT=js] [CAS_DELAY=ms] captures the window and quits. The run

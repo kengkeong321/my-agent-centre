@@ -59,6 +59,8 @@ contextBridge.exposeInMainWorld('stage', {
     ...calls('github'), // accounts, repos, localMap, user, pulls, checks, orgs
     publish: call('github:publish'), // streams push progress as git:progress, so main.js registers it by hand
     onShow: on('github:show'),
+    isOpen: call('github:isOpen'), // is the GitHub window open (the activity bar marks its icon)
+    onState: on('github:state'),
   },
   folders: {
     pick: call('folders:pick'),

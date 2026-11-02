@@ -646,14 +646,15 @@
     }))));
   }
 
+  let ghWinOpen = false; // the GitHub window is open (main/main.js sends github:state)
   function renderActbar(side, dock) {
     for (const b of $('#actbar').querySelectorAll('.act[data-view]')) {
       const id = b.dataset.view;
-      // The GitHub icon is always there: it opens the GitHub window, so it is never "on" here.
+      // The GitHub icon is always there: it opens the GitHub window, and is "on" while that window is open.
       const vis = id === GH ? !A.solo : isVisible(id);
       if (b.hidden !== !vis) b.hidden = !vis;
       const w = PANELS[id].where;
-      const on = id === GH ? false : w === 'tab' ? editorTab() === id : w === 'dock' ? S.ui.dockOpen && id === dock : S.ui.sideOpen && id === side;
+      const on = id === GH ? ghWinOpen : w === 'tab' ? editorTab() === id : w === 'dock' ? S.ui.dockOpen && id === dock : S.ui.sideOpen && id === side;
       toggle(b, 'on', on);
       b.setAttribute('aria-pressed', String(on));
     }
@@ -6344,6 +6345,12 @@
         select(r.key || null);
         dirty();
       });
+    }
+    // Main windows: mark the GitHub icon while the GitHub window is open.
+    if (!A.solo) {
+      const setGh = (open) => { if (ghWinOpen === !!open) return; ghWinOpen = !!open; if (S.ui) renderActbar(sideView(), dockView()); };
+      window.stage.github.onState(setGh);
+      window.stage.github.isOpen().then(setGh).catch(() => {});
     }
     // GitHub window: start on the folder it was opened from, and switch when another folder's icon is pressed.
     if (A.gh) {
