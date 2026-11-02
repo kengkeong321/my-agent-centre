@@ -131,8 +131,23 @@
   };
   // ─────────────────────────────────────────────────────────
 
+  // ───── / menu token ────────────────────────────────────────────────────
+  // The `/word` the caret sits at the end of, anywhere in the text box: start of the text or after
+  // whitespace (so `src/foo` never opens the menu). atStart = nothing but blanks before it, which is
+  // where pop-up commands make sense. null when the caret is not at the end of such a word.
+  const slashToken = (value, caret) => {
+    const v = String(value || '');
+    const end = caret == null ? v.length : Math.max(0, Math.min(caret, v.length));
+    const m = /(^|\s)\/(\S*)$/.exec(v.slice(0, end));
+    if (!m) return null;
+    const start = m.index + m[1].length;
+    return { start, end, query: m[2], atStart: v.slice(0, start).trim() === '' };
+  };
+  // ─────────────────────────────────────────────────────────
+
   return {
     MODES, NEW_CHAT_MODE, EFFORTS, CYCLE, PLAN_MODES, PLAN_STOP, PLAN_REVISE, MAX_FILES,
+    slashToken,
     capital, effortName, nextMode, modeLabel,
     liveChat, itemSig,
     streamMsg, applyStream, pruneStream, endStreams,

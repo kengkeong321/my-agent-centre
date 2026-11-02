@@ -108,3 +108,18 @@ test('attachments: sizes, icons, a type from the file name', () => {
   assert.equal(R.typeFromName('voice.m4a'), 'audio/x');
   assert.equal(R.typeFromName('C:\\a.b\\README'), '');
 });
+
+test('slashToken: the / menu opens on a /word at the caret, at the start or mid-message', () => {
+  assert.deepEqual(R.slashToken('/', 1), { start: 0, end: 1, query: '', atStart: true });
+  assert.deepEqual(R.slashToken('/cav', 4), { start: 0, end: 4, query: 'cav', atStart: true });
+  assert.deepEqual(R.slashToken('  /x', 4), { start: 2, end: 4, query: 'x', atStart: true });
+  assert.deepEqual(R.slashToken('fix this /cav', 13), { start: 9, end: 13, query: 'cav', atStart: false });
+  assert.deepEqual(R.slashToken('line one\n/sk', 12), { start: 9, end: 12, query: 'sk', atStart: false });
+  assert.deepEqual(R.slashToken('fix /cav more', 8), { start: 4, end: 8, query: 'cav', atStart: false });
+  assert.equal(R.slashToken('fix /cav more', 13), null);
+  assert.equal(R.slashToken('/cav done', 9), null);
+  assert.equal(R.slashToken('see src/foo', 11), null);
+  assert.equal(R.slashToken('a/b', 3), null);
+  assert.equal(R.slashToken('', 0), null);
+  assert.deepEqual(R.slashToken('hi /'), { start: 3, end: 4, query: '', atStart: false });
+});

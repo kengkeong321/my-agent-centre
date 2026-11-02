@@ -2070,6 +2070,9 @@
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendPrompt(); }
     });
     u.ta.addEventListener('blur', () => setTimeout(closeSlash, 150));
+    // The menu follows the caret: clicking or arrowing onto a `/word` opens it, off one closes it.
+    u.ta.addEventListener('click', updateSlash);
+    u.ta.addEventListener('keyup', (e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) updateSlash(); });
     // Files in: the 📎 picker, a paste that carries files (plain text pastes as usual), or a drop
     // anywhere on the chat panel.
     u.picker.addEventListener('change', () => { addFiles([...u.picker.files]); u.picker.value = ''; });
@@ -3168,8 +3171,9 @@
   // ── / menu: commands and skills of the session's folder, filtered as you type.
   function updateSlash() {
     const u = C.ui;
-    const m = /^\/(\S*)$/.exec(u.ta.value);
-    if (!m) { closeSlash(); return; }
+    // The `/word` at the caret, anywhere in the text (lib/chat-rules.js); a selection never opens it.
+    const tok = u.ta.selectionStart === u.ta.selectionEnd ? ChatRules.slashToken(u.ta.value, u.ta.selectionStart) : null;
+    if (!tok) { closeSlash(); return; }
     const lt = chatTarget() || listsTarget();
     if (!C.slash && lt && lt.cwd) {
       const have = C.lists.get(normPath(lt.cwd));
@@ -3178,17 +3182,19 @@
         window.stage.chat.lists(lt.cwd).then((r) => { if (r && r.ok) onCommandsEvent({ cwd: lt.cwd, commands: r.commands || [] }); else have.loading = false; });
       }
     }
-    const q = m[1].toLowerCase();
+    const q = tok.query.toLowerCase();
     // Pop-up commands are listed too (headless Claude doesn't report them), tagged "opens panel".
     const known = listsFor(chatTarget()).commands.filter((c) => !POPUP_CMDS[c.name] && c.name !== 'model');
     const panels = [...Object.entries(POPUP_CMDS).map(([n, d]) => ({ name: n, description: d.desc, popup: true })),
       { name: 'model', description: 'Pick the model for this chat', popup: true },
       { name: 'reload-commands', description: 'Re-read commands, skills and plugins (after installing one or a Claude update)', local: 'reload' }];
-    const hits = [...panels, ...known]
+    // Mid-message only commands and skills: a pop-up or /reload-commands would throw the draft away.
+    const alone = tok.atStart && !u.ta.value.slice(tok.end).trim();
+    const hits = [...(alone ? panels : []), ...known]
       .filter((c) => c.name.toLowerCase().includes(q) || (c.aliases || []).some((a) => a.toLowerCase().startsWith(q)))
       .sort((a, b) => Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name));
     if (!hits.length) { closeSlash(); return; }
-    C.slash = { hits, i: 0 };
+    C.slash = { hits, i: 0, tok };
     renderSlash();
   }
 
@@ -3208,12 +3214,19 @@
 
   function pickSlash(k) {
     const c = C.slash && C.slash.hits[k];
+    const tok = C.slash && C.slash.tok;
     closeSlash();
-    if (!c) return;
+    if (!c || !tok) return;
     const u = C.ui;
     if (c.local === 'reload') { u.ta.value = ''; autosize(); reloadCommands(); return; }
     if (c.popup) { u.ta.value = `/${c.name}`; sendPrompt(); return; }
-    u.ta.value = `/${c.name} `;
+    // Replace only the `/word` being typed; text before and after it stays.
+    const v = u.ta.value;
+    const ins = `/${c.name} `;
+    const rest = v.slice(tok.end).replace(/^ /, '');
+    u.ta.value = v.slice(0, tok.start) + ins + rest;
+    const at = tok.start + ins.length;
+    u.ta.setSelectionRange(at, at);
     if (u.key) C.drafts.set(u.key, u.ta.value);
     autosize();
     u.ta.focus();
