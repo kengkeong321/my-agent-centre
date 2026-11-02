@@ -648,7 +648,9 @@ class Chats extends EventEmitter {
   async control({ chatId, sessionId, cwd, kind, arg, keep, lean }) {
     const live = (chatId && this.chats.get(chatId)) || (sessionId && this.bySession(sessionId)) || null;
     const calls = {
-      usage: (q) => q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+      // The lean title-bar meter needs only the plan limits; the /usage popup also wants the
+      // "what's contributing to your limits" breakdown, which costs a 7-day local transcript scan.
+      usage: (q) => q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: !!lean }),
       mcp: (q) => q.mcpServerStatus(),
       mcpReconnect: (q) => q.reconnectMcpServer(String(arg)),
       mcpToggle: (q) => q.toggleMcpServer(String(arg && arg.name), !!(arg && arg.enabled)),

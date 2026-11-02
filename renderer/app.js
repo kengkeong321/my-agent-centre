@@ -3374,6 +3374,49 @@
   const CTX_COLORS = { inactive: '#868e96', permission: '#9775fa', claude: '#e8590c', warning: '#fab005', success: '#40c057', error: '#fa5252', suggestion: '#4dabf7', purple_FOR_SUBAGENTS_ONLY: '#be4bdb', promptBorder: 'var(--surface-3)' };
   const openDir = (p) => window.stage.folders.open(String(p).replace(/[\\/][^\\/]*\.[^\\/]*$/, ''));
 
+  // "What's contributing to your limits usage?" — the CLI's own breakdown from get_usage `behaviors`
+  // (a scan of local transcripts), shown as-is: recommendations, then Skills / Subagents / Plugins /
+  // MCP servers. View-only; the CLI's `fix` prompt is not offered. Day / Week switch without a reload.
+  const CONTRIB_WINDOWS = { day: { label: 'Day', note: 'Last 24h · shares overlap' }, week: { label: 'Week', note: 'Last 7 days · shares overlap' } };
+  const CONTRIB_TABLES = [['skills', 'Skills'], ['agents', 'Subagents'], ['plugins', 'Plugins'], ['mcp_servers', 'MCP servers']];
+  function usageContrib(b) {
+    const body = el('div', { class: 'contrib' });
+    const tabs = Object.entries(CONTRIB_WINDOWS).filter(([k]) => b[k]).map(([k, w]) =>
+      el('button', { 'data-v': k, role: 'tab', onclick: () => draw(k) }, w.label));
+    if (!tabs.length) return [];
+    const pct = (p) => `${Math.round(Number(p) || 0)}%`;
+    function draw(k) {
+      for (const t of tabs) { const on = t.dataset.v === k; t.classList.toggle('on', on); t.setAttribute('aria-selected', String(on)); }
+      const w = b[k] || {};
+      const recs = Array.isArray(w.recommendations) ? w.recommendations : [];
+      const tables = CONTRIB_TABLES.map(([key, title]) => [title, Array.isArray(w[key]) ? w[key] : []]).filter(([, rows]) => rows.length);
+      const out = [el('div', { class: 'muted small', text: CONTRIB_WINDOWS[k].note })];
+      if (recs.length) {
+        out.push(el('div', { class: 'plist contrib-recs' }, recs.map((r) => el('div', { class: 'prow' },
+          el('div', { class: 'grow' }, el('b', { text: r.title || r.key || '' }), r.detail ? el('div', { class: 'muted small', text: r.detail }) : null),
+          r.pct != null ? el('span', { class: 'contrib-pct', text: pct(r.pct) }) : null))));
+      }
+      if (!tables.length) {
+        out.push(el('div', { class: 'muted small', text: 'No attribution data yet · accumulates as you use Claude' }));
+      }
+      for (const [title, rows] of tables) {
+        out.push(el('table', { class: 'contrib-table' },
+          el('thead', {}, el('tr', {}, el('th', { text: title }), el('th', { text: '% of usage' }))),
+          el('tbody', {}, rows.map((r) => el('tr', {}, el('td', { text: r.name || '—', title: r.name || '' }), el('td', { text: pct(r.pct) }))))));
+      }
+      body.replaceChildren(...out);
+    }
+    draw(tabs[0].dataset.v);
+    return [
+      el('div', { class: 'contrib-head' },
+        el('h4', { text: 'What’s contributing to your limits usage?' }),
+        el('span', { class: 'grow' }),
+        el('div', { class: 'seg', role: 'tablist', 'aria-label': 'Usage window' }, tabs)),
+      el('div', { class: 'muted small', text: 'Approximate · sessions on this machine only' }),
+      body,
+    ];
+  }
+
   const POPUP_VIEWS = {
     usage(d) {
       const out = [];
@@ -3396,6 +3439,7 @@
       }
       const models = Object.entries(s.model_usage || {});
       if (models.length) out.push(el('h4', { text: 'Models used this session' }), jsonTree(s.model_usage));
+      if (d.behaviors && typeof d.behaviors === 'object') out.push(...usageContrib(d.behaviors));
       return out;
     },
     mcp(list, ctx) {

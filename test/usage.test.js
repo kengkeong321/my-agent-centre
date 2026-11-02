@@ -57,3 +57,13 @@ test('overlapping polls share one request', async () => {
   await Promise.all([u.poll(), u.poll(), u.poll()]);
   assert.equal(n, 1);
 });
+
+test('the lean meter skips the transcript scan; the /usage popup asks for the limits breakdown', async () => {
+  const { Chats } = require('../main/claude');
+  const chats = new Chats();
+  const seen = [];
+  chats.probe = async () => ({ usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async (o) => { seen.push(o); return {}; } });
+  await chats.control({ kind: 'usage', keep: true, lean: true });
+  await chats.control({ kind: 'usage', cwd: 'C:/x' });
+  assert.deepEqual(seen, [{ skipBehaviors: true }, { skipBehaviors: false }]);
+});

@@ -853,6 +853,16 @@ body.github-window .editor { grid-column: 1 / -1; }
 .prow .grow { flex: 1; min-width: 0; }
 .prow .acts { display: flex; gap: 6px; flex-shrink: 0; }
 .prow .pill { margin-left: 6px; }
+/* /usage popup: "What's contributing to your limits usage?" */
+.contrib-head { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.contrib-head h4 { margin: 0; }
+.contrib-head .grow { flex: 1; }
+.contrib { display: flex; flex-direction: column; gap: 8px; }
+.contrib-pct { flex-shrink: 0; font-variant-numeric: tabular-nums; color: var(--muted); }
+.contrib-table { width: 100%; border-collapse: collapse; font-size: 12.5px; table-layout: fixed; }
+.contrib-table th { text-align: left; font-weight: 600; color: var(--faint); padding: 4px 0; border-bottom: 1px solid var(--border); }
+.contrib-table td { padding: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contrib-table th:last-child, .contrib-table td:last-child { width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
 .pill.st-connected { background: color-mix(in srgb, var(--ok) 16%, var(--surface)); color: var(--ok); }
 .pill.st-failed, .pill.st-needs-auth { background: color-mix(in srgb, var(--danger) 14%, var(--surface)); color: var(--danger); }
 .pill.st-pending { background: color-mix(in srgb, var(--warn) 18%, var(--surface)); color: var(--warn); }
