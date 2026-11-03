@@ -242,6 +242,7 @@ const PIECE = {
 const squareAt = (i) => ({ x: ((i % 8) - 3.5) * SQ, z: (Math.floor(i / 8) - 3.5) * SQ }); // file a on white's left
 function makeChess(parent) {
   const g = group(parent);
+  g.userData.dynamic = true; // pieces slide, squares change material, clicks raycast it: never batched (office-batch.js)
   box(g, M.woodDark, 0.9, 0.05, 0.9, 0, 0.5, 0);
   for (const [x, z] of [[-0.38, -0.38], [0.38, -0.38], [-0.38, 0.38], [0.38, 0.38]]) box(g, M.woodDark, 0.05, 0.48, 0.05, x, 0.24, z);
   for (const z of [0.6, -0.6]) { // two stools
@@ -383,12 +384,14 @@ function makeChess(parent) {
 // drama happens at a time.
 function makeFx(parent) {
   const cloud = group(parent);
+  cloud.userData.dynamic = true; // moves every frame: never batched (office-batch.js)
   const puff = mat('#b9b4a8');
   const balls = [];
   for (let i = 0; i < 7; i++) balls.push(ball(cloud, puff, 0.45, 0.4, 0.45, Math.sin(i * 0.9) * 0.4, 0.5 + Math.cos(i * 1.3) * 0.25, Math.cos(i * 0.9) * 0.4));
   for (const b of balls) b.castShadow = false;
   cloud.visible = false;
   const stars = group(parent);
+  stars.userData.dynamic = true;
   const star = lit('#ffd166', 0.9);
   const pts = [0, 1, 2].map((i) => ball(stars, star, 0.07, 0.07, 0.07, 0, 0, 0));
   stars.visible = false;

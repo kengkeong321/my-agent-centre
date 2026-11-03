@@ -55,10 +55,12 @@ function pickEvictions(live, maxLive) {
 }
 // ─────────────────────────────────────────────────────────
 
-const withTimeout = (p, ms, what) => Promise.race([
-  p,
-  new Promise((_, rej) => setTimeout(() => rej(new Error(`Claude did not answer ${what} within ${ms / 1000} seconds.`)), ms)),
-]);
+// The timer is cleared once p settles, so a quick answer leaves no pending timer behind.
+const withTimeout = (p, ms, what) => {
+  let t;
+  const late = new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`Claude did not answer${what ? ` ${what}` : ''} within ${ms / 1000} seconds.`)), ms); });
+  return Promise.race([p, late]).finally(() => clearTimeout(t));
+};
 
 // ───── Claude binary ────────────────────────────────────────────────────
 function cmpVersion(a, b) {
@@ -666,10 +668,7 @@ class Chats extends EventEmitter {
     if (!call) return { ok: false, error: `Unknown panel: ${kind}` };
     try {
       const q = live && !live.closed ? live.q : await this.probe(cwd, kind === 'context' ? sessionId : null, !!keep, !!lean && kind === 'usage');
-      const data = await Promise.race([
-        call(q),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('Claude did not answer within 30 seconds.')), 30000)),
-      ]);
+      const data = await withTimeout(call(q), 30000, '');
       return { ok: true, data: JSON.parse(JSON.stringify(data === undefined ? null : data)), live: !!(live && !live.closed) };
     } catch (e) {
       const unsupported = e instanceof TypeError && /is not a function/.test(e.message);

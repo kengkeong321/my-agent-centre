@@ -6,6 +6,7 @@
 import * as THREE from '../node_modules/three/build/three.module.js';
 import { layout, tick, personaFor, pick, playChess, humanMove, resignChess, rankFor } from './office-life.js';
 import { makeRoom, makeDesk, makeCeoDesk, makePerson, applyPose, LOOKS, CEO_LOOK } from './office-room.js';
+import { makeBatcher } from './office-batch.js';
 import { start as chessStart, moves as chessMoves, sqName, diffBoards, PROMOS } from './chess.js';
 
 const GAP_X = 3.2; // desk to desk, side by side
@@ -152,6 +153,7 @@ export function mount(host) {
   sun.shadow.mapSize.set(2048, 2048);
   scene.add(sun, sun.target);
   const room = makeRoom(scene);
+  const batch = makeBatcher(scene); // the furniture as one mesh per material (office-batch.js)
 
   // One agent: its desk (fixed), its person (walks), a ring for "needs you", and its label.
   // look: 'ceo' or an index into LOOKS.
@@ -161,6 +163,7 @@ export function mount(host) {
     if (s.rig) { scene.remove(s.rig.group); s.rig.group.remove(s.ring); s.rig.shirt.dispose(); }
     s.rig = makePerson(lookOf(look), s.id);
     s.rig.group.userData.id = s.id;
+    s.rig.group.userData.dynamic = true; // walks: never batched
     s.rig.group.add(s.ring);
     scene.add(s.rig.group);
     s.look = look;
@@ -198,6 +201,7 @@ export function mount(host) {
     s.desk.glow.dispose();
     s.rig.shirt.dispose();
     s.ringMat.dispose();
+    batch.mark();
   }
 
   const stations = new Map();
@@ -390,6 +394,7 @@ export function mount(host) {
     sun.position.set(view.cx + 7, 14, view.cz + 9);
     Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 60 });
     sun.shadow.camera.updateProjectionMatrix();
+    batch.mark();
     if (!cam.touched) fit();
   }
 
@@ -835,6 +840,7 @@ export function mount(host) {
         }
       }
     }
+    batch.sync();
     renderer.render(scene, camera);
     frames++;
   }
@@ -864,7 +870,7 @@ export function mount(host) {
     onGameOver: (fn) => { onGameOverFn = fn; },
     // For the headless check (window.__cas.office()).
     state: () => ({
-      desks: stations.size, labels: labels.childElementCount, frames, size, chessMoving: room.chess.moving(),
+      desks: stations.size, labels: labels.childElementCount, frames, size, chessMoving: room.chess.moving(), batch: batch.stats(), calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
       shadowCasters: (() => { let n = 0; scene.traverse((o) => { if (o.isMesh && o.castShadow) n++; }); return n; })(),
       agents: [...stations.values()].map((s) => {
         const p = people.get(s.id) || {};

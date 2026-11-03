@@ -62,6 +62,15 @@ class Explorer extends EventEmitter {
     if (rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, error: 'That path is outside the folder.' };
     return { ok: true, root: v.path, abs, rel };
   }
+  // within for an existing entry, with links followed: a symlink or junction inside the folder that
+  // points outside it is refused. The result names the entry's real path.
+  withinReal(root, p) {
+    const w = this.within(root, p);
+    if (!w.ok) return w;
+    let real;
+    try { real = fs.realpathSync.native(w.abs); } catch (e) { return { ok: false, error: e.code === 'ENOENT' ? 'File not found.' : e.message }; }
+    return this.within(root, real);
+  }
 
   // ───── Tree ────────────────────────────────────────────────────
   async list(root, dir) {

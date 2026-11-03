@@ -92,10 +92,11 @@ function showSessionWindow(key, project) {
 // Open a repository's file in a main window's editor (a conflicted file double-clicked in the GitHub
 // window): the window on that folder comes to the front (else one on "All projects"), else a new window
 // opens on the folder. The GitHub window stays open behind it. Only files inside the folder are opened.
-// rel is relative to the repository; Explorer.within resolves it under the folder's real path.
+// rel is relative to the repository; Explorer.withinReal resolves it, links followed, under the folder's
+// real path.
 function openFileInMain(project, rel) {
   if (!project) return { ok: false, error: 'The repository folder is not available.' };
-  const r = explorer.within(project, rel);
+  const r = explorer.withinReal(project, rel);
   if (!r.ok) return r;
   if (!r.rel) return { ok: false, error: 'Choose a file, not the repository folder.' };
   const w = windowOn(r.root) || windowOn(null);

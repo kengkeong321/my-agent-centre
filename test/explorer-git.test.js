@@ -188,3 +188,29 @@ test('Explorer.within: a path under the folder resolves, anything outside is ref
   }
   assert.deepEqual(x.within('gone', 'a.txt'), { ok: false, error: 'That folder does not exist.' });
 });
+
+// Explorer.withinReal follows links: a junction inside the folder that points outside it is refused,
+// which within alone (path text only) lets through.
+test('Explorer.withinReal: a link inside the folder that leads outside is refused', () => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'within-real-')));
+  try {
+    const root = path.join(base, 'repo');
+    const outside = path.join(base, 'outside');
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(root, 'src', 'a.txt'), 'a');
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 's');
+    fs.symlinkSync(outside, path.join(root, 'link'), 'junction');
+    const x = new Explorer(() => ({}), () => ({ ok: true, path: root }), { git: {} });
+    const ok = x.withinReal('repo', 'src/a.txt');
+    assert.equal(ok.ok, true);
+    assert.equal(ok.abs, path.join(root, 'src', 'a.txt'));
+    assert.equal(ok.rel, path.join('src', 'a.txt'));
+    assert.equal(x.within('repo', 'link/secret.txt').ok, true, 'within checks the path text only');
+    assert.deepEqual(x.withinReal('repo', 'link/secret.txt'), { ok: false, error: 'That path is outside the folder.' });
+    assert.deepEqual(x.withinReal('repo', 'src/missing.txt'), { ok: false, error: 'File not found.' });
+    assert.deepEqual(x.withinReal('repo', '../outside/secret.txt'), { ok: false, error: 'That path is outside the folder.' });
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

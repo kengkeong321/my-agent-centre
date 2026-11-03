@@ -67,3 +67,16 @@ test('the lean meter skips the transcript scan; the /usage popup asks for the li
   await chats.control({ kind: 'usage', cwd: 'C:/x' });
   assert.deepEqual(seen, [{ skipBehaviors: true }, { skipBehaviors: false }]);
 });
+
+// A quick answer clears the 30-second guard: a timer left pending would hold the app's event loop
+// (and this test process) open for 30 seconds after every usage poll.
+test('a control call that is answered leaves no timer behind', async () => {
+  const { Chats } = require('../main/claude');
+  const chats = new Chats();
+  chats.probe = async () => ({ usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({}) });
+  const timers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+  const before = timers();
+  const r = await chats.control({ kind: 'usage', keep: true, lean: true });
+  assert.equal(r.ok, true);
+  assert.equal(timers(), before);
+});

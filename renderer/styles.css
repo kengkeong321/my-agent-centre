@@ -246,10 +246,13 @@ body.agents-window .titlebar, body.github-window .titlebar { display: none; }
 .session-item .folder { font-size: 11.5px; color: var(--faint); white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
 .session-item .age { font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 28px; text-align: right; }
 span.live { width: 9px; height: 9px; border-radius: 50%; background: var(--line); }
-span.live.on { background: var(--ok); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent); animation: live 1.6s infinite; }
+span.live.on { background: var(--ok); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent); animation: live 1.6s steps(12) infinite; }
 /* --ask is the configured "Needs you" state color, set from config.json on load. */
-span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ask, var(--warn)) 60%, transparent); animation: live 1s infinite; }
+span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ask, var(--warn)) 60%, transparent); animation: live 1s steps(12) infinite; }
 @keyframes live { 70% { box-shadow: 0 0 0 6px transparent; } }
+/* Looping status animations run on steps() so they redraw 12-30 times a second, not at the display rate.
+   On a 144 Hz screen a smooth infinite animation costs 20-90% of a CPU core (renderer + GPU process)
+   for as long as it is on screen; the stepped ones cost 2-30%. Measured 2026-11-03, see PERF.md. */
 .src { font-size: 10.5px; font-weight: 650; letter-spacing: .03em; padding: 1px 6px; border-radius: 5px; background: var(--surface-3); color: var(--muted); text-transform: uppercase; }
 .src.vscode { background: color-mix(in srgb, var(--info) 16%, var(--surface)); color: var(--info); }
 .count { font-size: 11.5px; color: var(--muted); }
@@ -465,7 +468,7 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .tool .dt { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .tool.ok::before { background: var(--ok); }
 .tool.err::before { background: var(--danger); }
-.tool.run::before { background: none; border: 2px solid var(--brand); border-right-color: transparent; box-sizing: border-box; animation: spin .8s linear infinite; }
+.tool.run::before { background: none; border: 2px solid var(--brand); border-right-color: transparent; box-sizing: border-box; animation: spin .8s steps(24) infinite; }
 .tool.stale::before { background: var(--line); }
 .tool .io-block { margin: 6px 0 2px; }
 .tool .lbl, .tool .result .lbl { padding: 0; margin: 6px 0 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .08em; color: var(--faint); }
@@ -543,7 +546,7 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .work-line .verb {
   background: linear-gradient(90deg, var(--muted) 35%, var(--text) 50%, var(--muted) 65%) 0 0 / 250% 100%;
   -webkit-background-clip: text; background-clip: text; color: transparent;
-  animation: workshine 2s linear infinite;
+  animation: workshine 2s steps(24) infinite;
 }
 @keyframes workstar {
   0% { content: '·'; } 10% { content: '✢'; } 20% { content: '✳'; } 30% { content: '✶'; } 40% { content: '✻'; }
@@ -631,7 +634,7 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .composer .link { border: 0; background: transparent; color: var(--brand); padding: 0 4px; font-size: 12.5px; cursor: pointer; }
 .composer .working { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); padding: 2px 4px; }
 .composer .working .grow, .composer .foot .grow { flex: 1; }
-.spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--brand); border-right-color: transparent; animation: spin .8s linear infinite; }
+.spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--brand); border-right-color: transparent; animation: spin .8s steps(24) infinite; }
 .composer .note { font-size: 12px; color: var(--text); background: color-mix(in srgb, var(--info) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--info) 35%, var(--border)); border-radius: 8px; padding: 6px 10px; }
 .composer .note.warn { background: var(--surface-2); border-color: var(--border); color: var(--muted); }
 .composer .flash { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; background: color-mix(in srgb, var(--danger) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border)); border-radius: 8px; padding: 6px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -798,7 +801,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .stab .flag { font-size: 10px; font-weight: 750; letter-spacing: .03em; padding: 1px 6px; border-radius: 99px; background: var(--brand); color: var(--brand-ink); flex-shrink: 0; }
 .stab .flag.ask { background: var(--ask, var(--warn)); color: #1b1b1b; }
 .stab.fresh:not(.on) { color: var(--text); }
-.stab.fresh:not(.on) .ic { animation: tabpulse 1.2s ease-in-out infinite; color: var(--brand); }
+.stab.fresh:not(.on) .ic { animation: tabpulse 1.2s steps(8) infinite; color: var(--brand); }
 .stab.asks { max-width: 340px; }
 @keyframes tabpulse { 50% { opacity: .35; } }
 .plan-actions { margin-top: 16px; padding: 14px 16px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--warn) 50%, var(--border)); background: color-mix(in srgb, var(--warn) 8%, var(--surface)); display: flex; flex-direction: column; gap: 10px; }
@@ -1195,7 +1198,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-tb .gh-tb-v { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gh-tb .chev { color: var(--muted); font-size: 10px; }
 .gh-sync { width: 240px; }
-.gh-sync.busy > svg { animation: gh-rot 1s linear infinite; color: var(--brand); }
+.gh-sync.busy > svg { animation: gh-rot 1s steps(24) infinite; color: var(--brand); }
 #ghPullAllBtn { width: 170px; }
 #ghPullAllBtn.busy > svg { animation: none; }
 .gh-counts { font: 600 11.5px var(--mono); color: var(--text); background: var(--surface-3); border-radius: 99px; padding: 1px 7px; white-space: nowrap; }
@@ -1211,7 +1214,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-conflict { background: color-mix(in srgb, var(--warn) 16%, var(--surface)); }
 .gh-progress { color: var(--muted); font-family: var(--mono); font-size: 12px; }
 .gh-progress #ghProgressText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gh-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--brand); animation: gh-rot .8s linear infinite; flex-shrink: 0; }
+.gh-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--brand); animation: gh-rot .8s steps(24) infinite; flex-shrink: 0; }
 
 .gh-main { flex: 1; min-height: 0; display: flex; }
 .gh-main[hidden] { display: none; }
