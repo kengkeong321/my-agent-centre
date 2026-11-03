@@ -171,3 +171,20 @@ test('Explorer.gitStatus asks the injected git', async () => {
   assert.deepEqual(await x.gitStatus('proj'), { ok: true, repo: null, files: {}, dirs: {}, reason: 'off' });
   assert.equal(calls.length, 1);
 });
+
+// Explorer.within guards every path the page names, and the GitHub window's "open this conflicted file"
+// request (main.js openFileInMain): resolved under the folder's real path, nothing outside it.
+test('Explorer.within: a path under the folder resolves, anything outside is refused', () => {
+  const root = path.resolve(os.tmpdir(), 'within-root');
+  const x = new Explorer(() => ({}), (p) => (p === 'gone' ? { ok: false, error: 'That folder does not exist.' } : { ok: true, path: root }), { git: {} });
+  const inside = x.within('repo', 'src/a.txt');
+  assert.equal(inside.ok, true);
+  assert.equal(inside.root, root);
+  assert.equal(inside.abs, path.join(root, 'src', 'a.txt'));
+  assert.equal(inside.rel, path.join('src', 'a.txt'));
+  assert.equal(x.within('repo', '').rel, '', 'the folder itself: callers that need a file check rel');
+  for (const p of ['../x.txt', 'src/../../x.txt', path.resolve(root, '..', 'other', 'x.txt')]) {
+    assert.deepEqual(x.within('repo', p), { ok: false, error: 'That path is outside the folder.' }, p);
+  }
+  assert.deepEqual(x.within('gone', 'a.txt'), { ok: false, error: 'That folder does not exist.' });
+});

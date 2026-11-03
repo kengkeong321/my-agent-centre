@@ -110,7 +110,7 @@
   if (K.bodyClass) document.body.classList.add(K.bodyClass);
   // Folder window: a further main window opened on one folder (?project=path) from the title-bar picker.
   // It starts on that folder and never saves its filter, so the primary window restores its own.
-  const W = { project: K.project, newSession: K.newSession, session: K.session };
+  const W = { project: K.project, newSession: K.newSession, session: K.session, open: K.open };
 
   const S = {
     info: null,
@@ -6137,6 +6137,20 @@
       // Narrow windows lay the side panel over the editor; a click elsewhere closes it.
       if (S.ui && S.ui.sideOpen && window.matchMedia('(max-width: 760px)').matches && !e.target.closest('#sidepanel, #actbar, .menu')) setSideOpen(false);
     });
+    // The copy icon on every fenced code block (markdown.js draws it). Delegated, so blocks redrawn by
+    // innerHTML (the live reply) keep working. textContent is the original text, unescaped.
+    document.addEventListener('click', async (e) => {
+      const b = e.target instanceof Element && e.target.closest('.code-copy');
+      if (!b) return;
+      const code = b.parentElement && b.parentElement.querySelector('pre > code');
+      if (!code) return;
+      let ok = false;
+      try { ok = (await window.stage.copy(code.textContent)) !== false; } catch { /* shown on the button */ }
+      b.classList.toggle('done', ok);
+      b.title = ok ? 'Copied' : 'Copy failed';
+      clearTimeout(b._t);
+      b._t = setTimeout(() => { b.classList.remove('done'); b.title = 'Copy'; }, 1500);
+    });
     document.addEventListener('pointerup', () => { chatInput.held = false; });
     document.addEventListener('pointercancel', () => { chatInput.held = false; });
     window.addEventListener('focus', repinChat);
@@ -6366,6 +6380,8 @@
       const setGh = (open) => { if (ghWinOpen === !!open) return; ghWinOpen = !!open; if (S.ui) renderActbar(sideView(), dockView()); };
       window.stage.github.onState(setGh);
       window.stage.github.isOpen().then(setGh).catch(() => {});
+      // A conflicted file double-clicked in the GitHub window: open it here, where the merge bar resolves it.
+      window.stage.onOpenFile((o) => { if (o && o.path) openFile(o.path, { pin: true, focus: true }); });
     }
     // GitHub window: start on the folder it was opened from, and switch when another folder's icon is pressed.
     if (A.gh) {
@@ -6376,6 +6392,8 @@
     if (W.newSession && W.project && !A.solo) startNewIn(W.project);
     // Opened from a sessions-menu row in another folder (?session=<key>): start on that session.
     if (W.session && !A.solo) { select(W.session); showChatTab(); }
+    // Opened for a conflicted file double-clicked in the GitHub window (?open=<file>): show it in the editor.
+    if (W.open && !A.solo) openFile(W.open, { pin: true, focus: true });
     // Reopened with nothing open: land on the New session screen for the window's folder,
     // else the folder of the most recently active session.
     if (!A.mode && !A.solo && !C.newFor && !S.selected && S.ui && S.ui.tab === 'chat') {

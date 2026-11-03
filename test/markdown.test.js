@@ -6,7 +6,9 @@ const { render, esc } = require('../renderer/markdown');
 
 // Every tag in the output, by name.
 const tags = (html) => [...html.matchAll(/<\/?([a-z0-9]+)/gi)].map((m) => m[1].toLowerCase());
-const ALLOWED = new Set(['p', 'br', 'strong', 'em', 'code', 'pre', 'a', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr']);
+const ALLOWED = new Set(['div', 'button', 'p', 'br', 'strong', 'em', 'code', 'pre', 'a', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr']);
+// Every fence carries one copy button: empty, no handler attribute (app.js listens on the document).
+const COPY = '<button type="button" class="code-copy" title="Copy" aria-label="Copy"></button>';
 const onlyOwnTags = (html) => { for (const t of tags(html)) assert.ok(ALLOWED.has(t), `unexpected <${t}> in ${html}`); };
 
 test('esc escapes the five HTML characters', () => {
@@ -39,6 +41,16 @@ test('links: only http(s), and a quote cannot leave the href', () => {
 
 test('code: inline code and fences are escaped and not formatted', () => {
   assert.equal(render('`**a** <b>`'), '<p><code>**a** &lt;b&gt;</code></p>');
-  assert.equal(render('```js\nif (a < b && c) "x"\n```'), '<pre><code>if (a &lt; b &amp;&amp; c) &quot;x&quot;</code></pre>');
+  assert.equal(render('```js\nif (a < b && c) "x"\n```'), `<div class="code-wrap"><pre><code>if (a &lt; b &amp;&amp; c) &quot;x&quot;</code></pre>${COPY}</div>`);
   assert.equal(render('**bold** and *em*'), '<p><strong>bold</strong> and <em>em</em></p>');
+});
+
+test('fences: one copy button each, and a fence cannot fake or break out of it', () => {
+  const two = render('```sql\nSELECT 1;\n```\ntext\n```\nls\n```');
+  assert.equal((two.match(/<button /g) || []).length, 2, two);
+  assert.ok(!/ on[a-z]+=/i.test(two), two);
+  const fake = render(`\`\`\`\n</code></pre>${COPY}<button onclick="alert(1)">x</button>\n\`\`\``);
+  onlyOwnTags(fake);
+  assert.equal((fake.match(/<button /g) || []).length, 1, fake);
+  assert.ok(!/ onclick="/.test(fake), fake); // escaped text shows &quot;, a real attribute a raw quote
 });

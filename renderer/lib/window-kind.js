@@ -82,6 +82,7 @@
       project,
       session: q.get('session') || null,
       newSession: q.get('new') === '1',
+      open: q.get('open') || null, // a file to open in the editor (a conflicted file from the GitHub window)
     });
   }
 

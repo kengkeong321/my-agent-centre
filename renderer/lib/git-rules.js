@@ -30,6 +30,9 @@
   // The operation in progress, with a squash and merge waiting for its commit as 'squash' (git keeps no
   // MERGE_HEAD for it, so main/git.js reports it apart from state).
   const opState = (info) => (info ? info.state || (info.squash ? 'squash' : null) : null);
+  // A changed file the editor can resolve: conflicted, and still on disk (a delete-side conflict has no
+  // text to merge). Not while a pull request preview stands in for the working tree.
+  const resolvable = (f, preview) => !!(f && f.conflicted && f.status !== 'D' && !preview);
 
   // The toolbar's one sync button, as GitHub Desktop: Publish repository, Publish branch, Force push, Pull,
   // Push or Fetch, with the line under it. ctx: { info (main/git.js status), busy ('fetch' | 'pull' |
@@ -134,7 +137,7 @@
 
   return {
     login, dirOf, bytes, repoName, nameBad, plural, fullName,
-    opState, syncState,
+    opState, resolvable, syncState,
     lineOn, setLines, hunkKeys, hunkToggle, hunkState,
     visibleCommits, dropZone, dropBefore,
     mergeText,

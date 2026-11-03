@@ -120,3 +120,12 @@ test('text rules: login, folder, size, names, plural, owner/name, merge preview'
   assert.deepEqual(R.mergeText({ ok: false, error: 'boom' }), ['boom']);
   assert.deepEqual(R.mergeText(null), ['Could not check the merge.']);
 });
+
+test('resolvable: only a conflicted file still on disk, outside a pull request preview', () => {
+  assert.equal(R.resolvable({ path: 'a', status: 'M', conflicted: true }), true);
+  assert.equal(R.resolvable({ path: 'a', status: 'A', conflicted: true }, null), true);
+  assert.equal(R.resolvable({ path: 'a', status: 'M', conflicted: false }), false, 'a plain change');
+  assert.equal(R.resolvable({ path: 'a', status: 'D', conflicted: true }), false, 'deleted on one side');
+  assert.equal(R.resolvable({ path: 'a', status: 'M', conflicted: true }, { number: 7 }), false, 'pull request preview');
+  assert.equal(R.resolvable(null), false);
+});

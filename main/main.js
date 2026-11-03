@@ -89,6 +89,24 @@ function showSessionWindow(key, project) {
   createWindow(v.ok ? v.path : null, { session: key });
   return { ok: true, opened: true };
 }
+// Open a repository's file in a main window's editor (a conflicted file double-clicked in the GitHub
+// window): the window on that folder comes to the front (else one on "All projects"), else a new window
+// opens on the folder. The GitHub window stays open behind it. Only files inside the folder are opened.
+// rel is relative to the repository; Explorer.within resolves it under the folder's real path.
+function openFileInMain(project, rel) {
+  if (!project) return { ok: false, error: 'The repository folder is not available.' };
+  const r = explorer.within(project, rel);
+  if (!r.ok) return r;
+  if (!r.rel) return { ok: false, error: 'Choose a file, not the repository folder.' };
+  const w = windowOn(r.root) || windowOn(null);
+  if (w) {
+    bringUp(w);
+    w.webContents.send('stage:open-file', { path: r.abs });
+    return { ok: true, focused: true };
+  }
+  createWindow(r.root, { openFile: r.abs });
+  return { ok: true, opened: true };
+}
 let tray = null;
 let quitting = false;
 let cfgInfo;
@@ -339,6 +357,7 @@ function registerIpc() {
   ipcMain.handle('agents:defined', (_e, req) => definedAgents((req || {}).project, app.getPath('home')));
   ipcMain.handle('github:open', (_e, req) => { openGithubWindow((req || {}).project); return { ok: true }; });
   ipcMain.handle('github:isOpen', () => !!(githubWin && !githubWin.isDestroyed()));
+  ipcMain.handle('github:openFile', (_e, o) => openFileInMain((o || {}).project, (o || {}).path));
 
   ipcMain.handle('chat:runtime', () => chats.runtime());
   ipcMain.handle('chat:lists', async (_e, cwd) => {
@@ -615,8 +634,9 @@ function createWindow(project = null, opts = {}) {
     // (its cascaded bounds become the restore-down size).
     maximize: !primary || b.maximized,
     primary,
-    // ?new=1 opens the folder window on its New session screen; ?session=<key> opens it on that session.
-    query: project ? { project, ...(opts.newSession ? { new: '1' } : {}), ...(opts.session ? { session: opts.session } : {}) } : null,
+    // ?new=1 opens the folder window on its New session screen; ?session=<key> opens it on that session;
+    // ?open=<file> opens that file in its editor (a conflicted file double-clicked in the GitHub window).
+    query: project ? { project, ...(opts.newSession ? { new: '1' } : {}), ...(opts.session ? { session: opts.session } : {}), ...(opts.openFile ? { open: opts.openFile } : {}) } : null,
     boundsPath,
     saveMaximized: true,
     persistIf: (x) => x === win, // a folder window just closes
@@ -628,6 +648,9 @@ function createWindow(project = null, opts = {}) {
     },
   });
   if (primary) win = w;
+  // Claim the folder now: the page reports it only once loaded (window:setProject), and a second request
+  // for the folder in that gap (a double-click, a picker choice) would otherwise open a duplicate window.
+  if (project) winProject.set(w.webContents.id, String(project));
   // The portable exe runs from a temp folder that changes every build; point a taskbar pin at the
   // portable exe itself so it keeps working after a rebuild.
   const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;

@@ -22,6 +22,8 @@ test('fromSearch: a folder window, with ?new=1 and ?session=', () => {
   assert.equal(k.project, 'C:\\repo\\app');
   assert.equal(k.newSession, true);
   assert.equal(k.session, 'vscode|abc');
+  assert.equal(k.open, null);
+  assert.equal(WindowKind.fromSearch('?project=C%3A%5Crepo&open=C%3A%5Crepo%5Ca.js').open, 'C:\\repo\\a.js');
   assert.equal(WindowKind.fromSearch('?project=C%3A%5Crepo&new=0').newSession, false);
   // An empty ?project= is no folder: that is the primary window.
   assert.equal(WindowKind.fromSearch('?project=').id, 'main');

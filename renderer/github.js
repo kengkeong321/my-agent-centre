@@ -419,11 +419,21 @@ window.GitHubTab = function install(app) {
     const s = G.sel;
     if (A.gh || G.prv || G.view === 'history' || !s || s.kind === 'stash' || !G.info) return null;
     const f = G.info.files.find((x) => x.path === s.path);
-    return f && f.conflicted && f.status !== 'D' ? f : null;
+    return GitRules.resolvable(f) ? f : null;
   }
   function ghResolveInEditor() {
     const f = ghResolvable();
     if (f) openFile(ghAbs(f.path), { pin: true, focus: true });
+  }
+  // Double-click on a conflicted file: the GitHub tab opens it in this window's editor (Resolve in
+  // editor); the GitHub window asks a main window to open it and come to the front, staying open behind.
+  async function ghOpenConflict(f) {
+    if (!A.gh) { ghSelect({ kind: 'file', path: f.path }); ghResolveInEditor(); return; }
+    try {
+      // The path stays relative: main resolves it under the repository's real path and refuses anything outside.
+      const r = await window.stage.github.openFile({ project: G.cur, path: f.path });
+      if (!r || !r.ok) ghSay((r && r.error) || 'Could not open the file in the main window.', true);
+    } catch (e) { ghSay(`Could not open the file in the main window: ${e.message}`, true); }
   }
   function ghSetFileView(v) {
     G.fileView = !!v;
@@ -811,7 +821,7 @@ window.GitHubTab = function install(app) {
         const what = GH_STATE[st] || 'Operation';
         const cont = (st === 'rebase' || st === 'cherry-pick') && !i.conflicted;
         const text = i.conflicted
-          ? `${what} in progress: ${i.conflicted} conflicted file${i.conflicted === 1 ? '' : 's'}. ${A.gh ? 'Open each one, fix the conflict markers, then right-click it and choose Mark as resolved.' : 'Select each one and choose Resolve in editor to accept the Current, Incoming or Both changes, then Mark as Resolved.'}`
+          ? `${what} in progress: ${i.conflicted} conflicted file${i.conflicted === 1 ? '' : 's'}. ${A.gh ? 'Double-click each one to open it in the main window, accept the Current, Incoming or Both changes, then right-click it and choose Mark as resolved.' : 'Double-click each one (or select it and choose Resolve in editor) to accept the Current, Incoming or Both changes, then Mark as Resolved.'}`
           : cont ? `${what} in progress. Every conflict is resolved: continue to finish.`
             : st === 'squash' ? `${what} in progress. The changes are staged: commit them to finish.` : `${what} in progress. Every conflict is resolved: commit to finish.`;
         c.replaceChildren(...[el('span', { class: 'grow', text }),
@@ -838,6 +848,7 @@ window.GitHubTab = function install(app) {
       class: `gh-file${o.selected ? ' sel' : ''}${f.conflicted ? ' conflict' : ''}`, role: 'option', 'aria-selected': String(!!o.selected), 'data-path': f.path,
       title: `${f.oldPath ? `${f.oldPath} → ${f.path}` : f.path} · ${GH_ST[f.status] || f.status}`,
       onclick: (e) => { if (!e.target.closest('input')) o.onSelect(); },
+      ondblclick: o.onOpen ? (e) => { if (!e.target.closest('input')) o.onOpen(); } : null,
       oncontextmenu: o.menu ? (e) => { e.preventDefault(); e.stopPropagation(); o.onSelect(); o.menu(e); } : null,
     },
     o.checkbox ? ghFileCheck(f, merging) : null,
@@ -876,12 +887,13 @@ window.GitHubTab = function install(app) {
     all.checked = files.length > 0 && n === files.length && !part;
     all.indeterminate = (n > 0 && n < files.length) || part;
     all.disabled = !files.length || merging || !!G.busy;
-    const sig = JSON.stringify([files.map((f) => [f.path, f.oldPath, f.status, f.conflicted]), [...G.unchecked], [...G.lines.keys()], G.sel, i && i.stash, merging, !!G.busy]);
+    const sig = JSON.stringify([files.map((f) => [f.path, f.oldPath, f.status, f.conflicted]), [...G.unchecked], [...G.lines.keys()], G.sel, i && i.stash, merging, !!G.busy, !!G.prv]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     const rows = files.map((f) => ghFileRow(f, {
       checkbox: true, selected: !!(G.sel && G.sel.kind === 'file' && G.sel.path === f.path),
       onSelect: () => ghSelect({ kind: 'file', path: f.path }), menu: (e) => ghFileMenu(e, f),
+      onOpen: GitRules.resolvable(f, G.prv) ? () => ghOpenConflict(f) : null,
     }));
     if (i && i.stash) {
       const on = !!(G.sel && G.sel.kind === 'stash');

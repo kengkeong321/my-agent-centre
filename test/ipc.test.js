@@ -185,14 +185,18 @@ test('preload exposes every forwarded channel, and only channels main registers'
   assert.deepEqual(fromPreload, [...fwd].sort());
 });
 
-test('window.stage keeps its shape: 149 calls, 28 subscriptions, attach.pathOf local', () => {
+test('window.stage keeps its shape: 151 calls, 30 subscriptions, attach.pathOf local', () => {
   const tree = stageTree();
   const leaves = Object.values(tree);
-  assert.equal(leaves.filter((x) => x && x.kind === 'invoke').length, 149);
-  assert.equal(leaves.filter((x) => x && x.kind === 'on').length, 28);
+  assert.equal(leaves.filter((x) => x && x.kind === 'invoke').length, 151);
+  assert.equal(leaves.filter((x) => x && x.kind === 'on').length, 30);
   assert.equal(tree['attach.pathOf'], null);
   assert.deepEqual(tree['git.undo'], { kind: 'invoke', ch: 'git:undo' });
   assert.deepEqual(tree['terminal.create'], { kind: 'invoke', ch: 'term:create' });
+  assert.deepEqual(tree['github.isOpen'], { kind: 'invoke', ch: 'github:isOpen' });
+  assert.deepEqual(tree['github.onState'], { kind: 'on', ch: 'github:state' });
+  assert.deepEqual(tree['github.openFile'], { kind: 'invoke', ch: 'github:openFile' });
+  assert.deepEqual(tree.onOpenFile, { kind: 'on', ch: 'stage:open-file' });
   assert.deepEqual(tree['github.localMap'], { kind: 'invoke', ch: 'github:localMap' });
 });
 

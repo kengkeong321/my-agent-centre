@@ -61,7 +61,9 @@ contextBridge.exposeInMainWorld('stage', {
     onShow: on('github:show'),
     isOpen: call('github:isOpen'), // is the GitHub window open (the activity bar marks its icon)
     onState: on('github:state'),
+    openFile: call('github:openFile'), // a conflicted file, opened in a main window's editor
   },
+  onOpenFile: on('stage:open-file'), // main windows: open this file in the editor
   folders: {
     pick: call('folders:pick'),
     validate: call('folders:validate'),
