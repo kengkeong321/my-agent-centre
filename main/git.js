@@ -580,20 +580,24 @@ class Git {
   }
 
   // Commits to pull / push for many repositories, from the last fetch (no network), for the repository menu.
-  // → { ok, map: { [path]: { behind, ahead } } }; a path with no upstream or no repository is left out.
+  // → { ok, map: { [path]: { behind, ahead, changed, stashed } } }; a path with no upstream, no changes and
+  // no stash, or no repository, is left out.
   async aheadBehind(paths) {
     const map = {};
     await Promise.all((Array.isArray(paths) ? paths : []).filter(Boolean).map(async (p) => {
       try {
         if (!fs.statSync(p).isDirectory()) return;
         // changed: uncommitted changes (untracked files count, ignored ones do not), for the menu's blue dot.
-        const [r, s] = await Promise.all([
+        // stashed: at least one stash, for the menu's orange dot.
+        const [r, s, st] = await Promise.all([
           this.run(p, ['rev-list', '--left-right', '--count', '@{upstream}...HEAD']),
           this.run(p, ['status', '--porcelain', '--untracked-files=normal']),
+          this.run(p, ['rev-parse', '--verify', '-q', 'refs/stash']),
         ]);
         const m = r.code === 0 && /^(\d+)\s+(\d+)/.exec(r.stdout.trim());
         const changed = s.code === 0 && s.stdout.trim() !== '';
-        if (m || changed) map[p] = { behind: m ? Number(m[1]) : 0, ahead: m ? Number(m[2]) : 0, changed };
+        const stashed = st.code === 0 && st.stdout.trim() !== '';
+        if (m || changed || stashed) map[p] = { behind: m ? Number(m[1]) : 0, ahead: m ? Number(m[2]) : 0, changed, stashed };
       } catch { /* missing folder */ }
     }));
     return { ok: true, map };

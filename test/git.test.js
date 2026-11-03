@@ -355,14 +355,17 @@ test('pull many fast-forwards clean clones and skips the rest', { skip: !hasGit(
     fs.writeFileSync(p('branch/new.txt'), 'untracked\n');
     fs.writeFileSync(p('current/ignored.txt'), 'x\n');
     fs.writeFileSync(p('current/.git/info/exclude'), 'ignored.txt\n');
+    // ...and a stash (the menu's orange dot), with the stashed change gone from the working tree.
+    fs.writeFileSync(p('ff/stashed.txt'), 'stashed\n');
+    at(p('ff'))('stash', 'push', '-q', '--include-untracked');
     const ab = await g.aheadBehind([p('dirty'), p('current'), p('branch'), p('diverged'), p('ff'), p('plain')]);
     assert.ok(ab.ok);
     assert.deepEqual(ab.map, {
-      [p('dirty')]: { behind: 0, ahead: 0, changed: true }, // skipped before its fetch, so not behind yet
-      [p('current')]: { behind: 0, ahead: 0, changed: false }, // an ignored file is not a change
-      [p('branch')]: { behind: 0, ahead: 0, changed: true }, // no upstream, but an untracked file
-      [p('diverged')]: { behind: 2, ahead: 1, changed: false },
-      [p('ff')]: { behind: 0, ahead: 0, changed: false },
+      [p('dirty')]: { behind: 0, ahead: 0, changed: true, stashed: false }, // skipped before its fetch, so not behind yet
+      [p('current')]: { behind: 0, ahead: 0, changed: false, stashed: false }, // an ignored file is not a change
+      [p('branch')]: { behind: 0, ahead: 0, changed: true, stashed: false }, // no upstream, but an untracked file
+      [p('diverged')]: { behind: 2, ahead: 1, changed: false, stashed: false },
+      [p('ff')]: { behind: 0, ahead: 0, changed: false, stashed: true },
     });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

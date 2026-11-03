@@ -1307,6 +1307,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-docked .gh-repo .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gh-repo .gh-counts { flex-shrink: 0; font-size: 11px; }
 .gh-repo .gh-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: #2f81f7; margin: 0 2px; }
+.gh-repo .gh-dot.stash { background: var(--warn); }
 .gh-br .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gh-br .sub { flex-shrink: 0; }
 .gh-br-ic { width: 14px; color: var(--ok); flex-shrink: 0; }

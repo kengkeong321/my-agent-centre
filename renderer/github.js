@@ -1241,6 +1241,12 @@ window.GitHubTab = function install(app) {
     const on = cur ? G.info.files.length > 0 : !!(GAB[normPath(p)] && GAB[normPath(p)].changed);
     return on ? el('span', { class: 'gh-dot', title: 'Uncommitted changes', 'aria-label': 'Uncommitted changes' }) : null;
   }
+  // The orange dot on a repository row with at least one stash, or null. Sits after the blue dot.
+  function ghStashDot(p) {
+    const cur = G.info && normPath(p) === normPath(G.cur);
+    const on = cur ? G.info.stash > 0 : !!(GAB[normPath(p)] && GAB[normPath(p)].stashed);
+    return on ? el('span', { class: 'gh-dot stash', title: 'Stashed changes', 'aria-label': 'Stashed changes' }) : null;
+  }
   // The ↓ / ↑ pill on a repository row, or null when it is in step with its upstream.
   function ghAb(p) {
     const cur = G.info && normPath(p) === normPath(G.cur);
@@ -1288,7 +1294,7 @@ window.GitHubTab = function install(app) {
       el('span', { class: `ic ${ghPrivate(p) ? 'lock' : 'repo'}` }),
       el('span', { class: 'grow', text: baseName(p) }),
       tag === 'explorer' ? el('span', { class: 'tag', text: 'Explorer folder' }) : null,
-      ghAb(p), ghDot(p),
+      ghAb(p), ghDot(p), ghStashDot(p),
       removable ? el('span', { class: 'gh-x', role: 'button', title: 'Remove from this list', 'aria-label': `Remove ${baseName(p)} from this list`, onclick: (e) => { e.stopPropagation(); ghForget(p); draw(); }, text: '×' }) : null);
       const match = (p) => !q || p.toLowerCase().includes(q);
       if (auto && match(auto)) { rows.push(el('div', { class: 'menu-section', text: 'Explorer folder' }), row(auto, 'explorer', false)); seen.add(normPath(auto)); }
@@ -1375,7 +1381,7 @@ window.GitHubTab = function install(app) {
           onclick: () => { closeCtx(); ghSetRepo(local); },
         },
         el('span', { class: `ic ${r.private ? 'lock' : 'repo'}`, 'aria-label': r.private ? 'Private' : 'Public' }),
-        el('span', { class: 'grow', text: r.name }), ghAb(local), ghDot(local)));
+        el('span', { class: 'grow', text: r.name }), ghAb(local), ghDot(local), ghStashDot(local)));
       }
     }
     return out;
