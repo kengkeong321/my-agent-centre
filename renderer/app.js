@@ -1264,22 +1264,33 @@
       btn.textContent = 'Copied ✓';
       setTimeout(() => { btn.textContent = was; }, 1400);
     };
-    const cards = [...list].reverse().map((e, i) => {
-      const n = (e.sql.match(/;\s*$/gm) || []).length || 1;
-      const b = el('button', { class: 'btn sm', onclick: () => copy(b, e.sql) }, 'Copy');
+    // One card per run: neighbouring blocks from the same agent in the same second (the time the card
+    // shows), kept in the order Claude wrote them. Without a time, blocks of one reply share a card.
+    const runs = [];
+    for (const e of list) {
+      const t = e.ts ? Math.floor(new Date(e.ts).getTime() / 1000) : NaN;
+      const key = `${e.agent}|${Number.isFinite(t) ? t : String(e.id).replace(/\|[^|]*$/, '')}`;
+      const last = runs[runs.length - 1];
+      if (last && last.key === key) last.blocks.push(e);
+      else runs.push({ key, agent: e.agent, ts: e.ts, blocks: [e] });
+    }
+    const cards = [...runs].reverse().map((r, i) => {
+      const sql = r.blocks.map((e) => e.sql).join('\n\n');
+      const n = r.blocks.reduce((sum, e) => sum + ((e.sql.match(/;\s*$/gm) || []).length || 1), 0);
+      const b = el('button', { class: 'btn sm', onclick: () => copy(b, sql) }, 'Copy');
       return el('section', { class: 'sql-card' },
         el('header', {},
-          el('span', { class: `pill${i === 0 ? ' approved' : ''}`, text: i === 0 ? 'Latest' : `#${list.length - i}` }),
-          el('span', { class: 'who', text: e.agent }),
-          e.ts ? el('span', { text: new Date(e.ts).toLocaleString() }) : null,
+          el('span', { class: `pill${i === 0 ? ' approved' : ''}`, text: i === 0 ? 'Latest' : `#${runs.length - i}` }),
+          el('span', { class: 'who', text: r.agent }),
+          r.ts ? el('span', { text: new Date(r.ts).toLocaleString() }) : null,
           el('span', { text: `${n} statement${n > 1 ? 's' : ''}` }),
           el('span', { class: 'grow' }), b),
-        sqlNode(e.sql));
+        sqlNode(sql));
     });
     const all = el('button', { class: 'btn sm', onclick: () => copy(all, list.map((e) => e.sql).join('\n\n')) }, 'Copy all');
     const page = el('div', { class: 'plan-page sql-page' },
       el('header', { class: 'plan-head' },
-        el('div', { class: 'plan-meta' }, el('span', { class: 'pill', text: `${list.length} block${list.length > 1 ? 's' : ''}` }), el('span', { class: 'grow' }), all),
+        el('div', { class: 'plan-meta' }, el('span', { class: 'pill', text: `${runs.length} run${runs.length > 1 ? 's' : ''}` }), el('span', { class: 'grow' }), all),
         el('h1', { text: 'SQL in this chat' }),
         el('div', { class: 'plan-path', text: 'Every sql block Claude wrote in this session, newest first. Copy it into MySQL Workbench to run it — this app never runs SQL.' })),
       el('div', { class: 'sql-list' }, cards));
@@ -2719,6 +2730,8 @@
       if (!r.ok) setStatus(`Could not load models and commands: ${r.error}`, true);
       const t = listsTarget();
       if (t && normPath(t.cwd) === k) fillPickers(t);
+      // A `/word` typed while the list was loading: show the menu now.
+      if (C.ui && document.activeElement === C.ui.ta) updateSlash();
     });
   }
 
@@ -3175,7 +3188,9 @@
     // The `/word` at the caret, anywhere in the text (lib/chat-rules.js); a selection never opens it.
     const tok = u.ta.selectionStart === u.ta.selectionEnd ? ChatRules.slashToken(u.ta.value, u.ta.selectionStart) : null;
     if (!tok) { closeSlash(); return; }
-    const lt = chatTarget() || listsTarget();
+    // Same folder the model menu uses: a new chat has no chatTarget() yet, so fall back to the folder.
+    const lt = listsTarget();
+    if (lt && lt.cwd && !C.lists.get(normPath(lt.cwd))) ensureLists(lt.cwd);
     if (!C.slash && lt && lt.cwd) {
       const have = C.lists.get(normPath(lt.cwd));
       if (have && !have.loading && Date.now() - have.at > 300000) {
@@ -3185,7 +3200,7 @@
     }
     const q = tok.query.toLowerCase();
     // Pop-up commands are listed too (headless Claude doesn't report them), tagged "opens panel".
-    const known = listsFor(chatTarget()).commands.filter((c) => !POPUP_CMDS[c.name] && c.name !== 'model');
+    const known = listsFor(lt).commands.filter((c) => !POPUP_CMDS[c.name] && c.name !== 'model');
     const panels = [...Object.entries(POPUP_CMDS).map(([n, d]) => ({ name: n, description: d.desc, popup: true })),
       { name: 'model', description: 'Pick the model for this chat', popup: true },
       { name: 'reload-commands', description: 'Re-read commands, skills and plugins (after installing one or a Claude update)', local: 'reload' }];
