@@ -12,7 +12,7 @@ test('modes: Shift+Tab steps in menu order and wraps; a new chat starts in Auto'
   assert.equal(R.nextMode('something-else'), 'default');
   assert.equal(R.modeLabel('plan'), 'Plan');
   assert.equal(R.modeLabel('nope'), 'Manual');
-  assert.equal(R.NEW_CHAT_MODE, 'bypassPermissions');
+  assert.equal(R.NEW_CHAT_MODE, 'default');
   assert.equal(R.effortName('xhigh'), 'Extra high');
   assert.equal(R.effortName('turbo'), 'Turbo');
   assert.equal(R.capital(''), '');

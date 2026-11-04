@@ -188,6 +188,7 @@
     a.detail = ev.detail || '';
     a.tool = ev.tool || null;
     a.ts = ev.ts;
+    if (typeof ev.pending === 'number') a.pending = ev.pending; // background tasks at the main agent's turn end
     if (changed || !a.since) a.since = ev.ts;
     if (changed) {
       a.history.push({ state: ev.state, ts: ev.ts, detail: a.detail });
@@ -1871,7 +1872,7 @@
   // being started; selectWhenSeen: session to select once the watcher reports it; pendingMode:
   // { key, mode } picked on a target that has no live chat yet, so the next render keeps it.
   const C = {
-    runtime: null, runtimeAt: 0, lists: new Map(), chats: new Map(), asks: new Map(), drafts: new Map(), files: new Map(),
+    runtime: null, runtimeAt: 0, lists: new Map(), chats: new Map(), asks: new Map(), drafts: new Map(), files: new Map(), queued: [],
     newFor: null, newChat: null, newView: null, selectWhenSeen: null, slash: null, ui: null, pendingMode: null,
   };
   const pendingModeFor = (t) => (C.pendingMode && t && C.pendingMode.key === t.key ? C.pendingMode.mode : null);
@@ -2014,7 +2015,8 @@
 
   // How sending behaves for a target: 'app' — this app runs the chat, or the session is idle, so the
   // message goes through the SDK; 'vscode' — VS Code is busy in it, so the message is handed to VS Code;
-  // 'locked' — a terminal is busy in it and nothing can reach that process.
+  // 'queue' — a terminal or another app is mid-turn and nothing can reach that process, so the message
+  // waits for the turn to end (main/send-queue.js); 'locked' — something is busy in a folderless session.
   function composeMode(t) { return SessionModel.composeMode(sm(Date.now()), t, !!(t && t.s && liveChat(t))); }
 
   function composerUi() {
@@ -2026,6 +2028,7 @@
       el('span', { class: 'spin', 'aria-hidden': 'true' }), el('span', { text: 'Claude is working…' }),
       el('span', { class: 'grow' }),
       el('button', { class: 'link', title: 'Stop (Esc)', onclick: () => stopChat() }, 'Stop'));
+    u.queued = el('div', { class: 'queued', hidden: true });
     u.note = el('div', { class: 'note', hidden: true });
     u.flash = el('div', { class: 'flash', hidden: true, role: 'alert' });
     u.menu = el('div', { class: 'slash-menu', hidden: true, role: 'listbox' });
@@ -2060,7 +2063,7 @@
     u.card = el('div', { class: 'card' }, u.menu, u.files, el('div', { class: 'ta-row' }, u.ta, u.mic),
       el('div', { class: 'bar' }, u.attach, u.slash, u.busy, u.clock, u.agents, u.modelPill, el('span', { class: 'grow' }), u.modePill, u.send),
       u.model, u.effort, u.mode, u.picker);
-    u.root = el('div', { class: 'composer' }, u.asks, u.other, u.note, u.flash, u.card,
+    u.root = el('div', { class: 'composer' }, u.asks, u.other, u.queued, u.note, u.flash, u.card,
       el('div', { class: 'foot' }, u.status, u.runtime));
 
     u.ta.addEventListener('input', () => {
@@ -2336,7 +2339,7 @@
     if (held) setText(u.note, 'Claude is waiting for your answer above.');
     else if (mode === 'vscode') setText(u.note, 'VS Code is working in this session — sending opens it there with your message.');
     else if (noCwd) setText(u.note, 'This session has no folder, so it can’t be continued here.');
-    else if (mode === 'locked') setText(u.note, `${t.s.source === 'cli' ? 'A terminal' : 'Another app'} is working in this session — reply here once it's idle.`);
+    else if (mode === 'queue') setText(u.note, `${t.s.source === 'cli' ? 'A terminal' : 'Another app'} is working in this session — your message sends when its turn ends.`);
     u.ta.placeholder = mode === 'vscode' ? 'Message for VS Code…' : 'Ctrl+L to focus or unfocus Claude';
     if (u.busy.hidden !== !busy) u.busy.hidden = !busy;
     let icon = '↑';
@@ -2344,6 +2347,7 @@
     if (busy && empty) { icon = '■'; label = 'Stop (Esc)'; }
     else if (busy) label = 'Queue — runs after the current turn (Enter)';
     else if (mode === 'vscode') label = 'Send to VS Code (Enter)';
+    else if (mode === 'queue') label = 'Queue — sends when that turn ends (Enter)';
     setText(u.send, icon);
     u.send.title = label;
     u.send.setAttribute('aria-label', label);
@@ -2352,11 +2356,55 @@
     toggle(u.root, 'busy', busy);
     paintMode();
     paintAgentsPill();
+    renderQueued(t);
     if (t && !t.sessionId && C.newView && C.newView._hint) {
       setText(C.newView._hint, C.newChat
         ? 'Claude is working on your first message — the session opens here once its transcript appears.'
         : 'Type the first message below. / lists commands and skills.');
     }
+  }
+
+  // ── Queued messages: waiting for another process's turn to end. The main process owns them and tells
+  // every window when they change (main/send-queue.js); this draws the current session's.
+  const queuedFor = (sessionId) => C.queued.filter((q) => q.sessionId === sessionId);
+
+  function onQueue(list) {
+    C.queued = Array.isArray(list) ? list : [];
+    updateComposer();
+  }
+
+  function queueCall(call) {
+    call.then((r) => { if (r && !r.ok && r.error) setStatus(r.error, true); }).catch((e) => setStatus(e.message, true));
+  }
+
+  // Called on every tick through updateComposer, so it redraws only when the list changed.
+  function renderQueued(t) {
+    const u = C.ui;
+    const list = t && t.sessionId ? queuedFor(t.sessionId) : [];
+    const sig = JSON.stringify(list.map((q) => [q.id, q.error || '', !!q.sending]));
+    if (sig === u.queuedSig) return;
+    u.queuedSig = sig;
+    u.queued.hidden = !list.length;
+    if (!list.length) { u.queued.replaceChildren(); return; }
+    const sendNow = el('button', {
+      class: 'link',
+      title: 'Send now — this starts a second Claude process on this session while the other run may still be working.',
+      onclick: () => queueCall(window.stage.chat.queueSendNow({ sessionId: t.sessionId })),
+    }, 'Send now');
+    sendNow.disabled = list.some((q) => q.sending);
+    u.queued.replaceChildren(
+      el('div', { class: 'queued-head' }, el('span', { text: `Queued (${list.length})` }), el('span', { class: 'grow' }), sendNow),
+      ...list.map((q) => {
+        const n = (q.attachments || []).length;
+        const cancel = el('button', { class: 'link', title: 'Remove this message from the queue', onclick: () => queueCall(window.stage.chat.queueCancel({ id: q.id })) }, 'Cancel');
+        cancel.disabled = !!q.sending;
+        return el('div', { class: 'queued-row' },
+          el('div', { class: 'queued-line' },
+            el('span', { class: 'queued-text', title: q.prompt, text: q.prompt || 'Attached files' }),
+            n ? el('span', { class: 'queued-files', text: `${n} ${n === 1 ? 'file' : 'files'}` }) : null,
+            cancel),
+          q.error ? el('div', { class: 'queued-err', text: q.error }) : null);
+      }));
   }
 
   // ── Attachments: chips above the text box, kept per session like drafts. A file on disk is used
@@ -2912,7 +2960,12 @@
     u.sending = true;
     updateComposer();
     let r;
-    if (mode === 'vscode') {
+    // While a session has queued messages a new one joins them, so it never overtakes them.
+    if (mode === 'queue' || (t.sessionId && queuedFor(t.sessionId).length)) {
+      const attachments = files.map(({ path, name: n, type, size }) => ({ path, name: n, type, size }));
+      r = await window.stage.chat.queueAdd({ sessionId: t.sessionId, cwd: t.cwd, prompt: text, attachments, ...chatOpts() });
+      if (r && r.ok) r.queued = true;
+    } else if (mode === 'vscode') {
       setStatus('Opening VS Code…');
       // VS Code's input only takes text, so attachments travel as their paths.
       const paths = files.length ? `\n\nAttached files:\n${files.map((a) => `- ${a.path}`).join('\n')}` : '';
@@ -2929,6 +2982,7 @@
     C.drafts.delete(t.key);
     dropFiles(t.key);
     renderFiles();
+    if (r.queued) { setStatus(''); updateComposer(); return; }
     if (r.handedOff) {
       setStatus('Sent to VS Code — if it is still in the input box there, press Enter.');
       updateComposer();
@@ -6311,6 +6365,8 @@
     let ready = false;
     window.stage.onEvents((batch) => { if (ready) batch.forEach(handle); else early.push(...batch); });
     window.stage.chat.onEvent(onChatEvent);
+    window.stage.chat.onQueue(onQueue);
+    window.stage.chat.queueList().then(onQueue).catch(() => {});
     window.stage.chat.onPermission(onPermission);
     window.stage.chat.onPermissionDone(onPermissionDone);
     window.stage.chat.onAutoAllowed(onAutoAllowed);

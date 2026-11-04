@@ -339,6 +339,14 @@ class Watcher extends EventEmitter {
     return true;
   }
 
+  // Dormant -> live for a session named by id. Its tail is replayed like any new transcript.
+  promoteSession(sessionId) {
+    for (const [file, d] of this.dormant) {
+      if (d.ctx.sessionId === sessionId && d.ctx.agentId === 'main') return this.promote(file);
+    }
+    return Promise.resolve(false);
+  }
+
   addDormant(file, ctx, st) {
     const d = { file, ctx, size: st.size, mtimeMs: st.mtimeMs, live: null, ready: false };
     this.dormant.set(file, d);

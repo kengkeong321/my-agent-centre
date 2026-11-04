@@ -567,7 +567,7 @@ window.GitHubTab = function install(app) {
       const arr = side === 'a' ? d.ha : d.hb;
       const no = side === 'a' ? l.o : l.n;
       const html = arr && no != null ? arr[no - 1] : null;
-      if (html != null) c.innerHTML = html; else c.textContent = l.text.replace(/\r$/, '');
+      if (html != null && GitRules.isColorLine(html)) c.innerHTML = html; else c.textContent = l.text.replace(/\r$/, '');
       if (l.noEol) c.append(el('span', { class: 'gh-noeol', title: 'No newline at end of file', text: '⊘' }));
       return c;
     };

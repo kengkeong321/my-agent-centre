@@ -190,13 +190,26 @@
     return out;
   }
 
+  // Is the main agent's turn still running, by the transcript alone? A quiet tool draws as idle (display)
+  // but its turn is open. Past staleMinutes the run counts as dead, so an old session never queues forever.
+  // A turn end with background tasks still running is not the end (main/notify.js, main/send-queue.js).
+  function turnOpen(ctx, s) {
+    const a = s.agents.get('main');
+    if (!a || (a.state === 'done' && !(a.pending > 0))) return false;
+    return ctx.now - a.ts <= (ctx.cfg.ui.staleMinutes || 30) * 60000;
+  }
+
   // How sending behaves for a target ({ key, sessionId, s }): 'app' — this app runs the chat
   // (hasLiveChat), or the session is idle, so the message goes through the SDK; 'vscode' — VS Code is
-  // busy in it, so the message is handed to VS Code; 'locked' — a terminal is busy in it.
+  // busy in it, so the message is handed to VS Code; 'queue' — a terminal or another app is in the middle
+  // of a turn, so the message waits for that turn to end (main/send-queue.js); 'locked' — something is
+  // busy in a session with no folder, which can't be continued here.
   function composeMode(ctx, t, hasLiveChat) {
     if (!t || !t.s || hasLiveChat) return 'app';
-    if (rawStatus(ctx, t.s) === 'idle' && !pendingFor(ctx.asks, t.sessionId)) return 'app';
-    return t.s.source === 'vscode' && t.s.project ? 'vscode' : 'locked';
+    const idle = rawStatus(ctx, t.s) === 'idle' && !pendingFor(ctx.asks, t.sessionId);
+    if (!t.s.project) return idle ? 'app' : 'locked';
+    if (t.s.source === 'vscode') return idle ? 'app' : 'vscode';
+    return idle && !turnOpen(ctx, t.s) ? 'app' : 'queue';
   }
 
   // Folders that sessions ran in, most recently active first, without skipFolder: [{ path, ts, name }].
@@ -246,7 +259,7 @@
 
   return {
     isActiveState, pendingFor, heldFor, upsertSession, display, nextChange, rawStatus, isMarkedInactive, sessionStatus,
-    inProject, visibleSessions, composeMode, recentFolders, shellFromSaved,
+    inProject, visibleSessions, turnOpen, composeMode, recentFolders, shellFromSaved,
     SESSION_FIELDS, sessionKey, mergeSessionFacts, hubSession,
   };
 });

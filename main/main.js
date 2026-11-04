@@ -1,6 +1,6 @@
 // Claude Dev Tool — Electron main process: window, IPC, and the event hub that forwards
 // what the transcript watcher sees to the page.
-const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, clipboard, net, screen } = require('electron');
+const { app, BrowserWindow, ipcMain: rawIpcMain, shell, Tray, Menu, nativeImage, clipboard, net, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { loadConfig } = require('./config');
@@ -14,6 +14,7 @@ const { Updates } = require('./updates');
 const { SelfUpdate } = require('./selfupdate');
 const { VsCode, openSession } = require('./vscode');
 const { Attachments } = require('./attachments');
+const { SendQueue } = require('./send-queue');
 const { Notifier } = require('./notify');
 const { Explorer } = require('./explorer');
 const { Search } = require('./search');
@@ -25,11 +26,18 @@ const { GithubRepos } = require('./github-repos');
 const { Usage } = require('./usage');
 const { McpLive } = require('./mcp-live');
 const { definedAgents } = require('./defined-agents');
-const { forward } = require('./ipc');
+const { forward, guardIpc } = require('./ipc');
 const { Lifecycle } = require('./lifecycle');
 const orphans = require('./orphans');
 const Paths = require('../renderer/lib/paths'); // folder identity, shared with the page
 const SessionModel = require('../renderer/lib/session-model'); // how an event merges into its session, shared with the page
+
+// The CAS_* variables are dev aids (one runs a script in the page). An installed copy drops them, so
+// nothing that can set this process's environment can drive it, and its child processes never see them.
+if (app.isPackaged) for (const k of Object.keys(process.env)) if (/^CAS_/i.test(k)) delete process.env[k];
+
+// Every channel below answers only this app's own page (main/ipc.js).
+const ipcMain = guardIpc(rawIpcMain, path.join(__dirname, '..', 'renderer', 'index.html'));
 
 // The app used to be called Claude Agent Stage. Its data folder moves once to the new name:
 // renamed when nothing holds it, copied when an old copy still runs. The copy skips the instance
@@ -179,6 +187,14 @@ const notifier = new Notifier({
 watcher.on('event', (ev) => notifier.onWatcherEvent(ev));
 
 const chats = new Chats({ getConfig: () => config });
+// Messages waiting for another process's turn to end (main/send-queue.js). It follows the watcher from the
+// first event, so the transcript tails replayed at start-up say whether a turn ended while the app was closed.
+const sendQueue = new SendQueue({ file: path.join(USER_DIR, 'send-queue.json'), send: (req) => chats.send(req) });
+watcher.on('event', (ev) => {
+  sendQueue.onWatcherEvent(ev);
+  // Quiet too long to be tailed: read its tail, or a queued message would never learn the turn's end.
+  if (ev.kind === 'session' && ev.dormant && sendQueue.has(ev.sessionId)) watcher.promoteSession(ev.sessionId);
+});
 const flutter = new Flutter();
 const mirror = new Mirror();
 const updates = new Updates();
@@ -226,6 +242,7 @@ life.add('chats', chats, {
   stop: (x) => x.closeAll(),
   events: { chat: 'chat:event', permission: 'chat:permission', 'permission-done': 'chat:permission-done', 'auto-allowed': 'chat:auto-allowed' },
 });
+life.add('sendQueue', sendQueue, { stop: (x) => x.stop(), events: { changed: 'chat:queue' } });
 life.add('flutter', flutter, {
   stop: (x) => x.stopAll(),
   events: { output: 'flutter:output', state: 'flutter:state', 'devices-changed': 'flutter:devicesChanged' },
@@ -367,6 +384,10 @@ function registerIpc() {
   ipcMain.handle('chat:send', async (_e, req) => {
     try { return await chats.send(req || {}); } catch (e) { return { ok: false, error: e.message }; }
   });
+  ipcMain.handle('chat:queueAdd', (_e, req) => sendQueue.add(req || {}));
+  ipcMain.handle('chat:queueCancel', (_e, req) => sendQueue.cancel((req || {}).id));
+  ipcMain.handle('chat:queueSendNow', (_e, req) => sendQueue.sendNow((req || {}).sessionId));
+  ipcMain.handle('chat:queueList', () => sendQueue.list());
   ipcMain.handle('chat:options', (_e, req) => chats.setOptions(req || {}));
   ipcMain.handle('chat:interrupt', (_e, req) => chats.interrupt(req || {}));
   ipcMain.handle('chat:reply', (_e, req) => chats.reply(req || {}));
@@ -820,7 +841,7 @@ if (!app.requestSingleInstanceLock()) {
   // stops, after these. A failing stop is logged and the rest go on.
   app.on('before-quit', () => {
     quitting = true;
-    life.stopAll(['watcher', 'explorerWatchers', 'bridge', 'chats', 'flutter', 'terminals', 'mirror', 'updates', 'selfUpdate', 'vscode', 'usage', 'mcpLive']);
+    life.stopAll(['sendQueue', 'watcher', 'explorerWatchers', 'bridge', 'chats', 'flutter', 'terminals', 'mirror', 'updates', 'selfUpdate', 'vscode', 'usage', 'mcpLive']);
   });
   app.on('window-all-closed', () => app.quit());
 }

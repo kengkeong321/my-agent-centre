@@ -14,6 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
 const { sigOf } = require('./interpret');
 const { planAutoAllow, approvalsConfig } = require('./approvals');
@@ -26,6 +27,8 @@ const LEGACY_ASK_PATH = '/claude-agent-stage/ask';
 const BODY_MAX = 4 * 1024 * 1024;
 const DEFAULTS = { port: 47811, hosts: ['vscode', 'cli'], holdSeconds: 0, hookTimeoutSeconds: 3600, keepAliveMs: 20000 };
 const STATUS_MESSAGE = 'Waiting for your answer in Claude Dev Tool';
+// Prompts held at once. Past this a prompt goes back to its host, so a flood of posts cannot pile up cards.
+const MAX_HOLDS = 200;
 
 // CLAUDE_CODE_ENTRYPOINT as the hook forwards it: claude-vscode, cli, sdk-ts, sdk-cli, …
 function hostOf(entrypoint) {
@@ -34,6 +37,15 @@ function hostOf(entrypoint) {
   if (e === 'cli') return 'cli';
   if (e.startsWith('sdk')) return 'sdk';
   return 'other';
+}
+
+// bridge.json holds the bearer token. A new file takes its folder's ACL, which can list other local accounts,
+// so it is limited to this user. settings.json holds the same token but keeps its ACL: Claude Code must read it.
+function ownerOnly(file) {
+  try {
+    if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
+    else execFileSync('icacls', [file, '/inheritance:r', '/grant:r', os.userInfo().username + ':F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+  } catch { /* non-fatal: the file keeps the access it had */ }
 }
 
 function end(res, code, body) {
@@ -93,6 +105,7 @@ class Bridge extends EventEmitter {
     }
     if (!this.port && !this.error) this.error = `Ports ${want}–${want + 9} are all in use.`;
     this.saveState();
+    ownerOnly(this.statePath);
     // An installed hook that names another port or an older token is rewritten.
     if (this.port) {
       const s = this.status();
@@ -104,9 +117,10 @@ class Bridge extends EventEmitter {
   listen(port) {
     return new Promise((resolve, reject) => {
       const srv = http.createServer((req, res) => this.handle(req, res));
-      // Held responses must never be cut by the server itself.
-      srv.requestTimeout = 0;
-      srv.headersTimeout = 0;
+      // A held response must never be cut by the server itself (timeout 0). The other two only bound how long
+      // a client takes to send its request, which ends before the hold begins.
+      srv.requestTimeout = 60 * 1000;
+      srv.headersTimeout = 15 * 1000;
       srv.timeout = 0;
       srv.on('error', reject);
       srv.listen(port, '127.0.0.1', () => {
@@ -200,6 +214,7 @@ class Bridge extends EventEmitter {
     }
     // The same prompt posted again (the host retried) replaces the one still held.
     for (const [old] of this.approvals.bridgeAsks(sessionId, [sigOf(tool, input)])) this.release(old);
+    if (this.holds.size >= MAX_HOLDS) return none();
     const hold = { res, done: false, timers: [] };
     const suggestions = Array.isArray(p.permission_suggestions) ? p.permission_suggestions.filter((s) => s && typeof s.type === 'string') : [];
     const reqId = this.approvals.hold({
@@ -376,4 +391,4 @@ class Bridge extends EventEmitter {
 }
 // ─────────────────────────────────────────────────────────
 
-module.exports = { Bridge, hostOf, ASK_PATH };
+module.exports = { Bridge, hostOf, ownerOnly, ASK_PATH, MAX_HOLDS };

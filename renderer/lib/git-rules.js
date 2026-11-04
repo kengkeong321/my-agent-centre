@@ -135,8 +135,14 @@
   }
   // ─────────────────────────────────────────────────────────
 
+  // A line of Monaco colorize() output goes into innerHTML only when its markup is nothing but spans: the
+  // file's text must be escaped and no other tag present. Anything else is shown as plain text.
+  function isColorLine(html) {
+    return !/[<>]/.test(String(html).replace(/<span(?: (?:class|style)="[^"<>]*")*>|<\/span>/g, ''));
+  }
+
   return {
-    login, dirOf, bytes, repoName, nameBad, plural, fullName,
+    login, dirOf, bytes, repoName, nameBad, plural, fullName, isColorLine,
     opState, resolvable, syncState,
     lineOn, setLines, hunkKeys, hunkToggle, hunkState,
     visibleCommits, dropZone, dropBefore,

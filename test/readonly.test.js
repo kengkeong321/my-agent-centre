@@ -27,6 +27,16 @@ test('isReadOnlyCommand allows read-only shell commands', () => {
     '"C:\\Program Files\\Git\\bin\\git.exe" log -3',
     "echo 'a > b; $x'",
     "grep -n 'a|b' file",
+    "sed -n -e '1p' -e '$p' f",
+    "sed -ne 's/a/b/gp' f",
+    "sed -n '/x/,+2p;5q' f",
+    'sort a',
+    'sort -k2,2 -nr a',
+    'sort --reverse --key=2 a',
+    'uniq -c a',
+    'rg --hidden foo',
+    'git log --oneline',
+    '/usr/bin/git status',
   ]) assert.equal(isReadOnlyCommand(cmd), true, cmd);
 });
 
@@ -70,6 +80,43 @@ test('isReadOnlyCommand rejects anything that may write or run code', () => {
     'cat a | xargs rm',
     'diff <(ls a) <(ls b)',
     'echo "unterminated',
+    // Nested commands and strings that end somewhere else than they seem to.
+    'Write-Output (Remove-Item -Recurse C:\\x)',
+    'Get-Content (Invoke-WebRequest http://x)',
+    '(rm x)',
+    'echo "a\\"b" ; rm x #"',
+    'echo \\" ; rm x ; echo \\"',
+    "echo $'a\\'' ; rm x #'",
+    'echo "a” ; rm x #"',
+    // sed scripts that write or run, wherever the command sits.
+    "sed -n '1w out.txt' a",
+    "sed -n '1e calc' a",
+    "sed -n '$w out.txt' a",
+    "sed -n 's/a/b/gw out' a",
+    "sed -n 's/a/b/e' a",
+    "sed -n -e '1p' -e '2w out' a",
+    "sed -n -f script.sed a",
+    // Flags a denylist misses.
+    'sort -oout.txt a',
+    'sort -no out.txt a',
+    'sort --out=x a',
+    'sort --compress-program=calc a',
+    'rg --hostname-bin=calc x',
+    'tree -ao out',
+    'uniq - out',
+    'file -C -m x',
+    'git grep -Ocalc x',
+    'git log --outp=x',
+    'git diff --ext',
+    'git help -w log',
+    'git cat-file --textconv HEAD:a',
+    // Names that only look like a known command.
+    'get-evil --anything',
+    './cat a',
+    'C:\\repo\\tools\\git.exe log',
+    'C:\\Windows\\..\\repo\\cat.exe a',
+    '__proto__ x',
+    'constructor x',
   ]) assert.equal(isReadOnlyCommand(cmd), false, cmd);
 });
 
@@ -83,6 +130,7 @@ test('isReadAction: file, web and MCP lookups read; edits and other MCP calls do
   for (const [tool, input] of [
     ['Edit', {}], ['Write', {}], ['NotebookEdit', {}], ['Agent', {}], ['ExitPlanMode', {}], ['AskUserQuestion', {}],
     ['mcp__claude_ai_Canva__create-design', {}], ['mcp__claude_ai_Figma__use_figma', {}],
+    ['mcp__mysql__query', {}], ['mcp__x__find_and_replace', {}], ['mcp__x__get_or_create', {}], ['mcp__x__list__delete', {}],
     ['Bash', {}], ['Bash', { command: 'npm install' }], ['PowerShell', undefined],
   ]) assert.equal(isReadAction(tool, input), false, tool);
 });

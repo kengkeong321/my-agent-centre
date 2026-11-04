@@ -415,7 +415,10 @@ class Git {
   run(cwd, args, o = {}) {
     return new Promise((resolve) => {
       const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', ...(o.env || {}) };
-      const full = ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...(o.literal ? ['--literal-pathspecs'] : []), ...args];
+      // Command-line config beats the repository's own .git/config, which a downloaded folder controls: its
+      // fsmonitor would run on every status, its external diff and textconv programs on every diff.
+      const cmd = args[0] === 'diff' ? ['diff', '--no-ext-diff', '--no-textconv', ...args.slice(1)] : args;
+      const full = ['-c', 'core.quotepath=false', '-c', 'color.ui=false', '-c', 'core.fsmonitor=false', ...(o.literal ? ['--literal-pathspecs'] : []), ...cmd];
       const out = [];
       let size = 0;
       let stderr = '';

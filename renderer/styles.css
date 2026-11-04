@@ -637,6 +637,12 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--brand); border-right-color: transparent; animation: spin .8s steps(24) infinite; }
 .composer .note { font-size: 12px; color: var(--text); background: color-mix(in srgb, var(--info) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--info) 35%, var(--border)); border-radius: 8px; padding: 6px 10px; }
 .composer .note.warn { background: var(--surface-2); border-color: var(--border); color: var(--muted); }
+.composer .queued { display: flex; flex-direction: column; gap: 4px; font-size: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+.composer .queued-head { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.composer .queued-line { display: flex; align-items: center; gap: 8px; }
+.composer .queued-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
+.composer .queued-files { flex: none; color: var(--muted); }
+.composer .queued-err { color: var(--danger); margin-top: 2px; }
 .composer .flash { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; background: color-mix(in srgb, var(--danger) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border)); border-radius: 8px; padding: 6px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer .flash > span { flex: 1; }
 .composer .flash .link { color: var(--muted); }

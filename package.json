@@ -25,6 +25,10 @@
       "output": "dist"
     },
     "npmRebuild": false,
+    "electronFuses": {
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false
+    },
     "files": [
       "main/**",
       "renderer/**",

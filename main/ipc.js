@@ -13,6 +13,9 @@
 //     method: 'x'            calls x instead (git:undo -> undoLastCommit)
 //     from: ['cwd', 'key']   the page sends one object; these keys become the arguments
 //     sender: true           the calling webContents goes first (a shell belongs to its window)
+const path = require('path');
+const { fileURLToPath } = require('url');
+
 const FORWARDED = [
   // The GitHub tab (main/git.js). fetch / pull / push / clone stream progress to the window that asked,
   // so main.js registers those by hand.
@@ -66,6 +69,27 @@ const FORWARDED = [
   { ns: 'mirror', target: 'mirror', methods: ['start', 'stop', 'running'], as: { start: { from: ['deviceId', 'name', 'audio'] } } },
 ];
 
+// Only this app's own page may call the main process: these channels read and write files and start shells.
+// page: the path of renderer/index.html. Compared as a path, not as a URL string, so escaping and the case
+// of a drive letter cannot refuse the real page; its query string does not count.
+function trustedSender(e, page) {
+  const f = e && e.senderFrame;
+  if (!f || f.parent) return false;
+  try { return path.resolve(fileURLToPath(f.url)).toLowerCase() === path.resolve(page).toLowerCase(); } catch { return false; }
+}
+
+// ipcMain with that check in front of every handler.
+function guardIpc(ipc, page) {
+  return {
+    handle(ch, fn) {
+      ipc.handle(ch, (e, ...args) => {
+        if (!trustedSender(e, page)) throw new Error('Refused ' + ch + ': the caller is not this app\'s page.');
+        return fn(e, ...args);
+      });
+    },
+  };
+}
+
 // Every forwarded channel name, in registration order.
 function channels(groups = FORWARDED) {
   return groups.flatMap((g) => g.methods.map((name) => `${g.ns}:${name}`));
@@ -97,4 +121,4 @@ function forward(ipcMain, targets, groups = FORWARDED) {
   return done;
 }
 
-module.exports = { FORWARDED, channels, forward };
+module.exports = { FORWARDED, channels, forward, guardIpc, trustedSender };

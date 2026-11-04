@@ -358,6 +358,7 @@ class VsCode extends EventEmitter {
     this.busy = true;
     try {
       const exe = await this.download(d, latest);
+      await verifyInstaller(exe);
       const r = d.kind === 'system' ? await this.installSystem(d, latest, exe) : await this.stage(d, latest, exe);
       this.failure = null;
       return r;
@@ -374,6 +375,7 @@ class VsCode extends EventEmitter {
   // Into VS Code's cache under VS Code's name, so a copy VS Code already fetched is reused and VS Code can
   // finish a stage from our copy after a reboot. Streams to .part, checks sha256, renames.
   async download(d, latest) {
+    if (!latest.sha256) throw new Error('The update service gave no checksum for this installer, so it was not downloaded.');
     const f = this.setupFiles(d, latest.commit);
     fs.mkdirSync(f.cache, { recursive: true });
     const part = `${f.exe}.part`;
@@ -503,6 +505,7 @@ class VsCode extends EventEmitter {
       if (!(await this.setupRunning())) {
         // The waiting setup is gone (reboot, crash): run the cached one again; it swaps and relaunches.
         if (!exists(f.exe)) throw new Error('The downloaded installer is gone. Click Update VS Code to download it again.');
+        await verifyInstaller(f.exe);
         const child = this.spawnSetup(f.exe, f);
         child.once('error', () => {});
         child.unref();
@@ -568,6 +571,24 @@ class VsCode extends EventEmitter {
   // ─────────────────────────────────────────────────────────
 }
 
+// ───── Installer signature ────────────────────────────────────────────────────
+// The setup runs with this user's rights, or elevated for a system-wide install, so it must be Microsoft's
+// own: Windows reports a valid Authenticode signature whose certificate names Microsoft. The path reaches
+// PowerShell through the environment, so it needs no quoting.
+function installerSignature(exe) {
+  const script = '$s = Get-AuthenticodeSignature -LiteralPath $env:CDT_SETUP; "$($s.Status)|$($s.SignerCertificate.Subject)"';
+  return new Promise((resolve) => {
+    execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, timeout: 60000, encoding: 'utf8', env: { ...process.env, CDT_SETUP: exe } },
+      (err, out) => resolve(err ? '' : String(out).trim()));
+  });
+}
+const trustedSignature = (sig) => /^Valid\|/.test(sig) && /\bO=Microsoft Corporation\b/i.test(sig);
+async function verifyInstaller(exe, read = installerSignature) {
+  if (!trustedSignature(await read(exe))) throw new Error('The downloaded installer is not signed by Microsoft, so it was not run.');
+}
+// ─────────────────────────────────────────────────────────
+
 // ───── Open a session ────────────────────────────────────────────────────
 // Brings the user to a VS Code session that is waiting on them. The extension's documented handler
 // (vscode://anthropic.claude-code/open?session=) only finds sessions of the workspace in the active
@@ -591,4 +612,4 @@ async function openSession({ project, sessionId, prompt }, { validate, openExter
 }
 // ─────────────────────────────────────────────────────────
 
-module.exports = { VsCode, findCode, openSession };
+module.exports = { VsCode, findCode, openSession, verifyInstaller, trustedSignature };

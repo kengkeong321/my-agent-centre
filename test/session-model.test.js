@@ -267,7 +267,7 @@ test('composeMode: no target, no session, or a chat this app runs -> app', () =>
   assert.equal(SM.composeMode(ctx(), { key: busy.key, sessionId: 's1', s: busy }, true), 'app');
 });
 
-test('composeMode matrix: idle -> app; busy or asking -> vscode for a VS Code session with a folder, else locked', () => {
+test('composeMode matrix: idle -> app; busy or asking -> vscode for a VS Code session with a folder, queue for others, locked with no folder', () => {
   const cases = [
     // [source, project, agent state, held ask?, marked inactive?, expected]
     ['vscode', 'C:\\a', 'done', false, false, 'app'],
@@ -275,15 +275,16 @@ test('composeMode matrix: idle -> app; busy or asking -> vscode for a VS Code se
     ['sdk', null, 'done', false, false, 'app'],
     ['vscode', 'C:\\a', 'running', false, false, 'vscode'],
     ['vscode', null, 'running', false, false, 'locked'],
-    ['cli', 'C:\\a', 'running', false, false, 'locked'],
-    ['sdk', 'C:\\a', 'running', false, false, 'locked'],
+    ['cli', 'C:\\a', 'running', false, false, 'queue'],
+    ['cli', null, 'running', false, false, 'locked'],
+    ['sdk', 'C:\\a', 'running', false, false, 'queue'],
     ['vscode', 'C:\\a', 'needs-you', false, false, 'vscode'],
-    ['cli', 'C:\\a', 'needs-you', false, false, 'locked'],
+    ['cli', 'C:\\a', 'needs-you', false, false, 'queue'],
     ['vscode', 'C:\\a', 'done', true, false, 'vscode'],
-    ['cli', 'C:\\a', 'done', true, false, 'locked'],
+    ['cli', 'C:\\a', 'done', true, false, 'queue'],
     // A mark only changes the drawing: a busy session marked inactive is still not sent to.
     ['vscode', 'C:\\a', 'running', false, true, 'vscode'],
-    ['cli', 'C:\\a', 'running', false, true, 'locked'],
+    ['cli', 'C:\\a', 'running', false, true, 'queue'],
   ];
   for (const [source, project, state, held, marked, want] of cases) {
     const s = session({ source, key: `${source}|s1`, project }, agent({ state }));
@@ -291,6 +292,29 @@ test('composeMode matrix: idle -> app; busy or asking -> vscode for a VS Code se
     const marks = marked ? { [s.key]: T } : {};
     assert.equal(SM.composeMode(ctx({ asks, marks }), { key: s.key, sessionId: 's1', s }, false), want, JSON.stringify({ source, project, state, held, marked }));
   }
+});
+
+test('composeMode: a quiet tool in a terminal or another app is still its turn, until the run counts as dead', () => {
+  const mode = (source, o) => {
+    const s = session({ source, key: `${source}|s1`, project: 'C:\\a' }, agent(o));
+    return SM.composeMode(ctx(), { key: s.key, sessionId: 's1', s }, false);
+  };
+  for (const source of ['cli', 'sdk']) {
+    assert.equal(mode(source, { ts: T - 25 * SEC }), 'queue', 'slow tool');
+    assert.equal(mode(source, { state: 'error', ts: T - 25 * SEC }), 'queue', 'a failed tool is mid-turn');
+    assert.equal(mode(source, { ts: T - 31 * MIN }), 'app', 'past staleMinutes');
+    assert.equal(mode(source, { state: 'needs-you', ts: T - 31 * MIN }), 'app', 'a question left asleep');
+    assert.equal(mode(source, { state: 'done', ts: T - 25 * SEC }), 'app', 'turn ended');
+    assert.equal(mode(source, { state: 'done', pending: 0 }), 'app', 'turn ended, nothing in the background');
+    assert.equal(mode(source, { state: 'done', pending: 2 }), 'queue', 'background tasks still running');
+    assert.equal(mode(source, { state: 'done', pending: 2, ts: T - 31 * MIN }), 'app', 'background tasks past staleMinutes');
+  }
+  assert.equal(mode('vscode', { ts: T - 25 * SEC }), 'app', 'VS Code keeps the old rule');
+});
+
+test('composeMode: a dormant session with no agents goes straight through', () => {
+  const s = session({ source: 'cli', key: 'cli|s1', project: 'C:\\a' });
+  assert.equal(SM.composeMode(ctx(), { key: s.key, sessionId: 's1', s }, false), 'app');
 });
 
 test('composeMode: a quiet session counts as idle again', () => {

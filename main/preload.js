@@ -84,6 +84,12 @@ contextBridge.exposeInMainWorld('stage', {
     runtime: call('chat:runtime'),
     lists: call('chat:lists'),
     send: call('chat:send'),
+    // Messages waiting for another process's turn to end (main/send-queue.js).
+    queueAdd: call('chat:queueAdd'),
+    queueCancel: call('chat:queueCancel'),
+    queueSendNow: call('chat:queueSendNow'),
+    queueList: call('chat:queueList'),
+    onQueue: on('chat:queue'),
     options: call('chat:options'),
     interrupt: call('chat:interrupt'),
     reply: call('chat:reply'),
