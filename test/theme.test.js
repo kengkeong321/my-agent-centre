@@ -1,7 +1,7 @@
 // Accent colour (renderer/lib/theme.js): presets, the normal form, readable ink, and the page tokens.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { DEFAULT, PRESETS, normalize, contrast, inkFor, apply } = require('../renderer/lib/theme');
+const { DEFAULT, PRESETS, MIN_CONTRAST, normalize, contrast, inkFor, readable, apply } = require('../renderer/lib/theme');
 
 // A stand-in for document.documentElement: only the style API apply() uses.
 function fakeRoot() {
@@ -55,6 +55,28 @@ test('contrast: symmetric, 21 for black on white, and the chosen ink always wins
     const other = ink === '#ffffff' ? '#1f1f1f' : '#ffffff';
     assert.ok(contrast(p.hex, ink) >= contrast(p.hex, other), p.hex);
   }
+});
+
+test('readable: presets pass untouched, a too-dark accent is lifted to 3:1 on the dark background, hue kept', () => {
+  for (const p of PRESETS) assert.equal(readable(p.hex), p.hex);
+  assert.equal(readable(null), null);
+  assert.equal(readable('nope'), null);
+  for (const dark of ['#1f1f1f', '#000000', '#2a2a2a', '#4b0000', '#001a33']) {
+    const out = readable(dark);
+    assert.match(out, /^#[0-9a-f]{6}$/);
+    assert.ok(contrast(out, '#1f1f1f') >= MIN_CONTRAST, `${dark} -> ${out}`);
+    assert.equal(readable(out), out); // stable: lifting again changes nothing
+  }
+  const red = readable('#4b0000');
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(red.slice(i, i + 2), 16));
+  assert.ok(r > g && r > b, `still red: ${red}`);
+});
+
+test('apply: a too-dark accent lands on the page already lifted', () => {
+  const root = fakeRoot();
+  const applied = apply('#1a1a1a', root);
+  assert.ok(applied && contrast(applied, '#1f1f1f') >= MIN_CONTRAST);
+  assert.equal(root.vars.get('--brand'), applied);
 });
 
 test('apply: sets the three tokens and the matching ink', () => {

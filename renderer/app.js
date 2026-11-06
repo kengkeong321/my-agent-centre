@@ -644,6 +644,7 @@
     el('span', {
       class: 'x', role: 'button', tabindex: '0', title: `Close ${x.label}`, 'aria-label': `Close ${x.label}`,
       onclick: (e) => { e.stopPropagation(); closeDockTab(x.id); },
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); closeDockTab(x.id); } },
     }))));
   }
 
@@ -730,6 +731,7 @@
     x.closable ? el('span', {
       class: `x${x.dirty ? ' dirty' : ''}`, role: 'button', tabindex: '0', title: x.dirty ? 'Unsaved changes · close' : 'Close this tab', 'aria-label': `Close tab ${x.label}`,
       onclick: (e) => { e.stopPropagation(); closeTab(x); },
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); closeTab(x); } },
     }) : null)));
     fitTabs();
   }
@@ -1180,9 +1182,9 @@
     return [
       el('div', { class: 'row plan-btns' },
         el('button', { class: `btn${sz} primary`, title: 'Approve the plan and start working in Auto mode (no permission prompts)', onclick: () => reply('plan-bypass') }, 'Approve & Auto'),
-        el('button', { class: `btn${sz} danger`, title: 'Don’t start — Claude stops and waits for your next message', onclick: () => reply('deny', PLAN_STOP) }, '× Not approve'),
-        el('button', { class: `btn${sz}`, title: 'Don’t start — Claude revises the plan and presents it again', onclick: () => reply('deny', PLAN_REVISE) }, '↻ Keep planning'),
-        el('button', { class: `btn${sz}`, title: 'Tell Claude what to change', onclick: () => { fb.hidden = false; send.hidden = false; fb.focus(); } }, '✎ Other…')),
+        el('button', { class: `btn${sz} danger`, title: 'Don’t start — Claude stops and waits for your next message', onclick: () => reply('deny', PLAN_STOP) }, 'Not approve'),
+        el('button', { class: `btn${sz}`, title: 'Don’t start — Claude revises the plan and presents it again', onclick: () => reply('deny', PLAN_REVISE) }, 'Keep planning'),
+        el('button', { class: `btn${sz}`, title: 'Tell Claude what to change', onclick: () => { fb.hidden = false; send.hidden = false; fb.focus(); } }, 'Other…')),
       fb, send,
     ];
   }
@@ -3749,6 +3751,7 @@
     el('span', {
       class: 'x', role: 'button', tabindex: '0', title: `Close ${x.name}`, 'aria-label': `Close ${x.name}`,
       onclick: (e) => { e.stopPropagation(); flutterTabClose(x.k); },
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); flutterTabClose(x.k); } },
     }))));
   }
   // × on a tab whose flutter is alive asks first, then stops it. The output goes with the tab.
@@ -3864,14 +3867,14 @@
     u.sound.value = store.get('mirrorAudio', 'pc');
     if (!u.sound.value) u.sound.value = 'pc';
     u.clean = btn('', 'Clean + pub get', 'flutter clean, then flutter pub get', () => act(() => window.stage.flutter.cleanGet(u.cwd), 'run'));
-    u.run = btn('primary', '▶ Run', 'flutter run on the selected device', () => {
+    u.run = btn('primary', 'Run', 'flutter run on the selected device', () => {
       const d = device();
       F.runOn.set(u.k, d ? d.name : u.device.value);
       act(() => window.stage.flutter.run({ cwd: u.cwd, deviceId: u.device.value }), 'run');
     });
     u.reload = btn('', 'Hot reload', 'Hot reload (r)', () => window.stage.flutter.input({ cwd: u.cwd, key: 'r' }));
-    u.restart = btn('', '↻ Hot restart', 'Hot restart (R)', () => window.stage.flutter.input({ cwd: u.cwd, key: 'R' }));
-    u.stop = btn('danger', '■ Stop', 'Stop flutter', () => window.stage.flutter.stop(u.cwd));
+    u.restart = btn('', 'Hot restart', 'Hot restart (R)', () => window.stage.flutter.input({ cwd: u.cwd, key: 'R' }));
+    u.stop = btn('danger', 'Stop', 'Stop flutter', () => window.stage.flutter.stop(u.cwd));
     u.logsBtn = btn('', 'Logs', 'Stream the device’s logs (flutter logs)', () => {
       if (F.logsOn.has(u.k)) { window.stage.flutter.stop(u.cwd, 'logs'); return; }
       act(() => window.stage.flutter.logs({ cwd: u.cwd, deviceId: u.device.value }), 'logs');
@@ -3909,11 +3912,11 @@
     u.restart.hidden = running !== 'run';
     u.stop.hidden = !running;
     u.logsBtn.disabled = !u.device.value && !logsOn;
-    setText(u.logsBtn, logsOn ? '■ Stop logs' : 'Logs');
+    setText(u.logsBtn, logsOn ? 'Stop logs' : 'Logs');
     toggle(u.logsBtn, 'danger', logsOn);
     const mirroring = !!(d && F.mirrors.has(d.id));
     u.mirror.disabled = !android && !mirroring;
-    setText(u.mirror, mirroring ? '■ Stop mirror' : 'Mirror');
+    setText(u.mirror, mirroring ? 'Stop mirror' : 'Mirror');
     toggle(u.mirror, 'danger', mirroring);
     u.mirror.title = android || mirroring ? (mirroring ? 'Close the mirror window' : 'Show this phone’s screen in a window (scrcpy)') : 'Mirroring works for Android devices only';
     u.sound.disabled = !android && !mirroring;
@@ -3952,7 +3955,8 @@
       const want = store.get('flutterDevice', '');
       u.device.replaceChildren(...(F.devices.length
         ? F.devices.map((d) => el('option', { value: d.id, text: `${d.name}${d.platform ? ` · ${d.platform}` : ''}` }))
-        : [el('option', { value: '', text: 'No devices found — connect one or start an emulator, then ↻' })]));
+        : [el('option', { value: '', text: 'No devices found' })]));
+      u.device.title = F.devices.length ? '' : 'No devices found — connect one or start an emulator, then ↻ to look again';
       // A phone or emulator that just connected takes the selection (and is remembered); else the device
       // on screen while still connected; else the saved one; else the first phone; else the first device.
       const pick = FlutterDevices.pickDevice({ prev, list: F.devices, keep, saved: want });
@@ -4968,16 +4972,19 @@
     if (!cssTokens.has(name)) cssTokens.set(name, (getComputedStyle(document.documentElement).getPropertyValue(name) || '').trim() || fallback);
     return cssTokens.get(name);
   }
-  // The editor's colours match the stylesheet's tokens; the focus border and cursor follow the accent (Settings).
+  // The editor's colours match the stylesheet's tokens; the focus border follows the accent (Settings), and so
+  // does the caret once an accent other than the default is chosen (the default keeps Monaco's own caret).
   function casTheme(accent) {
-    const brand = Theme.normalize(accent) || Theme.DEFAULT;
+    const chosen = Theme.normalize(accent);
+    const brand = chosen || Theme.DEFAULT;
     const bg = cssToken('--bg', '#1f1f1f');
     return {
       base: 'vs-dark', inherit: true, rules: [],
       colors: {
         'editor.background': bg, 'editor.lineHighlightBackground': cssToken('--surface-2', '#2a2d2e'), 'editorLineNumber.foreground': cssToken('--faint', '#6e6e6e'), 'editorLineNumber.activeForeground': cssToken('--text', '#cccccc'),
         'editor.selectionBackground': '#264f78', 'editorGutter.background': bg, 'minimap.background': bg, 'editorWidget.background': '#202020', 'editorWidget.border': cssToken('--border', '#2b2b2b'),
-        'input.background': cssToken('--surface-3', '#313131'), 'focusBorder': brand, 'editorCursor.foreground': brand, 'editorIndentGuide.background1': '#404040', 'editorIndentGuide.activeBackground1': '#707070', 'scrollbarSlider.background': '#79797966',
+        'input.background': cssToken('--surface-3', '#313131'), 'focusBorder': brand, 'editorIndentGuide.background1': '#404040', 'editorIndentGuide.activeBackground1': '#707070', 'scrollbarSlider.background': '#79797966',
+        ...(chosen && chosen !== Theme.DEFAULT ? { 'editorCursor.foreground': brand } : {}),
       },
     };
   }
@@ -5819,7 +5826,11 @@
       el('span', { class: 'tree', text: mark }),
       el('span', { class: 'ic terminal', 'aria-hidden': 'true' }),
       el('span', { class: 'lbl', text: `${gi + 1}${n > 1 ? `.${pi + 1}` : ''}: ${p.shell}${p.exited ? ' (ended)' : ''}` }),
-      el('span', { class: 'x', role: 'button', tabindex: '0', title: 'Kill Terminal', 'aria-label': 'Kill Terminal', onclick: (e) => { e.stopPropagation(); termKill(p); } })));
+      el('span', {
+        class: 'x', role: 'button', tabindex: '0', title: 'Kill Terminal', 'aria-label': 'Kill Terminal',
+        onclick: (e) => { e.stopPropagation(); termKill(p); },
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); termKill(p); } },
+      })));
     }));
     list.replaceChildren(...rows);
     list.hidden = rows.length === 0;
@@ -6213,33 +6224,56 @@
   }
 
   // Accent colour: saved per machine (cas.accent), null for the stylesheet's coral. Lands on the --brand
-  // tokens (lib/theme.js) and the editor theme; every window reads the same localStorage.
+  // tokens (lib/theme.js) and the editor theme; the other open windows follow through the storage event
+  // (boot). Too dark a custom colour is lifted (Theme.readable) so focus rings and the caret stay visible.
   function setAccent(hex) {
-    const n = Theme.normalize(hex);
+    const n = Theme.readable(Theme.normalize(hex));
     if (!n || n === Theme.DEFAULT) store.set('accent', null); else store.set('accent', n);
+    applyAccent(n);
+  }
+  function applyAccent(n) {
     Theme.apply(n);
     applyMonacoAccent(n);
-    renderAccentSwatches();
+    syncAccentSwatches();
   }
+  const accentState = () => {
+    const cur = Theme.normalize(store.get('accent', null)) || Theme.DEFAULT;
+    return { cur, custom: !Theme.PRESETS.some((p) => p.hex === cur) };
+  };
+  // The swatch row: one toggle button per preset and a Custom swatch, a label around the native colour
+  // input (one tab stop; Space or Enter on it opens the picker). Built when the Settings menu opens; while
+  // the picker is open or a swatch has focus the row is only updated in place (syncAccentSwatches) — a
+  // rebuild would close the picker and drop the keyboard focus.
   function renderAccentSwatches() {
     const box = $('#accentSwatches');
     if (!box) return;
-    const cur = Theme.normalize(store.get('accent', null)) || Theme.DEFAULT;
-    const custom = !Theme.PRESETS.some((p) => p.hex === cur);
-    const swatch = (hex, label, on, extra) => el('button', {
-      class: 'swatch' + (extra ? ' ' + extra : ''), type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false',
-      'aria-label': label, title: label, style: hex ? `--sw:${hex};--sw-ink:${Theme.inkFor(hex)}` : '',
-    });
-    const items = Theme.PRESETS.map((p) => {
-      const b = swatch(p.hex, p.label, p.hex === cur);
-      b.addEventListener('click', () => setAccent(p.hex));
-      return b;
-    });
+    const { cur } = accentState();
+    const items = Theme.PRESETS.map((p) => el('button', {
+      class: 'swatch', type: 'button', 'aria-pressed': 'false', 'aria-label': p.label, title: p.label, 'data-hex': p.hex,
+      style: `--sw:${p.hex};--sw-ink:${Theme.inkFor(p.hex)}`, onclick: () => setAccent(p.hex),
+    }));
     const pick = el('input', { type: 'color', id: 'accentCustom', 'aria-label': 'Custom accent colour', value: cur });
     pick.addEventListener('input', () => setAccent(pick.value)); // live while the picker is open
-    const cb = swatch(custom ? cur : null, custom ? `Custom (${cur})` : 'Custom colour…', custom, 'custom');
-    cb.appendChild(pick);
-    box.replaceChildren(...items, cb);
+    box.replaceChildren(...items, el('label', { class: 'swatch custom' }, pick));
+    syncAccentSwatches();
+  }
+  function syncAccentSwatches() {
+    const box = $('#accentSwatches');
+    if (!box) return;
+    const { cur, custom } = accentState();
+    for (const b of box.querySelectorAll('.swatch')) {
+      if (!b.classList.contains('custom')) {
+        const on = b.dataset.hex === cur;
+        toggle(b, 'on', on);
+        b.setAttribute('aria-pressed', String(on));
+        continue;
+      }
+      toggle(b, 'on', custom);
+      b.title = custom ? `Custom (${cur})` : 'Custom colour…';
+      if (custom) { b.style.setProperty('--sw', cur); b.style.setProperty('--sw-ink', Theme.inkFor(cur)); } else { b.style.removeProperty('--sw'); b.style.removeProperty('--sw-ink'); }
+      const pick = b.querySelector('input');
+      if (pick && pick.value !== cur && document.activeElement !== pick) pick.value = cur; // the picker opens on the current colour
+    }
   }
 
   function renderSettings() {
@@ -6499,6 +6533,7 @@
 
   async function boot() {
     Theme.apply(store.get('accent', null)); // before the first paint, so the saved accent never flashes coral
+    window.addEventListener('storage', (e) => { if (e.key === 'cas.accent') applyAccent(store.get('accent', null)); }); // changed in another window
     const early = [];
     let ready = false;
     window.stage.onEvents((batch) => { if (ready) batch.forEach(handle); else early.push(...batch); });

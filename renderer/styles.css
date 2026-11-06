@@ -20,6 +20,7 @@
   --shadow: 0 2px 8px rgba(0, 0, 0, .5);
   --radius: 8px;
   --radius-lg: 12px;      /* sheets, the plan page */
+  --radius-sm: 4px;       /* inline and sub-20px boxes: code chips, search highlights, legend keys */
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --serif: Georgia, "Times New Roman", serif;
   --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
@@ -72,7 +73,7 @@ input[type="text"], input[type="search"], select, textarea {
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
   padding: 6px 10px; outline: none;
 }
-input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, [tabindex]:focus-visible, [role="button"]:focus-visible {
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, [tabindex]:not([tabindex="-1"]):focus-visible, [role="button"]:focus-visible {
   outline: 2px solid var(--brand); outline-offset: 1px;
 }
 
@@ -185,24 +186,26 @@ body.agents-window .titlebar, body.github-window .titlebar { display: none; }
 .menu.fixed-bl { position: fixed; left: 52px; bottom: 8px; top: auto; right: auto; }
 .checks { display: flex; gap: 12px; }
 .checks label { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
-/* Accent colour swatches (Settings): one round button per preset, the picked one ringed and ticked, and a
-   Custom swatch that opens the native colour picker through the hidden input it wraps. */
+/* Accent colour swatches (Settings): one round toggle button per preset, the picked one (.on) ringed and
+   ticked, and a Custom swatch — a label around the native colour input, so the input is the one tab stop
+   and the label's ring follows it. */
 .swatches { display: flex; flex-wrap: wrap; gap: 6px; }
 .swatch {
-  position: relative; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%;
+  position: relative; display: block; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%;
   background: var(--sw); cursor: pointer; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12);
 }
-.swatch:hover { transform: scale(1.1); }
-.swatch:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-.swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--sw); }
-.swatch[aria-checked="true"]::after {
+.swatch:hover { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .45); }
+.swatch:focus-visible, .swatch.custom:focus-within { outline: 2px solid var(--text); outline-offset: 2px; }
+.swatch.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--sw); }
+.swatch.on::after {
   content: ""; position: absolute; inset: 5px; background: var(--sw-ink, #fff);
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E") center / contain no-repeat;
           mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 /* Custom: a conic rainbow until a custom colour is picked, then that colour. */
-.swatch.custom:not([style*="--sw"]) { background: conic-gradient(#f14c4c, #d29922, #3fb950, #39c5cf, #4daafc, #bc8cff, #f778ba, #f14c4c); }
+.swatch.custom:not(.on) { background: conic-gradient(#f14c4c, #d29922, #3fb950, #39c5cf, #4daafc, #bc8cff, #f778ba, #f14c4c); }
 .swatch.custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+.swatch.custom input:focus-visible { outline: none; } /* the label carries the ring (focus-within) */
 .menu-item {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
   padding: 6px 10px; border: 0; border-radius: 6px; background: transparent;
@@ -257,7 +260,7 @@ body.agents-window .titlebar, body.github-window .titlebar { display: none; }
 .sm-search svg { width: 15px; height: 15px; flex-shrink: 0; }
 .sm-search input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 0; color: var(--text); }
 .sm-search input:focus-visible { outline: none; }
-.sm-search:focus-within { border-color: var(--brand); }
+.sm-search:focus-within { border-color: var(--list-focus); } /* same focus colour as the Search panel's box */
 .sm-head .picker-btn { height: 32px; border: 1px solid var(--border); background: var(--surface-3); max-width: 200px; }
 .session-list { overflow: auto; flex: 1; min-height: 0; }
 .session-item {
@@ -361,7 +364,7 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 }
 .legend { display: flex; gap: 6px 12px; flex-wrap: wrap; padding: 8px 16px; border-top: 1px solid var(--border); background: var(--surface); font-size: 12px; color: var(--muted); }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
-.legend i { width: 9px; height: 9px; border-radius: 6px; display: inline-block; }
+.legend i { width: 9px; height: 9px; border-radius: var(--radius-sm); display: inline-block; }
 
 /* Agents view: the 3D office (renderer/office.js). The canvas fills the stage; one HTML label per agent
    floats over its robot. Labels let the pointer through unless a click on them does something. */
@@ -482,7 +485,7 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .msg.assistant ul, .msg.assistant ol { margin: 6px 0; padding-left: 22px; }
 .msg.assistant li { margin: 2px 0; }
 .msg.assistant pre { background: var(--surface); border: 1px solid var(--border); padding: 8px 12px; border-radius: 6px; overflow: auto; }
-.msg.assistant code { background: var(--surface-3); border: 1px solid var(--border); padding: 1px 5px; border-radius: 6px; font-size: 12px; }
+.msg.assistant code { background: var(--surface-3); border: 1px solid var(--border); padding: 1px 5px; border-radius: var(--radius-sm); font-size: 12px; }
 .msg.assistant pre code { background: none; border: 0; padding: 0; }
 .msg.assistant table { border-collapse: collapse; font-size: 13px; display: block; overflow: auto; }
 .msg.assistant th, .msg.assistant td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
@@ -523,7 +526,7 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .md-body p { margin: 6px 0; }
 .md-body ul, .md-body ol { margin: 6px 0; padding-left: 20px; }
 .md-body li { margin: 2px 0; }
-.md-body code { background: var(--surface-2); padding: 1px 5px; border-radius: 6px; font-family: var(--mono); font-size: 12px; }
+.md-body code { background: var(--surface-2); padding: 1px 5px; border-radius: var(--radius-sm); font-family: var(--mono); font-size: 12px; }
 .tool .md-body pre { margin: 8px 0; padding: 8px 10px; border: 0; border-radius: 8px; background: var(--surface-2); max-height: 320px; }
 .md-body pre code { background: none; padding: 0; }
 .md-body table { border-collapse: collapse; font-size: 12.5px; display: block; overflow: auto; margin: 8px 0; }
@@ -905,7 +908,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .cbar i { display: block; height: 100%; min-width: 2px; }
 .clegend { display: flex; flex-direction: column; gap: 3px; }
 .clegend > div { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
-.clegend i { width: 10px; height: 10px; border-radius: 6px; flex-shrink: 0; }
+.clegend i { width: 10px; height: 10px; border-radius: var(--radius-sm); flex-shrink: 0; }
 .clegend .grow { flex: 1; }
 .plist { display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow: auto; }
 .prow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
@@ -1037,7 +1040,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .sr-dir { flex: 1; min-width: 0; margin-left: 6px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .sr-count { flex-shrink: 0; min-width: 18px; height: 16px; margin-left: 6px; padding: 0 5px; border-radius: 8px; background: var(--surface-3); color: var(--text); font-size: 11px; line-height: 16px; text-align: center; }
 .sr-line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
-.sr-line mark { background: color-mix(in srgb, #ea5c00 45%, transparent); color: inherit; border-radius: 6px; }
+.sr-line mark { background: color-mix(in srgb, #ea5c00 45%, transparent); color: inherit; border-radius: var(--radius-sm); }
 .sr-line del { background: color-mix(in srgb, var(--danger) 35%, transparent); color: inherit; text-decoration: line-through; }
 .sr-line ins { background: color-mix(in srgb, var(--ok) 35%, transparent); color: inherit; text-decoration: none; }
 .sr-acts { display: none; flex-shrink: 0; margin-left: 4px; }
@@ -1049,7 +1052,8 @@ body.github-window .editor { grid-column: 1 / -1; }
 .sr-undo { display: flex; align-items: center; gap: 8px; padding: 2px 4px 4px 20px; color: var(--muted); flex-shrink: 0; }
 .sr-undo[hidden] { display: none; }
 .sr-undo .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ex-head { display: flex; align-items: center; height: 22px; padding: 0 4px 0 10px; flex-shrink: 0; }
+/* The Explorer header shows the open folder's name, not a section title: it keeps the content colour and weight. */
+.ex-head { display: flex; align-items: center; height: 22px; padding: 0 4px 0 10px; flex-shrink: 0; color: var(--text); font-weight: 700; }
 .ex-root { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ex-tools { display: flex; opacity: 0; transition: opacity .12s; }
 .ex-panel:hover .ex-tools, .ex-panel:focus-within .ex-tools { opacity: 1; }
@@ -1078,7 +1082,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .ex-row.g-I .ex-name { color: var(--git-ignored); }
 .ex-row.g-I .ex-ic { opacity: .55; }
 .ex-row.editing .ex-name { overflow: visible; }
-.ex-input { width: 100%; height: 20px; padding: 0 4px; border: 1px solid var(--list-focus); border-radius: 6px; background: var(--surface-3); font-size: 13px; outline: none; }
+.ex-input { width: 100%; height: 20px; padding: 0 4px; border: 1px solid var(--list-focus); border-radius: var(--radius-sm); background: var(--surface-3); font-size: 13px; outline: none; }
 .ex-input:focus-visible { outline: none; }
 .ex-err { position: absolute; left: calc(8px + var(--depth, 0) * 8px + 16px); right: 6px; top: 100%; z-index: 5; padding: 3px 6px; background: color-mix(in srgb, var(--danger) 30%, var(--surface)); border: 1px solid var(--danger); font-size: 12px; white-space: normal; }
 .ex-empty { padding: 16px 14px; font-size: 13px; }
@@ -1211,9 +1215,10 @@ body.github-window .editor { grid-column: 1 / -1; }
 .term-row .tree { width: 1ch; font-family: var(--mono); color: var(--faint); flex-shrink: 0; }
 .term-row .ic { width: 14px; height: 14px; background: currentColor; flex-shrink: 0; }
 .term-row .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.term-row .x { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; color: var(--faint); visibility: hidden; }
+/* The × stays in the tab order while hidden (opacity, not visibility), so the keyboard can reach it on any row. */
+.term-row .x { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; color: var(--faint); opacity: 0; }
 .term-row .x::before { content: "×"; }
-.term-row:hover .x, .term-row.on .x, .term-row:focus-within .x { visibility: visible; }
+.term-row:hover .x, .term-row.on .x, .term-row:focus-within .x, .term-row .x:focus-visible { opacity: 1; }
 .term-row .x:hover { color: var(--danger); background: var(--surface-3); }
 
 /* ───── GitHub tab (app.js, GitHub section) ───── */

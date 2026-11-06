@@ -56,13 +56,42 @@
     return contrast(hex, LIGHT_INK) >= contrast(hex, DARK_INK) ? LIGHT_INK : DARK_INK;
   }
 
+  // The accent is also the focus ring, the editor caret and the mode text, so it must stand out from the
+  // app's dark surfaces: an accent darker than this (WCAG 1.4.11's 3:1 for UI parts, against --bg) is
+  // lifted in lightness until it does. Presets all pass untouched; only the native picker can go darker.
+  const MIN_CONTRAST = 3;
+  function readable(hex) {
+    const n = normalize(hex);
+    if (!n || contrast(n, DARK_INK) >= MIN_CONTRAST) return n;
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(n.slice(i, i + 2), 16) / 255);
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    let l = (max + min) / 2;
+    const d = max - min;
+    const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+    let h = 0;
+    if (d !== 0) {
+      if (max === r) h = ((g - b) / d) % 6;
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h = (h * 60 + 360) % 360;
+    }
+    const toHex = (ll) => {
+      const c = (1 - Math.abs(2 * ll - 1)) * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = ll - c / 2;
+      const [r1, g1, b1] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+      return '#' + [r1, g1, b1].map((v) => Math.round((v + m) * 255).toString(16).padStart(2, '0')).join('');
+    };
+    let out = n;
+    for (let i = 0; i < 50 && contrast(out, DARK_INK) < MIN_CONTRAST; i++) { l = Math.min(1, l + 0.02); out = toHex(l); }
+    return out;
+  }
+
   // Put the accent on the page: null (or an invalid value) clears the overrides so the stylesheet's own
   // --brand shows again. Returns the colour that was applied, or null.
   const VARS = ['--brand', '--brand-ink', '--accent-ink'];
   function apply(hex, root) {
     const el = root || (typeof document !== 'undefined' ? document.documentElement : null);
     if (!el) return null;
-    const n = normalize(hex);
+    const n = readable(hex);
     if (!n || n === DEFAULT) { for (const v of VARS) el.style.removeProperty(v); return null; }
     const ink = inkFor(n);
     el.style.setProperty('--brand', n);
@@ -71,5 +100,5 @@
     return n;
   }
 
-  return { DEFAULT, PRESETS, normalize, luminance, contrast, inkFor, apply };
+  return { DEFAULT, PRESETS, MIN_CONTRAST, normalize, luminance, contrast, inkFor, readable, apply };
 });

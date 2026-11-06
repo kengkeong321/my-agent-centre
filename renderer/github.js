@@ -972,10 +972,13 @@ window.GitHubTab = function install(app) {
         el('div', { class: 'gh-c-sum' }, el('span', { class: 'grow gh-c-text', text: c.summary || '(no message)' }), unpushed(c.sha) ? el('span', { class: 'gh-up', title: 'Not pushed yet', text: '↑' }) : null),
         el('div', { class: 'gh-c-meta' }, el('span', { class: 'gh-c-who', text: `${c.author} · ${timeAgo(c.date)}` }),
           ...branches.slice(0, 3).map((r) => el('span', { class: 'gh-ref', text: r })),
-          ...tags.slice(0, 4).map((t) => el('span', { class: 'gh-ref gh-tag', title: `Tag ${t}${ghTagsPending().includes(t) ? ' (not pushed yet)' : ''}`, text: `🏷 ${t}` })))));
+          ...tags.slice(0, 4).map((t) => el('span', { class: 'gh-ref gh-tag', title: `Tag ${t}${ghTagsPending().includes(t) ? ' (not pushed yet)' : ''}`, text: t })))));
     });
     if (C) {
-      if (!rows.length) rows.push(el('div', { class: 'gh-none', text: G.hfilter.trim() && C[C.tab].length ? 'No commits match.' : 'No commits — see the other tab.' }));
+      if (!rows.length) {
+        const other = (C.tab === 'behind' ? C.ahead : C.behind).length; // point across only when the other tab has something
+        rows.push(el('div', { class: 'gh-none', text: G.hfilter.trim() && C[C.tab].length ? 'No commits match.' : other ? 'No commits here — see the other tab.' : 'No commits.' }));
+      }
     } else if (L.loading) rows.push(el('div', { class: 'gh-none', text: 'Loading…' }));
     else if (!L.commits.length) rows.push(el('div', { class: 'gh-none', text: 'No commits yet.' }));
     else if (G.hfilter.trim()) {
@@ -1340,7 +1343,15 @@ window.GitHubTab = function install(app) {
       removable ? el('span', {
         class: 'gh-x', role: 'button', tabindex: '0', title: 'Remove from this list', 'aria-label': `Remove ${baseName(p)} from this list`, text: '×',
         onclick: (e) => { e.stopPropagation(); ghForget(p); draw(); },
-        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); ghForget(p); draw(); } },
+        onkeydown: (e) => {
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.preventDefault(); e.stopPropagation();
+          // Focus moves to a neighbouring row first: draw() restores focus by row title, and this row is going.
+          const all = [...list.querySelectorAll('.menu-item')], i = all.indexOf(e.currentTarget.closest('.menu-item'));
+          const next = all[i + 1] || all[i - 1];
+          if (next) next.focus();
+          ghForget(p); draw();
+        },
       }) : null);
       const match = (p) => !q || p.toLowerCase().includes(q);
       if (auto && match(auto)) { rows.push(el('div', { class: 'menu-section', text: 'Explorer folder' }), row(auto, 'explorer', false)); seen.add(normPath(auto)); }
@@ -1879,7 +1890,7 @@ window.GitHubTab = function install(app) {
       if (recent.length) rows.push(el('div', { class: 'menu-section', text: 'Recent branches' }), ...recent.map((b) => row(b, false)));
       if (other.length) rows.push(el('div', { class: 'menu-section', text: plain ? 'Other branches' : 'Branches' }), ...other.map((b) => row(b, false)));
       if (remote.length) rows.push(el('div', { class: 'menu-section', text: 'Remote branches' }), ...remote.map((b) => row(b, true)));
-      if (!rows.length) rows.push(el('div', { class: 'gh-none', text: q ? 'No branches match.' : 'No other branches. Create one with New branch.' }));
+      if (!rows.length) rows.push(el('div', { class: 'gh-none', text: q ? 'No branches match.' : plain ? 'No other branches. Create one with New branch.' : 'No other branches.' }));
       list.replaceChildren(...rows);
       const p = list.querySelector('.gh-br.picked');
       if (p) p.scrollIntoView({ block: 'nearest' });
