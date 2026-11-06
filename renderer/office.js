@@ -303,6 +303,7 @@ export function mount(host) {
     add('span', 'grow', head);
     const x = add('button', 'px', head, '×');
     x.title = 'Close (Esc)';
+    x.setAttribute('aria-label', 'Close');
     x.addEventListener('click', closePop);
     P.name = add('div', 'pn', pop);
     P.detail = add('div', 'pd', pop);

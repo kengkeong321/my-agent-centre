@@ -112,6 +112,8 @@
   <!-- Settings: opens from the gear at the bottom of the activity bar. -->
   <div id="settingsMenu" class="menu fixed-bl" hidden>
     <div class="menu-row"><span>Sources</span><div id="sourceChecks" class="checks" aria-label="Session sources"></div></div>
+    <!-- Accent colour: swatches rendered by renderSettings (app.js); the colour lands on --brand (lib/theme.js). -->
+    <div class="menu-row"><span>Accent colour</span><div id="accentSwatches" class="swatches" role="radiogroup" aria-label="Accent colour"></div></div>
     <label class="menu-row"><span>Show finished agents</span><input id="chkFinished" type="checkbox"></label>
     <label class="menu-row"><span>Notify when a task finishes</span><input id="chkNotify-done" type="checkbox"></label>
     <label class="menu-row"><span>Notify when Claude needs you</span><input id="chkNotify-needsYou" type="checkbox"></label>
@@ -127,7 +129,7 @@
     <button id="btnCheckUpdate" class="menu-item"><span class="grow"><span>Check for Claude update</span><span id="updateInfo" class="sub"></span></span></button>
     <button id="btnCheckVscode" class="menu-item"><span class="grow"><span>Check for VS Code update</span><span id="vscodeInfo" class="sub"></span></span></button>
     <hr>
-    <div id="aboutInfo" class="menu-row small muted" style="flex-direction:column;align-items:flex-start"></div>
+    <div id="aboutInfo" class="menu-row small muted menu-note"></div>
   </div>
 
   <!-- Sessions: opens under the clock button in the chat's title row. -->
@@ -163,7 +165,7 @@
     <div class="dpanel stage-wrap" data-panel="agents">
       <div class="stage-head">
         <button id="btnOverview" class="btn sm" hidden>← All sessions</button>
-        <button id="btnAgentsFolder" class="btn sm agents-folder" hidden aria-haspopup="true"><span aria-hidden="true">&#128193;</span> <span id="agentsFolderLabel">All folders</span> <span class="chev" aria-hidden="true">&#9662;</span></button>
+        <button id="btnAgentsFolder" class="btn sm agents-folder" hidden aria-haspopup="true"><span id="agentsFolderLabel">All folders</span> <span class="chev" aria-hidden="true">&#9662;</span></button>
         <div id="stageTitle" class="t">All sessions</div>
         <div class="stage-tools" id="stageTools"></div>
       </div>
@@ -188,6 +190,7 @@
     </div>
 
     <div class="dpanel log-panel" data-panel="flutter">
+      <div id="flutterTabs" class="fl-tabs" role="tablist" aria-label="Flutter projects" hidden></div>
       <div id="flutterBar" class="panel-tools fl-bar"></div>
       <pre id="flutterLog" class="log fl-log"></pre>
       <div id="flutterEmpty" class="ex-empty" hidden>
@@ -374,11 +377,13 @@
 </div>
 
 <script src="lib/paths.js"></script>
+<script src="lib/theme.js"></script>
 <script src="lib/file-types.js"></script>
 <script src="lib/session-model.js"></script>
 <script src="lib/window-kind.js"></script>
 <script src="lib/search-query.js"></script>
 <script src="lib/flutter-devices.js"></script>
+<script src="lib/flutter-tabs.js"></script>
 <script src="lib/shortcuts.js"></script>
 <script src="lib/git-rules.js"></script>
 <script src="lib/merge-conflicts.js"></script>

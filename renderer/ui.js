@@ -142,7 +142,7 @@
   // ─────────────────────────────────────────────────────────
 
   // ───── Banner ────────────────────────────────────────────────────
-  // The one-line notice under the title bar (#banner), with a ✕ and a severity colour. Each source owns a
+  // The one-line notice under the title bar (#banner), with a × and a severity colour. Each source owns a
   // key (lib/banner-model.js): text sets that key's message, empty text clears only that key, so a clean
   // Replace All cannot wipe an unread config error. opts: { key = 'misc', severity = 'warn' | 'error' |
   // 'info', clearAfter (ms): clears it again later, unless that key shows another text by then }.
@@ -160,7 +160,7 @@
       el('button', {
         class: 'banner-x', title: 'Dismiss', 'aria-label': 'Dismiss',
         onclick: () => { bannerModel.clear(e.key); paintBanner(); },
-      }, '✕'));
+      }, '×'));
   }
   function banner(text, opts = {}) {
     if (!bannerModel) return;

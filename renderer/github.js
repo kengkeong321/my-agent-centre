@@ -969,7 +969,7 @@ window.GitHubTab = function install(app) {
           ...tags.slice(0, 4).map((t) => el('span', { class: 'gh-ref gh-tag', title: `Tag ${t}${ghTagsPending().includes(t) ? ' (not pushed yet)' : ''}`, text: `🏷 ${t}` })))));
     });
     if (C) {
-      if (!rows.length) rows.push(el('div', { class: 'gh-none', text: G.hfilter.trim() && C[C.tab].length ? 'No commits match.' : 'No commits' }));
+      if (!rows.length) rows.push(el('div', { class: 'gh-none', text: G.hfilter.trim() && C[C.tab].length ? 'No commits match.' : 'No commits — see the other tab.' }));
     } else if (L.loading) rows.push(el('div', { class: 'gh-none', text: 'Loading…' }));
     else if (!L.commits.length) rows.push(el('div', { class: 'gh-none', text: 'No commits yet.' }));
     else if (G.hfilter.trim()) {
@@ -1307,7 +1307,11 @@ window.GitHubTab = function install(app) {
       el('span', { class: 'grow', text: baseName(p) }),
       tag === 'explorer' ? el('span', { class: 'tag', text: 'Explorer folder' }) : null,
       ghAb(p), ghDot(p), ghStashDot(p),
-      removable ? el('span', { class: 'gh-x', role: 'button', title: 'Remove from this list', 'aria-label': `Remove ${baseName(p)} from this list`, onclick: (e) => { e.stopPropagation(); ghForget(p); draw(); }, text: '×' }) : null);
+      removable ? el('span', {
+        class: 'gh-x', role: 'button', tabindex: '0', title: 'Remove from this list', 'aria-label': `Remove ${baseName(p)} from this list`, text: '×',
+        onclick: (e) => { e.stopPropagation(); ghForget(p); draw(); },
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); ghForget(p); draw(); } },
+      }) : null);
       const match = (p) => !q || p.toLowerCase().includes(q);
       if (auto && match(auto)) { rows.push(el('div', { class: 'menu-section', text: 'Explorer folder' }), row(auto, 'explorer', false)); seen.add(normPath(auto)); }
       const rest = G.repos.filter((p) => !seen.has(normPath(p)) && match(p));
@@ -1841,7 +1845,7 @@ window.GitHubTab = function install(app) {
       if (recent.length) rows.push(el('div', { class: 'menu-section', text: 'Recent branches' }), ...recent.map((b) => row(b, false)));
       if (other.length) rows.push(el('div', { class: 'menu-section', text: plain ? 'Other branches' : 'Branches' }), ...other.map((b) => row(b, false)));
       if (remote.length) rows.push(el('div', { class: 'menu-section', text: 'Remote branches' }), ...remote.map((b) => row(b, true)));
-      if (!rows.length) rows.push(el('div', { class: 'gh-none', text: q ? 'No branches match.' : 'No other branches.' }));
+      if (!rows.length) rows.push(el('div', { class: 'gh-none', text: q ? 'No branches match.' : 'No other branches. Create one with New branch.' }));
       list.replaceChildren(...rows);
       const p = list.querySelector('.gh-br.picked');
       if (p) p.scrollIntoView({ block: 'nearest' });

@@ -305,7 +305,7 @@
     if ($('#sessionsMenu').hidden) return; // drawn when the pop-up opens (openSessionsMenu → dirty)
     const box = $('#sessionList');
     if (!list.length) {
-      box.replaceChildren(el('div', { class: 'empty', text: S.sessions.size ? 'No sessions match these filters.' : 'No Claude sessions yet.' }));
+      box.replaceChildren(el('div', { class: 'empty', text: S.sessions.size ? 'No sessions match these filters.' : 'No Claude sessions yet. Start one with +.' }));
       return;
     }
     // The whole history is listed now; draw the newest part and grow on request.
@@ -1179,8 +1179,8 @@
     fb.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send.click(); } });
     return [
       el('div', { class: 'row plan-btns' },
-        el('button', { class: `btn${sz} primary`, title: 'Approve the plan and start working in Auto mode (no permission prompts)', onclick: () => reply('plan-bypass') }, '⚡ Approve & Auto'),
-        el('button', { class: `btn${sz} danger`, title: 'Don’t start — Claude stops and waits for your next message', onclick: () => reply('deny', PLAN_STOP) }, '✕ Not approve'),
+        el('button', { class: `btn${sz} primary`, title: 'Approve the plan and start working in Auto mode (no permission prompts)', onclick: () => reply('plan-bypass') }, 'Approve & Auto'),
+        el('button', { class: `btn${sz} danger`, title: 'Don’t start — Claude stops and waits for your next message', onclick: () => reply('deny', PLAN_STOP) }, '× Not approve'),
         el('button', { class: `btn${sz}`, title: 'Don’t start — Claude revises the plan and presents it again', onclick: () => reply('deny', PLAN_REVISE) }, '↻ Keep planning'),
         el('button', { class: `btn${sz}`, title: 'Tell Claude what to change', onclick: () => { fb.hidden = false; send.hidden = false; fb.focus(); } }, '✎ Other…')),
       fb, send,
@@ -1606,7 +1606,7 @@
 
   async function loadActivity(s, keepScroll) {
     if (!s.projectKey) {
-      S.activity.view = el('div', { class: 'empty', text: 'This session has no transcript file yet.' });
+      S.activity.view = el('div', { class: 'empty', text: 'This session has no transcript file yet. Send a message below to start one.' });
       renderPanel();
       return;
     }
@@ -1638,7 +1638,7 @@
     box._sigs = r.items.map((it, i) => itemSig(it, r.items[i + 1]));
     box._key = s.key;
     box._plain = !r.error && !r.truncated && r.items.length > 0; // only a plain list is patched in place
-    if (!r.items.length && !r.error) box.append(el('div', { class: 'empty', text: 'Nothing in this session yet.' }));
+    if (!r.items.length && !r.error) box.append(el('div', { class: 'empty', text: 'Nothing in this session yet. Send a message below to start.' }));
     box.append(workLine());
     pruneStream(s.sessionId, r.items);
     placeStream(box, s.sessionId);
@@ -2059,8 +2059,7 @@
     u.clock = el('span', { class: 'clock-pill', hidden: true },
       el('span', { class: 'ic-clock', 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>' }),
       el('span', { class: 'n' }));
-    u.mic = el('span', { class: 'mic', 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>' });
-    u.card = el('div', { class: 'card' }, u.menu, u.files, el('div', { class: 'ta-row' }, u.ta, u.mic),
+    u.card = el('div', { class: 'card' }, u.menu, u.files, el('div', { class: 'ta-row' }, u.ta),
       el('div', { class: 'bar' }, u.attach, u.slash, u.busy, u.clock, u.agents, u.modelPill, el('span', { class: 'grow' }), u.modePill, u.send),
       u.model, u.effort, u.mode, u.picker);
     u.root = el('div', { class: 'composer' }, u.asks, u.other, u.queued, u.note, u.flash, u.card,
@@ -2285,7 +2284,7 @@
     const u = C.ui;
     if (!u) return;
     if (err) {
-      u.flash.replaceChildren(el('span', { text }), el('button', { class: 'link', 'aria-label': 'Dismiss', onclick: () => { u.flash.hidden = true; } }, '✕'));
+      u.flash.replaceChildren(el('span', { text }), el('button', { class: 'link', 'aria-label': 'Dismiss', onclick: () => { u.flash.hidden = true; } }, '×'));
       u.flash.hidden = false;
       setText(u.status, '');
       return;
@@ -2340,7 +2339,7 @@
     else if (mode === 'vscode') setText(u.note, 'VS Code is working in this session — sending opens it there with your message.');
     else if (noCwd) setText(u.note, 'This session has no folder, so it can’t be continued here.');
     else if (mode === 'queue') setText(u.note, `${t.s.source === 'cli' ? 'A terminal' : 'Another app'} is working in this session — your message sends when its turn ends.`);
-    u.ta.placeholder = mode === 'vscode' ? 'Message for VS Code…' : 'Ctrl+L to focus or unfocus Claude';
+    u.ta.placeholder = mode === 'vscode' ? 'Message for VS Code…' : 'Message Claude… (Ctrl+L)';
     if (u.busy.hidden !== !busy) u.busy.hidden = !busy;
     let icon = '↑';
     let label = 'Send (Enter)';
@@ -2445,7 +2444,7 @@
     if (!u) return;
     const list = (u.key && C.files.get(u.key)) || [];
     u.files.hidden = !list.length;
-    // An image chip opens the image at full size; ✕ only removes it.
+    // An image chip opens the image at full size; × only removes it.
     u.files.replaceChildren(...list.map((a, i) => el('div', {
       class: `att${a.thumb ? ' viewable' : ''}`, title: a.thumb ? `${a.path}\nClick to view` : a.path,
       onclick: a.thumb ? () => openImage({ src: a.thumb, name: a.name, path: a.path }) : null,
@@ -2456,7 +2455,7 @@
       el('button', {
         class: 'att-x', 'aria-label': `Remove ${a.name}`, title: 'Remove',
         onclick: (e) => { e.stopPropagation(); if (a.thumb) URL.revokeObjectURL(a.thumb); list.splice(i, 1); renderFiles(); updateComposer(); },
-      }, '✕'))));
+      }, '×'))));
   }
 
   // A sent message ends with "Attached files:" and one "- path (type, size)" line per file (see
@@ -3528,7 +3527,7 @@
     mcp(list, ctx) {
       const out = [];
       if (!ctx.live) out.push(el('div', { class: 'pop-note', text: 'No chat is running for this session in the app, so this is your configuration. Servers connect when a chat starts; Reconnect / Disable appear then.' }));
-      if (!list.length) out.push(el('div', { class: 'muted', text: 'No MCP servers configured.' }));
+      if (!list.length) out.push(el('div', { class: 'muted', text: 'No MCP servers configured. Add one with claude mcp add, or in .mcp.json.' }));
       for (const m of list) {
         const cfg = m.config || {};
         const act = (kind, arg) => async () => {
@@ -3601,7 +3600,7 @@
     hooks(d) {
       const hooks = d.hooks || [];
       return [
-        hooks.length ? jsonTree(hooks) : el('div', { class: 'muted', text: 'No hooks are configured.' }),
+        hooks.length ? jsonTree(hooks) : el('div', { class: 'muted', text: 'No hooks are configured. Add them under "hooks" in settings.json.' }),
         el('details', {}, el('summary', { text: `Hook events (${(d.eventCatalog || []).length})` }),
           el('dl', { class: 'jtree root' }, (d.eventCatalog || []).flatMap((e) => [el('dt', { text: e.name }), el('dd', { text: e.summary || '' })]))),
       ];
@@ -3612,7 +3611,7 @@
       return [
         rules.length ? el('div', { class: 'plist' }, rules.map((r) => el('div', { class: 'prow' },
           el('span', { class: `pill ${r.behavior === 'allow' ? 'approved' : r.behavior === 'deny' ? 'not-approved' : 'awaiting-approval'}`, text: r.behavior }),
-          el('div', { class: 'grow' }, el('div', { class: 'mono', text: r.rule }), el('div', { class: 'muted small', text: r.source }))))) : el('div', { class: 'muted', text: 'No permission rules.' }),
+          el('div', { class: 'grow' }, el('div', { class: 'mono', text: r.rule }), el('div', { class: 'muted small', text: r.source }))))) : el('div', { class: 'muted', text: 'No permission rules. Add them under "permissions" in settings.json.' }),
         (st.workspaceDirectories || []).length ? [el('h4', { text: 'Workspace folders' }), ...st.workspaceDirectories.map((w) => el('div', { class: 'mono small', text: `${w.path}  (${w.source})` }))] : null,
       ].flat();
     },
@@ -3628,6 +3627,9 @@
     mirrors: new Set(), mirrorRestart: new Map(), devices: null, loadingDevices: false, view: store.get('flutterView', 'run'), ui: null,
     // normPath -> the folder as main named it, so a running folder stays in the folder menu.
     paths: new Map(),
+    // The project tabs: normPath -> folder, in strip order. closing: tabs closed while flutter stops, whose
+    // last output must not land in a closed project's buffer.
+    tabs: new Map(), closing: new Set(),
     // Live device detection (flutterSync): on while the panel is on screen for a Flutter folder.
     live: false, poll: null, devTimer: null, devicesStale: false,
   };
@@ -3643,6 +3645,14 @@
     const picked = store.get(flutterPickKey(base), '');
     return { base, cwd: picked || base || null };
   }
+  // What main says is alive in a folder. A reloaded page finds its running projects again this way.
+  function flutterNoteLive(k, cwd, r) {
+    if (r.running) F.running.set(k, r.running);
+    if (r.logs) F.logsOn.add(k);
+    if (!r.running && !r.logs) return;
+    if (!F.paths.has(k)) F.paths.set(k, cwd);
+    flutterTabAdd(k, cwd);
+  }
   // pubspec.yaml check per folder; a "no" is asked again after a few seconds, so a folder that
   // becomes a Flutter project (flutter create, git checkout) is picked up without a restart.
   function flutterDetect(cwd) {
@@ -3654,8 +3664,7 @@
     window.stage.flutter.detect(cwd).then((r) => {
       const was = F.detect.get(k);
       F.detect.set(k, !!r.ok);
-      if (r.running) F.running.set(k, r.running);
-      if (r.logs) F.logsOn.add(k);
+      flutterNoteLive(k, cwd, r);
       if (!!r.ok !== was) renderFlutter();
     });
   }
@@ -3665,7 +3674,11 @@
     F.knownLoading = true;
     try {
       const all = await window.stage.folders.known();
-      const checks = await Promise.all(all.filter((f) => f.exists).map(async (f) => ((await window.stage.flutter.detect(f.path)).ok ? f : null)));
+      const checks = await Promise.all(all.filter((f) => f.exists).map(async (f) => {
+        const r = await window.stage.flutter.detect(f.path);
+        flutterNoteLive(normPath(f.path), f.path, r);
+        return r.ok ? f : null;
+      }));
       F.known = checks.filter(Boolean).map((f) => ({ path: f.path, name: f.name || baseName(f.path) }));
       F.knownAt = Date.now();
     } catch { F.known = F.known || []; }
@@ -3708,6 +3721,65 @@
     renderFlutter();
   }
 
+  // The project tabs: one per folder with activity (run, clean or logs). A tab only views the per-folder
+  // state above, and a click picks its folder the way the dropdown does. A tab stays after its process ends.
+  function flutterTabStatus(k) {
+    return FlutterTabs.tabStatus({ running: F.running.get(k) || null, logs: F.logsOn.has(k), exit: F.exit.get(k) || 0 });
+  }
+  function flutterTabAdd(k, cwd) {
+    if (F.tabs.has(k) || F.closing.has(k)) return;
+    F.tabs.set(k, cwd);
+    renderFlutterTabs();
+  }
+  function renderFlutterTabs() {
+    const bar = $('#flutterTabs');
+    const selected = F.ui ? F.ui.k : null;
+    const items = [...F.tabs].map(([k, p]) => ({ k, p, name: baseName(p), status: flutterTabStatus(k), on: k === selected }));
+    bar.hidden = !F.on || !items.length;
+    const sig = JSON.stringify(items);
+    if (bar.dataset.sig === sig) return;
+    bar.dataset.sig = sig;
+    bar.replaceChildren(...items.map((x) => el('button', {
+      class: `dtab${x.on ? ' on' : ''}`, role: 'tab', 'aria-selected': String(x.on), title: `${x.p} · ${x.status}`,
+      onclick: () => flutterPickFolder(x.p),
+      onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); flutterTabClose(x.k); } },
+    },
+    el('span', { class: `fl-dot ${x.status}`, 'aria-hidden': 'true' }),
+    el('span', { class: 'lbl', text: x.name }),
+    el('span', {
+      class: 'x', role: 'button', tabindex: '0', title: `Close ${x.name}`, 'aria-label': `Close ${x.name}`,
+      onclick: (e) => { e.stopPropagation(); flutterTabClose(x.k); },
+    }))));
+  }
+  // × on a tab whose flutter is alive asks first, then stops it. The output goes with the tab.
+  async function flutterTabClose(k) {
+    const cwd = F.tabs.get(k);
+    if (!cwd) return;
+    if (flutterTabStatus(k) === 'running') {
+      const answer = await UI.confirm({
+        title: `Stop ${baseName(cwd)}?`,
+        text: `Flutter is still running in ${baseName(cwd)}. Closing this tab stops it.`,
+        buttons: [{ label: 'Cancel', value: null }, { label: 'Stop and close', value: 'stop', cls: 'danger' }],
+      });
+      if (answer !== 'stop' || !F.tabs.has(k)) return;
+      const run = F.running.has(k);
+      const logs = F.logsOn.has(k);
+      if (run || logs) F.closing.add(k);
+      if (run) window.stage.flutter.stop(cwd);
+      if (logs) window.stage.flutter.stop(cwd, 'logs');
+    }
+    const selected = !!F.ui && F.ui.k === k;
+    const next = FlutterTabs.nextAfterClose([...F.tabs.keys()], k);
+    F.tabs.delete(k);
+    F.logs.delete(logKey(k, 'run'));
+    F.logs.delete(logKey(k, 'logs'));
+    F.exit.delete(k);
+    F.runOn.delete(k);
+    if (selected && next) await flutterPickFolder(F.tabs.get(next));
+    else if (selected) showLog();
+    updateFlutter();
+  }
+
   function renderFlutter() {
     const { cwd } = flutterCwd();
     const k = cwd ? normPath(cwd) : null;
@@ -3720,7 +3792,7 @@
     $('#flutterLog').hidden = !k;
     $('#flutterEmpty').hidden = !!k;
     flutterSync();
-    if (!k) return;
+    if (!k) { renderFlutterTabs(); return; }
     const u = flutterUi();
     u.ok = ok;
     if (u.k !== k) {
@@ -3761,14 +3833,16 @@
       const r = await fn();
       if (r && !r.ok && r.error) appendLog(u.cwd, `${r.error}\n`, view || 'run');
     };
-    const btn = (cls, label, title, onclick) => el('button', { class: `btn sm ${cls}`, title, 'aria-label': title, onclick }, label);
+    // The visible label is the accessible name; only the glyph-only ↻ carries an aria-label (below).
+    const btn = (cls, label, title, onclick) => el('button', { class: `btn sm ${cls}`, title, onclick }, label);
     const device = () => (F.devices || []).find((d) => d.id === u.device.value) || null;
     u.proj = el('span', { class: 'fl-proj fl-warn', hidden: true });
     u.folder = el('select', { class: 'fl-folder', 'aria-label': 'Flutter folder', title: 'Folder to run', onchange: () => flutterPickFolder(u.folder.value) });
     u.folder.addEventListener('mousedown', () => flutterKnown(false));
     u.device = el('select', { 'aria-label': 'Flutter device', title: 'Device for run, logs and mirror', onchange: () => { store.set('flutterDevice', u.device.value); updateFlutter(); } });
     u.refresh = btn('', '↻', 'Refresh the device list', () => loadDevices());
-    u.mirror = btn('', '📱 Mirror', 'Show this phone’s screen in a window', async () => {
+    u.refresh.setAttribute('aria-label', 'Refresh the device list');
+    u.mirror = btn('', 'Mirror', 'Show this phone’s screen in a window', async () => {
       const d = device();
       if (!d) return;
       if (F.mirrors.has(d.id)) { window.stage.mirror.stop(d.id); return; }
@@ -3795,10 +3869,10 @@
       F.runOn.set(u.k, d ? d.name : u.device.value);
       act(() => window.stage.flutter.run({ cwd: u.cwd, deviceId: u.device.value }), 'run');
     });
-    u.reload = btn('', '⚡ Hot reload', 'Hot reload (r)', () => window.stage.flutter.input({ cwd: u.cwd, key: 'r' }));
+    u.reload = btn('', 'Hot reload', 'Hot reload (r)', () => window.stage.flutter.input({ cwd: u.cwd, key: 'r' }));
     u.restart = btn('', '↻ Hot restart', 'Hot restart (R)', () => window.stage.flutter.input({ cwd: u.cwd, key: 'R' }));
     u.stop = btn('danger', '■ Stop', 'Stop flutter', () => window.stage.flutter.stop(u.cwd));
-    u.logsBtn = btn('', '📜 Logs', 'Stream the device’s logs (flutter logs)', () => {
+    u.logsBtn = btn('', 'Logs', 'Stream the device’s logs (flutter logs)', () => {
       if (F.logsOn.has(u.k)) { window.stage.flutter.stop(u.cwd, 'logs'); return; }
       act(() => window.stage.flutter.logs({ cwd: u.cwd, deviceId: u.device.value }), 'logs');
     });
@@ -3817,6 +3891,7 @@
   function updateFlutter() {
     const u = F.ui;
     if (!u) return;
+    renderFlutterTabs();
     const running = F.running.get(u.k) || null;
     const code = F.exit.get(u.k);
     const d = (F.devices || []).find((x) => x.id === u.device.value) || null;
@@ -3834,11 +3909,11 @@
     u.restart.hidden = running !== 'run';
     u.stop.hidden = !running;
     u.logsBtn.disabled = !u.device.value && !logsOn;
-    setText(u.logsBtn, logsOn ? '■ Stop logs' : '📜 Logs');
+    setText(u.logsBtn, logsOn ? '■ Stop logs' : 'Logs');
     toggle(u.logsBtn, 'danger', logsOn);
     const mirroring = !!(d && F.mirrors.has(d.id));
     u.mirror.disabled = !android && !mirroring;
-    setText(u.mirror, mirroring ? '■ Stop mirror' : '📱 Mirror');
+    setText(u.mirror, mirroring ? '■ Stop mirror' : 'Mirror');
     toggle(u.mirror, 'danger', mirroring);
     u.mirror.title = android || mirroring ? (mirroring ? 'Close the mirror window' : 'Show this phone’s screen in a window (scrcpy)') : 'Mirroring works for Android devices only';
     u.sound.disabled = !android && !mirroring;
@@ -3877,7 +3952,7 @@
       const want = store.get('flutterDevice', '');
       u.device.replaceChildren(...(F.devices.length
         ? F.devices.map((d) => el('option', { value: d.id, text: `${d.name}${d.platform ? ` · ${d.platform}` : ''}` }))
-        : [el('option', { value: '', text: 'No devices found' })]));
+        : [el('option', { value: '', text: 'No devices found — connect one or start an emulator, then ↻' })]));
       // A phone or emulator that just connected takes the selection (and is remembered); else the device
       // on screen while still connected; else the saved one; else the first phone; else the first device.
       const pick = FlutterDevices.pickDevice({ prev, list: F.devices, keep, saved: want });
@@ -3917,6 +3992,7 @@
 
   function appendLog(cwd, text, channel = 'run') {
     const k = normPath(cwd);
+    if (F.closing.has(k)) return;
     if (!F.paths.has(k)) F.paths.set(k, cwd);
     const lk = logKey(k, channel);
     text = String(text).replace(ANSI, '');
@@ -3934,18 +4010,23 @@
   function onFlutterState({ cwd, channel, running, code }) {
     const k = normPath(cwd);
     if (!F.paths.has(k)) F.paths.set(k, cwd);
+    if (running) { F.closing.delete(k); flutterTabAdd(k, cwd); }
+    const closing = F.closing.has(k);
+    const closed = () => { if (!F.running.has(k) && !F.logsOn.has(k)) F.closing.delete(k); };
     if (channel === 'logs') {
       if (running) F.logsOn.add(k); else { F.logsOn.delete(k); appendLog(cwd, '\n[device logs stopped]\n', 'logs'); }
+      closed();
       if (F.ui) flutterFolderOptions(F.ui, true);
       updateFlutter();
       return;
     }
     if (running) { F.running.set(k, running); F.exit.delete(k); } else F.running.delete(k);
     if (!running) {
-      if (code) F.exit.set(k, code);
+      if (code && !closing) F.exit.set(k, code);
       appendLog(cwd, code ? `\n[stopped · exit code ${code}]\n` : '\n[done]\n', 'run');
-      if (code && F.ui && F.ui.k === k) { setView('run'); activate('flutter'); }
+      if (code && !closing && F.ui && F.ui.k === k) { setView('run'); activate('flutter'); }
     }
+    closed();
     if (F.ui) flutterFolderOptions(F.ui, true);
     updateFlutter();
     if (!running) devicesAgain(); // a device change seen during the run
@@ -4880,15 +4961,35 @@
     });
     return amdLoading;
   }
-  function setupMonaco(m) {
-    m.editor.defineTheme('cas', {
+  // A stylesheet token (styles.css :root), read once from the document and kept; the fallback is the
+  // token's value there, for a name the stylesheet no longer defines. Monaco and xterm take plain colour strings.
+  const cssTokens = new Map();
+  function cssToken(name, fallback) {
+    if (!cssTokens.has(name)) cssTokens.set(name, (getComputedStyle(document.documentElement).getPropertyValue(name) || '').trim() || fallback);
+    return cssTokens.get(name);
+  }
+  // The editor's colours match the stylesheet's tokens; the focus border and cursor follow the accent (Settings).
+  function casTheme(accent) {
+    const brand = Theme.normalize(accent) || Theme.DEFAULT;
+    const bg = cssToken('--bg', '#1f1f1f');
+    return {
       base: 'vs-dark', inherit: true, rules: [],
       colors: {
-        'editor.background': '#1f1f1f', 'editor.lineHighlightBackground': '#2a2d2e', 'editorLineNumber.foreground': '#6e6e6e', 'editorLineNumber.activeForeground': '#cccccc',
-        'editor.selectionBackground': '#264f78', 'editorGutter.background': '#1f1f1f', 'minimap.background': '#1f1f1f', 'editorWidget.background': '#202020', 'editorWidget.border': '#2b2b2b',
-        'input.background': '#313131', 'focusBorder': '#d97757', 'editorIndentGuide.background1': '#404040', 'editorIndentGuide.activeBackground1': '#707070', 'scrollbarSlider.background': '#79797966',
+        'editor.background': bg, 'editor.lineHighlightBackground': cssToken('--surface-2', '#2a2d2e'), 'editorLineNumber.foreground': cssToken('--faint', '#6e6e6e'), 'editorLineNumber.activeForeground': cssToken('--text', '#cccccc'),
+        'editor.selectionBackground': '#264f78', 'editorGutter.background': bg, 'minimap.background': bg, 'editorWidget.background': '#202020', 'editorWidget.border': cssToken('--border', '#2b2b2b'),
+        'input.background': cssToken('--surface-3', '#313131'), 'focusBorder': brand, 'editorCursor.foreground': brand, 'editorIndentGuide.background1': '#404040', 'editorIndentGuide.activeBackground1': '#707070', 'scrollbarSlider.background': '#79797966',
       },
-    });
+    };
+  }
+  // Redefining a theme under its name and setting it again restyles every editor that uses it.
+  function applyMonacoAccent(accent) {
+    const m = E.monaco;
+    if (!m) return; // not loaded yet: setupMonaco reads the saved accent when it is
+    m.editor.defineTheme('cas', casTheme(accent));
+    m.editor.setTheme('cas');
+  }
+  function setupMonaco(m) {
+    m.editor.defineTheme('cas', casTheme(store.get('accent', null)));
     // The TypeScript service's checks are the heavy part, and without web workers they would run on the
     // UI thread; colouring and editing do not need them.
     const ts = m.languages.typescript;
@@ -5486,12 +5587,17 @@
   // as long as this page: collapsing the panel keeps them, closing the Terminal tab kills them all.
   const XTERM_BASE = new URL('../node_modules/@xterm/', location.href).href;
   const XTERM_PATHS = { 'xterm': `${XTERM_BASE}xterm/lib/xterm`, 'xterm-fit': `${XTERM_BASE}addon-fit/lib/addon-fit`, 'xterm-links': `${XTERM_BASE}addon-web-links/lib/addon-web-links` };
-  // VS Code's dark terminal palette on the panel's background.
-  const TERM_THEME = {
-    background: '#181818', foreground: '#cccccc', cursor: '#cccccc', cursorAccent: '#181818', selectionBackground: '#264f78',
-    black: '#000000', red: '#cd3131', green: '#0dbc79', yellow: '#e5e510', blue: '#2472c8', magenta: '#bc3fbc', cyan: '#11a8cd', white: '#e5e5e5',
-    brightBlack: '#666666', brightRed: '#f14c4c', brightGreen: '#23d18b', brightYellow: '#f5f543', brightBlue: '#3b8eea', brightMagenta: '#d670d6', brightCyan: '#29b8db', brightWhite: '#e5e5e5',
-  };
+  // VS Code's dark terminal palette on the panel's background (the stylesheet's --surface / --text, read
+  // when the first terminal is made, so after the stylesheet loaded).
+  function termTheme() {
+    const surface = cssToken('--surface', '#181818');
+    const text = cssToken('--text', '#cccccc');
+    return {
+      background: surface, foreground: text, cursor: text, cursorAccent: surface, selectionBackground: '#264f78',
+      black: '#000000', red: '#cd3131', green: '#0dbc79', yellow: '#e5e510', blue: '#2472c8', magenta: '#bc3fbc', cyan: '#11a8cd', white: '#e5e5e5',
+      brightBlack: '#666666', brightRed: '#f14c4c', brightGreen: '#23d18b', brightYellow: '#f5f543', brightBlue: '#3b8eea', brightMagenta: '#d670d6', brightCyan: '#29b8db', brightWhite: '#e5e5e5',
+    };
+  }
   // groups: terminals in list order, each { el, panes, focus }; a pane is { id (the shell's, once it
   // started), xt, fit, host, div, group, size, shell, cwd, exited }. early: output that arrived before
   // its pane learned the shell's id.
@@ -5571,7 +5677,7 @@
   function termMake(lib) {
     const xt = new lib.Terminal({
       fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13, lineHeight: 1.1,
-      cursorBlink: true, scrollback: 5000, theme: TERM_THEME, allowTransparency: false, drawBoldTextInBrightColors: true,
+      cursorBlink: true, scrollback: 5000, theme: termTheme(), allowTransparency: false, drawBoldTextInBrightColors: true,
     });
     const fit = new lib.FitAddon();
     xt.loadAddon(fit);
@@ -6028,7 +6134,7 @@
     setText($('#pathError'), hint || '');
     $('#pathError').style.color = hint ? 'var(--muted)' : '';
     const list = $('#knownList');
-    list.replaceChildren(el('div', { class: 'small muted', style: 'padding:6px 9px', text: 'Loading…' }));
+    list.replaceChildren(el('div', { class: 'small muted menu-note', text: 'Loading…' }));
     S.known = await window.stage.folders.known();
     const kindLabel = { recent: 'recent', repo: 'config', claude: 'has sessions' };
     // Each row has a × that removes the folder from this list (main/folders.js hide). Config repos and
@@ -6039,7 +6145,7 @@
       if (!r || !r.ok) { $('#pathError').style.color = ''; setText($('#pathError'), (r && r.error) || 'Could not remove the folder.'); return; }
       S.known = S.known.filter((x) => x !== k);
       row.remove();
-      if (!list.children.length) list.replaceChildren(el('div', { class: 'small muted', style: 'padding:6px 9px', text: 'No folders. Paste a path or choose one above.' }));
+      if (!list.children.length) list.replaceChildren(el('div', { class: 'small muted menu-note', text: 'No folders. Paste a path or choose one above.' }));
     };
     const rows = S.known.filter((k) => k.exists).map((k) => {
       const row = el('div', { class: 'known-row' });
@@ -6053,7 +6159,7 @@
       );
       return row;
     });
-    list.replaceChildren(...(rows.length ? rows : [el('div', { class: 'small muted', style: 'padding:6px 9px', text: 'No folders. Paste a path or choose one above.' })]));
+    list.replaceChildren(...(rows.length ? rows : [el('div', { class: 'small muted menu-note', text: 'No folders. Paste a path or choose one above.' })]));
   }
 
   function closeMenus() {
@@ -6106,7 +6212,38 @@
     for (const i of box.querySelectorAll('input')) i.checked = S.sources.has(i.dataset.src);
   }
 
+  // Accent colour: saved per machine (cas.accent), null for the stylesheet's coral. Lands on the --brand
+  // tokens (lib/theme.js) and the editor theme; every window reads the same localStorage.
+  function setAccent(hex) {
+    const n = Theme.normalize(hex);
+    if (!n || n === Theme.DEFAULT) store.set('accent', null); else store.set('accent', n);
+    Theme.apply(n);
+    applyMonacoAccent(n);
+    renderAccentSwatches();
+  }
+  function renderAccentSwatches() {
+    const box = $('#accentSwatches');
+    if (!box) return;
+    const cur = Theme.normalize(store.get('accent', null)) || Theme.DEFAULT;
+    const custom = !Theme.PRESETS.some((p) => p.hex === cur);
+    const swatch = (hex, label, on, extra) => el('button', {
+      class: 'swatch' + (extra ? ' ' + extra : ''), type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false',
+      'aria-label': label, title: label, style: hex ? `--sw:${hex};--sw-ink:${Theme.inkFor(hex)}` : '',
+    });
+    const items = Theme.PRESETS.map((p) => {
+      const b = swatch(p.hex, p.label, p.hex === cur);
+      b.addEventListener('click', () => setAccent(p.hex));
+      return b;
+    });
+    const pick = el('input', { type: 'color', id: 'accentCustom', 'aria-label': 'Custom accent colour', value: cur });
+    pick.addEventListener('input', () => setAccent(pick.value)); // live while the picker is open
+    const cb = swatch(custom ? cur : null, custom ? `Custom (${cur})` : 'Custom colour…', custom, 'custom');
+    cb.appendChild(pick);
+    box.replaceChildren(...items, cb);
+  }
+
   function renderSettings() {
+    renderAccentSwatches();
     const chk = $('#chkFinished');
     chk.checked = !!pref('showFinished');
     chk.onchange = () => { store.set('showFinished', chk.checked); $('#stage').dataset.sig = ''; dirty(); };
@@ -6361,6 +6498,7 @@
   }
 
   async function boot() {
+    Theme.apply(store.get('accent', null)); // before the first paint, so the saved accent never flashes coral
     const early = [];
     let ready = false;
     window.stage.onEvents((batch) => { if (ready) batch.forEach(handle); else early.push(...batch); });
@@ -6618,6 +6756,8 @@
     viewImage: (path) => viewSentImage({ path }),
     firstSession() { const x = visibleSessions(Date.now())[0]; return x && x.s.key; },
     openFile, closeFileTab, saveDoc, key: keyCommand, startNewIn, closeNewTab,
+    // The Flutter project tabs: state() takes an event as main would send it.
+    flutter: { state: onFlutterState, output: appendLog, tabs: () => [...F.tabs.keys()], close: flutterTabClose, pick: flutterPickFolder, selected: () => (F.ui ? F.ui.k : null), log: () => (F.ui ? F.ui.log.textContent : '') },
     explorer: {
       root: () => X.root, expand: (p) => exToggle(p, true), reveal: exReveal, menu: (p) => exMenuAt(p), beginRename: (p) => exBeginRenameAt(p), beginCreate: (p, dir) => exBeginCreate(p, !!dir),
       rows: () => exRows().filter((r) => !r.edit).map((r) => ({ name: r.name, depth: r.depth, dir: r.dir, git: r.git })),
