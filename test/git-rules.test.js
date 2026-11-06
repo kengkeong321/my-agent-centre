@@ -129,3 +129,20 @@ test('resolvable: only a conflicted file still on disk, outside a pull request p
   assert.equal(R.resolvable({ path: 'a', status: 'M', conflicted: true }, { number: 7 }), false, 'pull request preview');
   assert.equal(R.resolvable(null), false);
 });
+
+test('liveTick: a poll tick re-reads the status while the tab is up, idle and not hidden', () => {
+  assert.equal(R.liveTick({ live: true, busy: false, hidden: false }), true);
+  assert.equal(R.liveTick({ live: false, busy: false, hidden: false }), false, 'the tab is not up');
+  assert.equal(R.liveTick({ live: true, busy: true, hidden: false }), false, 'a write is running');
+  assert.equal(R.liveTick({ live: true, busy: false, hidden: true }), false, 'the window is minimised');
+});
+
+test('badgeSig: one string for the repository menu\'s pills and dots, in row order', () => {
+  const a = [{ path: 'C:\\a', behind: 1, ahead: 2, changed: true, stashed: false }, { path: 'C:\\b', behind: 0, ahead: 0, changed: false, stashed: true }];
+  assert.equal(R.badgeSig(a), R.badgeSig(a.map((e) => ({ ...e }))), 'the same badges give the same string');
+  assert.notEqual(R.badgeSig(a), R.badgeSig([{ ...a[0], changed: false }, a[1]]), 'a dot that changes flips it');
+  assert.notEqual(R.badgeSig(a), R.badgeSig([{ ...a[0], behind: 3 }, a[1]]), 'a pill that changes flips it');
+  assert.notEqual(R.badgeSig(a), R.badgeSig([a[1], a[0]]), 'row order counts');
+  assert.equal(R.badgeSig([{ path: 'C:\\c' }]), R.badgeSig([{ path: 'C:\\c', behind: 0, ahead: 0, changed: false, stashed: false }]), 'missing fields count as 0 / off');
+  assert.equal(R.badgeSig([]), '');
+});

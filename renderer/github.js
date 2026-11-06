@@ -28,7 +28,7 @@ window.GitHubTab = function install(app) {
     repo: store.get('gh.repo', null), // picked in the repository menu; null follows the Explorer
     repos: store.get('gh.repos', []), // the repository menu's list, most recent first
     cur: null, // the repository on screen
-    info: null, infoError: null, live: false, seq: 0, timer: null, poll: null, wired: false,
+    info: null, infoError: null, live: false, seq: 0, timer: null, poll: null, polling: null, wired: false,
     busy: null, progress: '', msg: null, msgTimer: null,
     view: store.get('gh.view', 'changes') === 'history' ? 'history' : 'changes',
     unchecked: new Set(), // changed files left out of the next commit (everything else goes in)
@@ -57,6 +57,8 @@ window.GitHubTab = function install(app) {
     av: new Map(), avWant: new Set(), avTimer: null, avOn: store.get('gh.avatars', true), // profile pictures by email
   };
   const GH_ST = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Conflicted' };
+  const GH_POLL_MS = 2000; // status re-read while the tab is up (window focused or not)
+  const GH_AB_MS = 10000; // other repositories' picker badges re-checked at most this often while the picker is open
 
   // ── Profile pictures: looked up by commit email in the main process (main/avatars.js), which hands back
   // data: URLs. Until one arrives (or when there is none) a coloured circle shows the initials. Pictures
@@ -212,7 +214,10 @@ window.GitHubTab = function install(app) {
     if (!on) return;
     ghWire();
     ghRefresh();
-    G.poll = setInterval(() => { if (G.live && !G.busy && document.hasFocus()) ghRefresh(); }, 10000);
+    G.poll = setInterval(() => {
+      if (G.polling || !GitRules.liveTick({ live: G.live, busy: !!G.busy, hidden: document.hidden })) return;
+      G.polling = ghRefresh().finally(() => { G.polling = null; }); // one read in flight: a slow repository never stacks them
+    }, GH_POLL_MS);
   }
   function ghSchedule(ms = 400) {
     clearTimeout(G.timer);
@@ -289,6 +294,7 @@ window.GitHubTab = function install(app) {
     ghRender();
     if (G.view === 'history' && !G.log) ghLoadLog();
     else ghShowSelection();
+    ghPickerLive(!!opts.ab); // the repository menu, when open, follows the status too
   }
 
   async function ghLoadLog() {
@@ -1238,6 +1244,9 @@ window.GitHubTab = function install(app) {
   // ── Repository menu
   // Commits to pull / push per repository, from each one's last fetch: normPath → { behind, ahead }.
   const GAB = {};
+  // The repository menu while it is open: its list, its draw, the paths it shows, the badge signature of
+  // the last draw and when the other repositories were last re-checked. ghPickerLive keeps it current.
+  let GP = null;
   function ghAbLoad(paths) {
     const list = [...new Set(paths.filter(Boolean))];
     if (!list.length) return Promise.resolve();
@@ -1274,6 +1283,27 @@ window.GitHubTab = function install(app) {
     const n = normPath(p);
     for (const g of GR.data.groups) for (const r of g.repos) { const l = GR.local[r.fullName.toLowerCase()]; if (l && normPath(l) === n) return !!r.private; }
     return false;
+  }
+  // The badge inputs of the menu's rows (GitRules.badgeSig): the open repository's from its status, as
+  // ghAb / ghDot / ghStashDot draw them, the others' from GAB.
+  function ghPickerSig(paths) {
+    return GitRules.badgeSig(paths.filter(Boolean).map((p) => {
+      const cur = G.info && normPath(p) === normPath(G.cur);
+      const v = cur ? { behind: G.info.behind, ahead: G.info.ahead, changed: G.info.files.length > 0, stashed: G.info.stash > 0 } : GAB[normPath(p)];
+      return { path: normPath(p), ...v };
+    }));
+  }
+  // After every status read: redraws the open menu in place when a pill or dot would change (the open
+  // repository's read G.info, so a redraw is enough), and re-checks the other repositories' at most every
+  // GH_AB_MS, or now after a write (force). No timer of its own: once the menu is gone there is nothing to do.
+  function ghPickerLive(force) {
+    if (!GP) return;
+    if (!GP.list.isConnected) { GP = null; return; }
+    if (ghPickerSig(GP.paths()) !== GP.sig) GP.draw();
+    const now = Date.now();
+    if (!force && now - GP.at < GH_AB_MS) return;
+    GP.at = now;
+    ghAbLoad(GP.paths()).then(() => { if (GP && GP.list.isConnected && ghPickerSig(GP.paths()) !== GP.sig) GP.draw(); });
   }
   async function ghRepoMenu() {
     if (!G.wired) ghWire();
@@ -1318,8 +1348,12 @@ window.GitHubTab = function install(app) {
       if (rest.length) rows.push(el('div', { class: 'menu-section', text: 'Recent' }), ...rest.map((p) => row(p, null, true)));
       const remote = ghRemoteRows(q, draw);
       if (!rows.length && !remote.some((r) => r.classList.contains('gh-repo'))) rows.push(el('div', { class: 'gh-none', text: q ? 'No repositories match.' : 'No repositories yet. Add one, clone one, or create one.' }));
+      const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.title : null; // keyboard navigation survives a redraw
       list.replaceChildren(...rows, ...remote);
+      if (focused) { const b = [...list.querySelectorAll('.menu-item')].find((x) => x.title === focused); if (b) b.focus(); }
+      if (GP && GP.list === list) GP.sig = ghPickerSig(GP.paths());
     };
+    GP = { list, draw, paths: () => [auto, ...G.repos, ...Object.values(GR.local)], sig: null, at: Date.now() }; // ghPickerLive keeps the open menu current
     filter.addEventListener('input', draw);
     draw();
     ghAbLoad([auto, ...G.repos]).then(draw);
@@ -1889,7 +1923,7 @@ window.GitHubTab = function install(app) {
     if (r && !r.ok && r.error !== 'Canceled.' && !(opts.quiet && opts.quiet(r))) ghSay(r.error, true);
     if (r && r.error === 'Canceled.') ghSay('Canceled.');
     $('#ghFiles').dataset.sig = '';
-    await ghRefresh({ log: opts.log !== false });
+    await ghRefresh({ log: opts.log !== false, ab: true }); // the menu's other repositories re-check now too
     if (shown('explorer')) scheduleGit(200);
     return r;
   }

@@ -135,6 +135,15 @@
   }
   // ─────────────────────────────────────────────────────────
 
+  // ───── Live ────────────────────────────────────────────────────
+  // Whether a poll tick re-reads the status: the tab is up, no write is running, and the window is not
+  // hidden (minimised or fully covered). Focus is not asked for, so edits made in another editor show.
+  const liveTick = ({ live, busy, hidden }) => !!live && !busy && !hidden;
+  // The repository menu's badges as one string, row for row (path, ↓, ↑, blue dot, stash dot), so the
+  // open menu is redrawn only when one of them would change. A missing field counts as 0 / off.
+  const badgeSig = (entries) => (entries || []).map((e) => `${e.path}|${e.behind || 0}|${e.ahead || 0}|${e.changed ? 1 : 0}|${e.stashed ? 1 : 0}`).join('\n');
+  // ─────────────────────────────────────────────────────────
+
   // A line of Monaco colorize() output goes into innerHTML only when its markup is nothing but spans: the
   // file's text must be escaped and no other tag present. Anything else is shown as plain text.
   function isColorLine(html) {
@@ -147,5 +156,6 @@
     lineOn, setLines, hunkKeys, hunkToggle, hunkState,
     visibleCommits, dropZone, dropBefore,
     mergeText,
+    liveTick, badgeSig,
   };
 });
