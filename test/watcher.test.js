@@ -13,6 +13,12 @@ const PROJECT = 'C--work-demo';
 const CWD = 'C:\\work\\demo';
 const HOUR = 3600e3;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Waits for something the watcher does on its own timers. A fixed sleep loses that race on a loaded
+// machine; on a timeout this just returns, and the assert after it reports the miss.
+const until = async (cond, ms = 10e3) => {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await wait(20);
+};
 
 let n = 0;
 const uuid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
@@ -192,10 +198,10 @@ test('a live file gone quiet is parked as dormant and resumes from its offset wh
   fs.appendFileSync(file, bashLine('t5', Date.now()));
   await w.scan(); // mtime moved: promoted back, the new line is read by the kicked poll
   assert.ok(w.files.has(file));
-  await wait(80);
-  const live = events.filter((e) => e.kind === 'agent' && e.sessionId === id);
-  assert.ok(live.length > 0);
-  assert.ok(live.every((e) => e.replay === false), 'lines added after parking are live, not replay');
+  const live = () => events.filter((e) => e.kind === 'agent' && e.sessionId === id);
+  await until(() => live().length > 0);
+  assert.ok(live().length > 0);
+  assert.ok(live().every((e) => e.replay === false), 'lines added after parking are live, not replay');
   w.stop();
 });
 
@@ -255,13 +261,14 @@ test('the folder watcher finds a new transcript and a change to a dormant one wi
   const sweeps = w.lastSweep;
   const { id: newId, file: newFile } = writeSession(root, userLine('new', Date.now()) + bashLine('n1', Date.now()), 0);
   fs.appendFileSync(oldFile, bashLine('o1', Date.now()));
-  for (let i = 0; i < 100 && !(w.files.has(newFile) && w.files.has(oldFile)); i++) await wait(20);
+  await until(() => w.files.has(newFile) && w.files.has(oldFile));
   assert.ok(w.files.has(newFile), 'new transcript is live');
   assert.ok(w.files.has(oldFile), 'changed dormant transcript is promoted');
   assert.equal(w.lastSweep, sweeps, 'no full sweep ran');
-  await wait(100);
-  assert.ok(events.some((e) => e.kind === 'agent' && e.sessionId === newId && e.tool === 'Bash'));
-  assert.ok(events.some((e) => e.kind === 'agent' && e.sessionId === oldId && e.tool === 'Bash'));
+  const sawBash = (sid) => events.some((e) => e.kind === 'agent' && e.sessionId === sid && e.tool === 'Bash');
+  await until(() => sawBash(newId) && sawBash(oldId));
+  assert.ok(sawBash(newId));
+  assert.ok(sawBash(oldId));
   w.stop();
   assert.equal(w.rootWatcher, null);
 });

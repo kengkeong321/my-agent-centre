@@ -28,7 +28,7 @@ window.GitHubTab = function install(app) {
     repo: store.get('gh.repo', null), // picked in the repository menu; null follows the Explorer
     repos: store.get('gh.repos', []), // the repository menu's list, most recent first
     cur: null, // the repository on screen
-    info: null, infoError: null, live: false, seq: 0, timer: null, poll: null, polling: null, wired: false,
+    info: null, infoError: null, live: false, seq: 0, timer: null, poll: null, polling: null, wantLog: false, wantAb: false, wired: false,
     busy: null, progress: '', msg: null, msgTimer: null,
     view: store.get('gh.view', 'changes') === 'history' ? 'history' : 'changes',
     unchecked: new Set(), // changed files left out of the next commit (everything else goes in)
@@ -263,6 +263,10 @@ window.GitHubTab = function install(app) {
   // Re-reads the status (and the history's first page when log is set) and redraws.
   async function ghRefresh(opts = {}) {
     const seq = ++G.seq;
+    // A newer read replaces this one (a poll tick can land during a write's refresh), so what this one
+    // was asked for carries over to whichever read succeeds.
+    if (opts.log) G.wantLog = true;
+    if (opts.ab) G.wantAb = true;
     const repo = G.repo || await ghAutoRepo();
     if (seq !== G.seq) return;
     if (normPath(repo) !== normPath(G.cur) || (!repo && G.cur)) { ghReset(repo); renderTabstrip(editorTab()); }
@@ -270,6 +274,10 @@ window.GitHubTab = function install(app) {
     const r = await window.stage.git.info(repo);
     if (seq !== G.seq) return;
     if (!r.ok) { G.info = null; G.infoError = r.error; ghRender(); return; }
+    const wantLog = G.wantLog;
+    const wantAb = G.wantAb;
+    G.wantLog = false;
+    G.wantAb = false;
     const wasState = G.info && (G.info.state || (G.info.squash ? 'squash' : null));
     G.info = r;
     G.infoError = null;
@@ -289,12 +297,12 @@ window.GitHubTab = function install(app) {
       $('#ghDesc').value = rest.join('\n').trim();
       ghSaveDraft();
     }
-    if (opts.log) { G.log = null; G.stash = G.sel && G.sel.kind === 'stash' ? null : G.stash; }
-    if (opts.log && G.cmp && !G.cmp.loading) ghCompareStart(G.cmp.branch, true); // the branches moved: count again
+    if (wantLog) { G.log = null; G.stash = G.sel && G.sel.kind === 'stash' ? null : G.stash; }
+    if (wantLog && G.cmp && !G.cmp.loading) ghCompareStart(G.cmp.branch, true); // the branches moved: count again
     ghRender();
     if (G.view === 'history' && !G.log) ghLoadLog();
     else ghShowSelection();
-    ghPickerLive(!!opts.ab); // the repository menu, when open, follows the status too
+    ghPickerLive(wantAb); // the repository menu, when open, follows the status too
   }
 
   async function ghLoadLog() {
@@ -470,10 +478,15 @@ window.GitHubTab = function install(app) {
     for (const [k, s] of Object.entries(ids)) { const e = $(s); if (e.hidden !== (k !== which)) e.hidden = k !== which; }
     if (which !== 'pane') { G.dv = null; $('#ghPane').dataset.sig = ''; }
   }
-  function ghDiffMsg(text, actions, sub) {
+  // key: what a button's action closes over, when the labels alone do not show it.
+  function ghDiffMsg(text, actions, sub, key) {
     G.diffKey = null;
     ghPaneShow('msg');
     const m = $('#ghDiffMsg');
+    // The poll: same message, same buttons. Rebuilding them would lose focus and any click spanning a tick.
+    const sig = JSON.stringify([text, sub, key, !!G.busy, (actions || []).map((a) => [a.label, !!a.primary])]);
+    if (m.dataset.sig === sig) return;
+    m.dataset.sig = sig;
     m.replaceChildren(
       text ? el('p', { class: 'gh-dm-t', text }) : null,
       sub ? el('p', { class: 'muted small', text: sub }) : null,
@@ -2304,7 +2317,7 @@ window.GitHubTab = function install(app) {
     ghDiffMsg(`${n} commits selected`, [
       !mid && i && i.branch ? { label: `Squash ${n} commits…`, run: () => ghSquashStart(shas.slice(0, -1), shas[n - 1]) } : null,
       !mid ? { label: `Cherry-pick ${n} commits…`, run: () => ghBranchMenu('cherry', shas) } : null,
-    ].filter(Boolean), 'Drag them onto a branch in the branch menu to cherry-pick them, onto another commit to squash them into it, or between two commits to move them there.');
+    ].filter(Boolean), 'Drag them onto a branch in the branch menu to cherry-pick them, onto another commit to squash them into it, or between two commits to move them there.', shas.join(' '));
   }
 
   // Per repository, kept across restarts: the tags made here and not pushed yet (Desktop's tagsToPush),
