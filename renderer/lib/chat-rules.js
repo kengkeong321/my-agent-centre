@@ -19,7 +19,8 @@
     { id: 'plan', label: 'Plan', short: 'Plan', icon: 'plan', desc: 'Claude explores the code and presents a plan before editing' },
     { id: 'bypassPermissions', label: 'Auto', short: '⚡ Auto', icon: 'bolt', desc: 'Claude edits files and runs commands without asking first' },
   ];
-  // Every new session starts in Auto; a mode picked in one chat stays in that chat.
+  // A new session starts in Manual unless the user set another default in the Modes menu (app.js
+  // newChatMode); a mode picked in one chat stays in that chat.
   const NEW_CHAT_MODE = 'default';
   const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
   const EFFORT_LABEL = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };

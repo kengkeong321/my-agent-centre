@@ -1878,6 +1878,8 @@
     newFor: null, newChat: null, newView: null, selectWhenSeen: null, slash: null, ui: null, pendingMode: null,
   };
   const pendingModeFor = (t) => (C.pendingMode && t && C.pendingMode.key === t.key ? C.pendingMode.mode : null);
+  // The mode a new session opens in: the one the user set as default in the Modes menu, else NEW_CHAT_MODE.
+  const newChatMode = () => { const m = store.get('chatDefaultMode', ''); return MODES.some((x) => x.id === m) ? m : NEW_CHAT_MODE; };
 
   function chatTarget() {
     const s = S.selected && S.sessions.get(S.selected);
@@ -2120,7 +2122,7 @@
         // eslint-disable-next-line no-alert
         if (!window.confirm('Auto mode: Claude will edit files and run commands without asking you first.\n\nUse it?')) {
           const t = chatTarget();
-          u.mode.value = (liveChat(t) || {}).mode || pendingModeFor(t) || 'default';
+          u.mode.value = (liveChat(t) || {}).mode || pendingModeFor(t) || newChatMode();
           if (u.mode.value === 'bypassPermissions') u.mode.value = 'default';
           holdMode();
           paintMode();
@@ -2215,10 +2217,10 @@
     return el('div', { class: 'pop-head' }, el('span', { text: title }),
       hint ? el('span', { class: 'keys', html: '<kbd>⇧</kbd> + <kbd>tab</kbd> to switch' }) : null);
   }
-  function popItem({ icon, title, sub, on, onclick }) {
+  function popItem({ icon, title, sub, on, onclick, tag }) {
     return el('button', { class: `pop-item${on ? ' on' : ''}`, role: 'menuitemradio', 'aria-checked': String(!!on), onclick },
       icon ? el('span', { class: 'pi-icon', html: ICONS[icon] || '' }) : null,
-      el('span', { class: 'pi-text' }, el('span', { class: 'pi-title', text: title }), sub ? el('span', { class: 'pi-sub', text: sub }) : null),
+      el('span', { class: 'pi-text' }, el('span', { class: 'pi-title' }, el('span', { text: title }), tag || null), sub ? el('span', { class: 'pi-sub', text: sub }) : null),
       el('span', { class: 'pi-check', text: '✓' }));
   }
   const pick = (sel, value) => () => { closeCtx(); sel.value = value; sel.dispatchEvent(new Event('change')); };
@@ -2268,10 +2270,32 @@
         }))];
     popoverAbove(u.card, [popHead('Select a model'), el('div', { class: 'pop-list no-icon' }, rows), popFoot()], { width: 'anchor', cls: 'models', key: 'model' });
   }
+  // Each mode row carries a "Default" tag on the mode new sessions open in, and "Set as default" on hover
+  // for the others. Setting it keeps the menu open and leaves the current chat's mode alone.
+  function defaultTag(id) {
+    const isDef = newChatMode() === id;
+    return el('span', {
+      class: `pi-default${isDef ? ' on' : ''}`, role: 'button', tabindex: '-1',
+      title: isDef ? 'New sessions open in this mode' : 'Open new sessions in this mode',
+      text: isDef ? 'Default' : 'Set as default',
+      onclick: (e) => {
+        e.stopPropagation();
+        if (isDef) return;
+        if (id === 'bypassPermissions' && !store.get('bypassOk', false)) {
+          // eslint-disable-next-line no-alert
+          if (!window.confirm('Auto mode: Claude will edit files and run commands without asking you first.\n\nOpen every new session in Auto?')) return;
+          store.set('bypassOk', true);
+        }
+        store.set('chatDefaultMode', id);
+        setStatus(`Default mode: ${ChatRules.modeLabel(id)}`);
+        openModeMenu();
+      },
+    });
+  }
   function openModeMenu() {
     const u = C.ui;
     popoverAbove(u.modePill, [popHead('Modes', true),
-      el('div', { class: 'pop-list' }, MODES.map((m) => popItem({ icon: m.icon, title: m.label, sub: m.desc, on: u.mode.value === m.id, onclick: pick(u.mode, m.id) }))),
+      el('div', { class: 'pop-list' }, MODES.map((m) => popItem({ icon: m.icon, title: m.label, sub: m.desc, on: u.mode.value === m.id, onclick: pick(u.mode, m.id), tag: defaultTag(m.id) }))),
       popFoot()], { align: 'right', key: 'mode' });
   }
 
@@ -2859,7 +2883,7 @@
     const want = (c && c.model) || store.get('chatModel', '');
     u.model.value = [...u.model.options].some((o) => o.value === want) ? want : '';
     u.model.title = u.model.value ? 'Model' : `Model — default is ${def || 'the CLI default'}`;
-    const mode = (c && c.mode) || pendingModeFor(chatTarget()) || NEW_CHAT_MODE;
+    const mode = (c && c.mode) || pendingModeFor(chatTarget()) || newChatMode();
     u.mode.value = MODES.some((m) => m.id === mode) ? mode : 'default';
     fillEffort();
   }
