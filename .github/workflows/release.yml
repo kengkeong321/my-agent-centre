@@ -1,4 +1,8 @@
-# Every push to main builds the Windows installer and publishes it as a GitHub release in the public
+# The Electron build. Runs only by hand now: pushes to main build and publish the Tauri build instead
+# (release-tauri.yml). Publishing an Electron release after the Tauri ones would make it "latest" and break
+# the Tauri builds' update check, so run this only to roll back on purpose.
+#
+# Builds the Windows installer and publishes it as a GitHub release in the public
 # kengkeong321/my-agent-centre-releases repo (build.publish in package.json). Installed copies of the app
 # read that repo's latest.yml (main/selfupdate.js), download the new setup and install it on restart.
 #
@@ -15,9 +19,6 @@
 name: Release
 
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
 
 concurrency:

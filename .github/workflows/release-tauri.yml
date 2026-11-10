@@ -1,14 +1,15 @@
-# The Tauri (Rust) build of Claude Dev Tool: builds the Windows installer, signs the update, and, when asked,
-# publishes it as a GitHub release in the public kengkeong321/my-agent-centre-releases repo.
-#
-# Until the cut-over this runs only by hand (workflow_dispatch) and, by default, only uploads the installer
-# as a workflow artifact: release.yml (Electron) keeps publishing. Run it with publish=true to make the
-# cut-over release. From then on every published release carries both update feeds:
+# Every push to main builds the Tauri (Rust) build of Claude Dev Tool and publishes it as a GitHub release
+# in the public kengkeong321/my-agent-centre-releases repo. Installed copies read that repo's update feeds,
+# download the new setup and install it on restart. Every release carries both feeds:
 #   latest.json  read by installed Tauri builds (tauri-plugin-updater, src-tauri/src/selfupdate.rs);
 #   latest.yml   read by installed Electron builds (electron-updater, main/selfupdate.js). It points at the
 #                same Tauri installer, so an Electron copy that updates becomes the Tauri build; the
 #                installer's NSIS hook (src-tauri/nsis/hooks.nsh) removes the Electron install first and
 #                keeps %APPDATA%\ClaudeDevTool.
+# release.yml (the Electron build) runs only by hand now.
+#
+# A manual run (workflow_dispatch) publishes too, unless publish is switched off: then it only uploads the
+# installer as a workflow artifact.
 #
 # Version: major.minor come from src-tauri/tauri.conf.json (edit by hand for a big release); the patch is
 # the next free one for that major.minor in the releases repo, as in release.yml. Nothing is committed back.
@@ -21,12 +22,15 @@
 name: Release (Tauri)
 
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Publish to my-agent-centre-releases (the cut-over). Off: build an artifact only.'
+        description: 'Publish to my-agent-centre-releases. Off: build an artifact only.'
         type: boolean
-        default: false
+        default: true
 
 concurrency:
   group: release
@@ -40,6 +44,16 @@ jobs:
     runs-on: windows-latest
     environment: release
     steps:
+      # Without the signing key the build cannot sign latest.json, and installed apps would refuse the update.
+      - name: Check secrets
+        shell: bash
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          [ -n "$KEY" ] || { echo "::error::secret TAURI_SIGNING_PRIVATE_KEY is not set"; exit 1; }
+          [ -n "$TOKEN" ] || { echo "::error::secret RELEASES_TOKEN is not set"; exit 1; }
+
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
@@ -121,7 +135,7 @@ jobs:
       # Created as a draft, filled, then published, as in release.yml: a published release with no assets is
       # already "latest" and every installed app checking during the upload would fail.
       - name: Publish GitHub release
-        if: ${{ inputs.publish }}
+        if: ${{ github.event_name == 'push' || inputs.publish }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
