@@ -1,0 +1,17 @@
+[package]
+name = "cdt-proc"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+cdt-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+regex.workspace = true
+base64.workspace = true
+portable-pty.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

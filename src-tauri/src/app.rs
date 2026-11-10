@@ -1,0 +1,528 @@
+// The app object: what main/main.js builds at module level (config, windows, modules, lifecycle) and
+// its whenReady / before-quit sequence.
+use crate::windows::Windows;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use tauri::{AppHandle, Manager};
+
+// ───── Page sink ────────────────────────────────────────────────────
+// A module's events go to the page under a channel (main/lifecycle.js events map). Events a module
+// sends to one window (emit_to) go to that window only.
+pub struct PageSink {
+    windows: Arc<Windows>,
+    map: fn(&str) -> Option<&'static str>,
+}
+impl cdt_core::Emit for PageSink {
+    fn emit(&self, event: &str, payload: Value) {
+        if let Some(ch) = (self.map)(event) {
+            self.windows.broadcast(ch, payload);
+        }
+    }
+    fn emit_to(&self, label: &str, event: &str, payload: Value) {
+        if let Some(ch) = (self.map)(event) {
+            self.windows.send(label, ch, payload);
+        }
+    }
+}
+pub fn sink(windows: &Arc<Windows>, map: fn(&str) -> Option<&'static str>) -> cdt_core::Emitter {
+    Arc::new(PageSink { windows: Arc::clone(windows), map })
+}
+// ─────────────────────────────────────────────────────────
+
+pub struct App {
+    pub handle: AppHandle,
+    pub user_dir: PathBuf,
+    pub windows: Arc<Windows>,
+    pub config: Mutex<crate::config::Loaded>,
+    pub hub: crate::hub::Hub,
+    pub self_update: Arc<crate::selfupdate::SelfUpdate>,
+    pub terminals: cdt_proc::terminal::Terminals,
+    pub flutter: cdt_proc::flutter::Flutter,
+    pub mirror: cdt_proc::mirror::Mirror,
+    pub notify: cdt_proc::notify::Notifications,
+    pub watcher: Arc<cdt_fs::watcher::Watcher>,
+    pub folders: Arc<cdt_fs::folders::Folders>,
+    pub explorer: cdt_fs::explorer::ExplorerHub,
+    pub search: cdt_fs::search::SearchHub,
+    pub attachments: cdt_fs::attachments::Attachments,
+    pub git: Arc<cdt_git::Git>,
+    pub avatars: cdt_git::Avatars,
+    pub github: cdt_git::GithubRepos,
+    pub chats: cdt_claude::claude::Chats,
+    pub send_queue: cdt_fs::send_queue::SendQueue,
+    pub bridge: cdt_claude::bridge::Bridge,
+    pub usage: cdt_claude::usage::Usage,
+    pub updates: cdt_claude::updates::Updates,
+    pub vscode: cdt_claude::vscode::VsCode,
+    pub mcp_live: cdt_proc::mcp_live::McpLive,
+    stopped: AtomicBool,
+}
+
+// ───── Page channels (main.js lifecycle events maps) ────────────────────────────────────────────────────
+fn term_events(e: &str) -> Option<&'static str> {
+    match e {
+        "data" => Some("term:data"),
+        "exit" => Some("term:exit"),
+        _ => None,
+    }
+}
+fn flutter_events(e: &str) -> Option<&'static str> {
+    match e {
+        "output" => Some("flutter:output"),
+        "state" => Some("flutter:state"),
+        "devices-changed" => Some("flutter:devicesChanged"),
+        _ => None,
+    }
+}
+fn mirror_events(e: &str) -> Option<&'static str> {
+    (e == "state").then_some("mirror:state")
+}
+fn explorer_events(e: &str) -> Option<&'static str> {
+    (e == "changed").then_some("explorer:changed")
+}
+fn git_events(e: &str) -> Option<&'static str> {
+    (e == "git:progress").then_some("git:progress")
+}
+// ─────────────────────────────────────────────────────────
+
+fn queue_events(e: &str) -> Option<&'static str> {
+    (e == "changed").then_some("chat:queue")
+}
+fn bridge_events(e: &str) -> Option<&'static str> {
+    (e == "status").then_some("bridge:status")
+}
+fn usage_events(e: &str) -> Option<&'static str> {
+    (e == "update").then_some("usage:update")
+}
+fn mcp_events(e: &str) -> Option<&'static str> {
+    (e == "update").then_some("mcplive:update")
+}
+fn update_events(e: &str) -> Option<&'static str> {
+    match e {
+        "status" => Some("update:status"),
+        "progress" => Some("update:progress"),
+        "installed" => Some("update:installed"),
+        _ => None,
+    }
+}
+fn vscode_events(e: &str) -> Option<&'static str> {
+    match e {
+        "status" => Some("vscode:status"),
+        "progress" => Some("vscode:progress"),
+        "installed" => Some("vscode:installed"),
+        _ => None,
+    }
+}
+fn chat_events(e: &str) -> Option<&'static str> {
+    match e {
+        "chat" => Some("chat:event"),
+        "permission" => Some("chat:permission"),
+        "permission-done" => Some("chat:permission-done"),
+        "auto-allowed" => Some("chat:auto-allowed"),
+        _ => None,
+    }
+}
+
+// ───── Chats sink ────────────────────────────────────────────────────
+// Chat events go to the page (lifecycle 'chats' entry) and to the app's own listeners in main.js:
+// the watcher follows a new chat's transcript, the notifier, the usage meter, and a bridge prompt for a
+// session the watcher has not listed yet.
+struct ChatsSink(Weak<App>, cdt_core::Emitter);
+impl cdt_core::Emit for ChatsSink {
+    fn emit(&self, event: &str, payload: Value) {
+        if let Some(a) = self.0.upgrade() {
+            a.on_chat(event, &payload);
+        }
+        self.1.emit(event, payload);
+    }
+    fn emit_to(&self, label: &str, event: &str, payload: Value) {
+        if let Some(a) = self.0.upgrade() {
+            a.on_chat(event, &payload);
+        }
+        self.1.emit_to(label, event, payload);
+    }
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Watcher sink ────────────────────────────────────────────────────
+// The transcript watcher's events go to the app (main.js watcher.on(...)), not straight to the page.
+struct WatcherSink(Weak<App>);
+impl cdt_core::Emit for WatcherSink {
+    fn emit(&self, event: &str, payload: Value) {
+        if let Some(a) = self.0.upgrade() {
+            a.on_watcher(event, &payload);
+        }
+    }
+    fn emit_to(&self, _: &str, event: &str, payload: Value) {
+        self.emit(event, payload);
+    }
+}
+// ─────────────────────────────────────────────────────────
+
+impl App {
+    pub fn start(handle: AppHandle) -> Result<Arc<Self>, Box<dyn std::error::Error>> {
+        let user_dir = cdt_core::dirs::user_dir();
+        migrate_user_dir(&user_dir);
+        let config = crate::config::load(&user_dir);
+        let shot = if crate::devshot::active() { Some(crate::devshot::target_kind()) } else { None };
+        let windows = Windows::new(handle.clone(), user_dir.clone(), shot);
+        if let Some(items) = crate::legacy_storage::read(&user_dir) {
+            let _ = windows.storage_script.set(crate::legacy_storage::init_script(&items));
+        }
+        let shell: Arc<dyn cdt_fs::Shell> = Arc::new(crate::host::Shell(handle.clone()));
+        let classify = cdt_logic::make_classifier(&config.config);
+        let first_config = config.config.clone();
+
+        // Modules start timers with tokio::spawn: build them inside the app's runtime.
+        let _rt = tauri::async_runtime::handle().inner().enter();
+        let version = handle.package_info().version.to_string();
+        let app = Arc::new_cyclic(|weak: &Weak<App>| {
+            let get_config: cdt_fs::GetConfig = {
+                let w = weak.clone();
+                Arc::new(move || w.upgrade().map(|a| a.config.lock().unwrap().config.clone()).unwrap_or(Value::Null))
+            };
+            let validate: cdt_fs::ValidateFn = Arc::new(|p: &Value| cdt_fs::folders::validate(p));
+            let git = Arc::new(cdt_git::Git::new(sink(&windows, git_events)));
+            let git_port: Arc<dyn cdt_fs::GitPort> = git.clone();
+            let explorer = cdt_fs::explorer::ExplorerHub::new(get_config.clone(), validate.clone(), git_port.clone(), shell.clone(), sink(&windows, explorer_events));
+            let search = cdt_fs::search::SearchHub::new(explorer.shared.clone(), Some(git_port));
+            let watcher = Arc::new(cdt_fs::watcher::Watcher::new(
+                first_config,
+                classify,
+                cdt_fs::watcher::projects_root(),
+                Some(user_dir.join("history-index.json")),
+                Arc::new(WatcherSink(weak.clone())),
+            ));
+            let chats = cdt_claude::claude::Chats::new(Arc::new(ChatsSink(weak.clone(), sink(&windows, chat_events))), get_config.clone());
+            // Messages waiting for another process's turn to end (main/send-queue.js).
+            let send_queue = cdt_fs::send_queue::SendQueue::new(user_dir.join("send-queue.json"), chats.send_fn(), cdt_fs::send_queue::SETTLE_MS, sink(&windows, queue_events));
+            let bridge = cdt_claude::bridge::Bridge::for_chats(sink(&windows, bridge_events), user_dir.clone(), &chats, get_config.clone(), &version);
+            let usage = cdt_claude::usage::Usage::new(sink(&windows, usage_events), chats.clone());
+            let updates = cdt_claude::updates::Updates::new(sink(&windows, update_events));
+            let vscode = cdt_claude::vscode::VsCode::new(sink(&windows, vscode_events), {
+                let w = weak.clone();
+                Arc::new(move || w.upgrade().map(|a| a.config.lock().unwrap().config["vscode"].clone()).unwrap_or(Value::Null))
+            });
+            cdt_claude::updates::link(&updates, &vscode);
+            let mcp_live = cdt_proc::mcp_live::McpLive::new(
+                Some(cdt_proc::mcp_live::ChatsHandle { state: chats.state_fn(), control: chats.control_fn() }),
+                sink(&windows, mcp_events),
+            );
+            let notify = cdt_proc::notify::Notifications::new(Arc::new(crate::host::Toasts { windows: Arc::clone(&windows), app: weak.clone() }));
+            App {
+                handle: handle.clone(),
+                user_dir: user_dir.clone(),
+                windows: Arc::clone(&windows),
+                config: Mutex::new(config),
+                hub: crate::hub::Hub::new(Arc::clone(&windows)),
+                self_update: crate::selfupdate::SelfUpdate::new(handle.clone(), sink(&windows, |e| (e == "status").then_some("app-update:status"))),
+                terminals: cdt_proc::terminal::Terminals::new(sink(&windows, term_events)),
+                flutter: cdt_proc::flutter::Flutter::new(sink(&windows, flutter_events)),
+                mirror: cdt_proc::mirror::Mirror::new(sink(&windows, mirror_events)),
+                notify,
+                watcher,
+                folders: Arc::new(cdt_fs::folders::Folders::new(&user_dir, get_config, crate::host::picker(handle.clone()), shell.clone())),
+                explorer,
+                search,
+                attachments: cdt_fs::attachments::Attachments::new(&user_dir, shell.clone()),
+                avatars: cdt_git::Avatars::new(user_dir.join("avatars"), cdt_git::fetch::net_fetch()),
+                github: cdt_git::GithubRepos::from_env(git.clone()),
+                git,
+                chats,
+                send_queue,
+                bridge,
+                usage,
+                updates,
+                vscode,
+                mcp_live,
+                stopped: AtomicBool::new(false),
+            }
+        });
+
+        // Window hooks: what a window takes with it, and the folder rules windows.rs needs.
+        {
+            let a = Arc::downgrade(&app);
+            let _ = windows.on_closed.set(Arc::new(move |label: &str| {
+                if let Some(a) = a.upgrade() {
+                    a.terminals.kill_owned_by(label);
+                    a.flutter.window_closed(label);
+                    a.explorer.window_closed(label);
+                    a.search.window_closed(label);
+                }
+            }));
+            let a = Arc::downgrade(&app);
+            let _ = windows.on_reload.set(Arc::new(move |label: &str| {
+                if let Some(a) = a.upgrade() {
+                    a.terminals.kill_owned_by(label);
+                }
+            }));
+            let a = Arc::downgrade(&app);
+            let _ = windows.validate.set(Arc::new(move |p: &str| a.upgrade().map(|a| a.folders.validate(&json!(p))).unwrap_or(Value::Null)));
+            let a = Arc::downgrade(&app);
+            let _ = windows.within_real.set(Arc::new(move |root: &str, rel: &str| {
+                a.upgrade().map(|a| a.explorer.shared.within_real(&json!(root), &json!(rel))).unwrap_or(Value::Null)
+            }));
+            let a = Arc::downgrade(&app);
+            let _ = windows.on_focus.set(Arc::new(move || {
+                if let Some(a) = a.upgrade() {
+                    let _rt = tauri::async_runtime::handle().inner().enter();
+                    a.updates.on_focus();
+                    a.vscode.on_focus();
+                    a.usage.on_focus();
+                    a.mcp_live.on_focus();
+                }
+            }));
+            let a = Arc::downgrade(&app);
+            let _ = windows.minimize_to_tray.set(Arc::new(move || a.upgrade().map_or(false, |a| a.ui_bool("minimizeToTray"))));
+        }
+
+        // whenReady
+        windows.create_main(None, false, None, None)?;
+        if std::env::var("CAS_WINDOW").as_deref() == Ok("github") {
+            windows.open_github(std::env::var("CAS_PROJECT").ok().filter(|s| !s.is_empty()));
+        }
+        if std::env::var("CAS_WINDOW").as_deref() == Ok("agents") {
+            windows.open_agents(std::env::var("CAS_SESSION").ok().filter(|s| !s.is_empty()), std::env::var("CAS_PROJECT").ok().map(Some));
+        }
+        app.create_tray();
+        // Claude processes a crashed or killed previous run left behind (main/orphans.js).
+        {
+            let dir = user_dir.clone();
+            std::thread::spawn(move || {
+                let log = |m: &str| eprintln!("{m}");
+                if let Err(e) = tauri::async_runtime::block_on(async { cdt_proc::orphans::sweep(&dir, &log).await }) {
+                    eprintln!("startup: orphans failed: {e}");
+                }
+            });
+        }
+        app.watcher.start();
+        // A screenshot run never starts the bridge: it would take the next free port and a token of its own,
+        // rewrite the hook in ~/.claude/settings.json, then exit, and the running app's prompts break.
+        if !crate::devshot::active() {
+            let a = Arc::clone(&app);
+            tauri::async_runtime::spawn(async move { a.bridge.start().await });
+        }
+        app.updates.start();
+        app.self_update.start();
+        app.vscode.start();
+        app.usage.start();
+        app.mcp_live.start();
+        app.attachments.prune();
+        Ok(app)
+    }
+
+    // ───── Watcher events (main.js watcher.on) ────────────────────────────────────────────────────
+    fn on_watcher(&self, event: &str, ev: &Value) {
+        match event {
+            "event" => {
+                self.hub.on_event(ev);
+                self.notify.on_watcher_event(ev);
+                self.send_queue.on_watcher_event(ev);
+                // Quiet too long to be tailed: read its tail, or a queued message would never learn the turn's end.
+                if ev["kind"] == "session" && ev["dormant"] == true {
+                    if let Some(sid) = ev["sessionId"].as_str() {
+                        if self.send_queue.has(sid) {
+                            let w = Arc::clone(&self.watcher);
+                            let sid = sid.to_string();
+                            tauri::async_runtime::spawn(async move {
+                                w.promote_session(&sid).await;
+                            });
+                        }
+                    }
+                }
+                if ev["kind"] == "agent" && ev["replay"] != true {
+                    self.usage.nudge();
+                }
+            }
+            "tool-result" => {
+                let sigs: Vec<String> = ev["sigs"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect();
+                self.bridge.on_tool_result(ev["sessionId"].as_str().unwrap_or(""), &sigs);
+            }
+            "interrupted" => self.bridge.on_interrupted(ev["sessionId"].as_str().unwrap_or("")),
+            _ => {}
+        }
+    }
+
+    // ───── Chat events (main.js chats.on) ────────────────────────────────────────────────────
+    fn on_chat(&self, event: &str, ev: &Value) {
+        match event {
+            "chat" => {
+                let ty = ev["type"].as_str().unwrap_or("");
+                if ty == "init" {
+                    // A chat this app started writes a new transcript: look for it now, not at the next 5 s scan.
+                    let w = Arc::clone(&self.watcher);
+                    tauri::async_runtime::spawn(async move {
+                        for ms in [150u64, 650, 1200] {
+                            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                            w.scan().await;
+                        }
+                    });
+                } else if ty == "assistant" || ty == "activity" || ty == "result" {
+                    self.watcher.kick();
+                }
+                self.notify.on_chat_event(ev);
+                if ty == "result" {
+                    self.usage.nudge();
+                }
+            }
+            "permission" => {
+                self.notify.on_permission(ev);
+                // A prompt for a session the watcher has not listed yet (its first tool call): scan now.
+                let sid = ev["sessionId"].as_str().unwrap_or("");
+                if ev["bridge"].as_bool().unwrap_or(false) || (ev.get("bridge").is_some() && !ev["bridge"].is_null() && ev["bridge"] != false) {
+                    if !self.hub.has_session(sid) {
+                        let w = Arc::clone(&self.watcher);
+                        tauri::async_runtime::spawn(async move { w.scan().await });
+                    }
+                }
+            }
+            "rate-limit" => self.usage.nudge(),
+            _ => {}
+        }
+    }
+    // ─────────────────────────────────────────────────────────
+    // ─────────────────────────────────────────────────────────
+
+    pub fn reload_config(&self) -> Value {
+        let loaded = crate::config::load(&self.user_dir);
+        let c = loaded.config.clone();
+        *self.config.lock().unwrap() = loaded;
+        self.watcher.set_config(c.clone(), cdt_logic::make_classifier(&c));
+        self.public_config()
+    }
+
+    fn ui_bool(&self, key: &str) -> bool {
+        self.config.lock().unwrap().config["ui"][key].as_bool().unwrap_or(false)
+    }
+
+    // main.js publicConfig()
+    pub fn public_config(&self) -> Value {
+        let c = self.config.lock().unwrap();
+        json!({
+            "config": c.config,
+            "configPath": c.path.to_string_lossy(),
+            "configError": c.error,
+            "userDir": self.user_dir.to_string_lossy(),
+            "version": self.handle.package_info().version.to_string(),
+            "home": cdt_core::dirs::home().to_string_lossy(),
+        })
+    }
+
+
+    pub fn second_instance(&self) {
+        match self.windows.primary() {
+            Some(w) => Windows::bring_up(&w),
+            None => {
+                let _ = self.windows.create_main(None, false, None, None);
+            }
+        }
+    }
+
+    // ───── Tray ────────────────────────────────────────────────────
+    fn create_tray(self: &Arc<Self>) {
+        if !self.ui_bool("minimizeToTray") {
+            return;
+        }
+        use tauri::menu::{Menu, MenuItem};
+        use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+        let h = &self.handle;
+        let (Ok(show), Ok(quit)) = (MenuItem::with_id(h, "show", "Show", true, None::<&str>), MenuItem::with_id(h, "quit", "Quit", true, None::<&str>)) else { return };
+        let Ok(menu) = Menu::with_items(h, &[&show, &quit]) else { return };
+        let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png")) else { return };
+        let me = Arc::clone(self);
+        let me2 = Arc::clone(self);
+        let built = TrayIconBuilder::with_id("main")
+            .icon(icon)
+            .tooltip("Claude Dev Tool")
+            .menu(&menu)
+            .show_menu_on_left_click(false)
+            .on_menu_event(move |app, ev| match ev.id().as_ref() {
+                "show" => {
+                    if let Some(w) = me.windows.primary() {
+                        Windows::bring_up(&w);
+                    }
+                }
+                "quit" => {
+                    me.windows.set_quitting();
+                    crate::quit(app, 0);
+                }
+                _ => {}
+            })
+            .on_tray_icon_event(move |_, ev| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                    if let Some(w) = me2.windows.primary() {
+                        Windows::bring_up(&w);
+                    }
+                }
+            })
+            .build(h);
+        self.windows.set_tray(built.is_ok());
+    }
+    // ─────────────────────────────────────────────────────────
+
+    /// before-quit: stop every module in main.js's order (once).
+    pub fn stop_all(&self) {
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Called from the main thread or a dev-harness thread: the modules' stops spawn on the runtime.
+        let _rt = tauri::async_runtime::handle().inner().enter();
+        self.windows.set_quitting();
+        // main.js order: sendQueue, watcher, explorerWatchers, bridge, chats, flutter, terminals, mirror,
+        // updates, selfUpdate, vscode, usage, mcpLive.
+        self.send_queue.stop();
+        self.watcher.stop();
+        self.explorer.stop();
+        self.bridge.stop();
+        self.chats.close_all();
+        self.flutter.stop_all();
+        self.terminals.kill_all();
+        self.mirror.stop_all();
+        self.updates.stop();
+        self.self_update.stop();
+        self.vscode.stop();
+        self.usage.stop();
+        self.mcp_live.stop();
+        self.self_update.install_on_quit();
+    }
+
+    pub fn state(handle: &AppHandle) -> Option<Arc<App>> {
+        handle.try_state::<Arc<App>>().map(|s| Arc::clone(&s))
+    }
+}
+
+// ───── userData migration ────────────────────────────────────────────────────
+// The app used to be called Claude Agent Stage: its data folder moves once to the new name (renamed when
+// nothing holds it, copied when an old copy still runs). Skipped for CAS_USER_DIR dev runs.
+fn migrate_user_dir(new_dir: &std::path::Path) {
+    if std::env::var_os("CAS_USER_DIR").is_some() {
+        return;
+    }
+    let Some(parent) = new_dir.parent() else { return };
+    let old = parent.join("ClaudeAgentStage");
+    if new_dir.exists() || !old.exists() {
+        return;
+    }
+    if std::fs::rename(&old, new_dir).is_ok() {
+        return;
+    }
+    fn copy_tree(src: &std::path::Path, dst: &std::path::Path) {
+        let _ = std::fs::create_dir_all(dst);
+        let Ok(rd) = std::fs::read_dir(src) else { return };
+        for d in rd.flatten() {
+            if d.file_name() == "lockfile" {
+                continue;
+            }
+            let (s, t) = (d.path(), dst.join(d.file_name()));
+            if s.is_dir() {
+                copy_tree(&s, &t);
+            } else {
+                let _ = std::fs::copy(&s, &t);
+            }
+        }
+    }
+    copy_tree(&old, new_dir);
+}
+// ─────────────────────────────────────────────────────────

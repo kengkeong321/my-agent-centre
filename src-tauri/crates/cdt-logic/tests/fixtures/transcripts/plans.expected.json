@@ -1,0 +1,608 @@
+{
+ "files": [
+  {
+   "file": "main.jsonl",
+   "agentId": "main",
+   "toolUseId": null
+  }
+ ],
+ "plans": {
+  "C:\\Users\\dev\\.claude\\plans\\migration-plan.md": "# Migration plan\n\n1. Back up\n2. Migrate",
+  "C:/Users/dev/.CLAUDE/Plans/second.MD": "## Not a title\n# Second draft  \nbody",
+  "C:/x/.claude/plans/third.md": "   "
+ },
+ "changes": [
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "thinking",
+     "detail": "Plan the migration",
+     "prompt": true,
+     "text": "Plan the migration"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "developing",
+     "detail": "plans/migration-plan.md",
+     "tool": "Write",
+     "toolUseId": "toolu_p0"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "thinking",
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "needs-you",
+     "detail": "",
+     "tool": "ExitPlanMode",
+     "toolUseId": "toolu_p1"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "error",
+     "detail": "User rejected the plan"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "needs-you",
+     "detail": "",
+     "tool": "ExitPlanMode",
+     "toolUseId": "toolu_p2"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "thinking",
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "needs-you",
+     "detail": "",
+     "tool": "ExitPlanMode",
+     "toolUseId": "toolu_p3"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "fixing",
+     "detail": "Plans/second.MD",
+     "tool": "Edit",
+     "toolUseId": "toolu_p4"
+    },
+    {
+     "agentId": "main",
+     "state": "fixing",
+     "detail": "plans/third.md",
+     "tool": "MultiEdit",
+     "toolUseId": "toolu_p5"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "planning",
+     "detail": "",
+     "tool": "TodoWrite",
+     "toolUseId": "toolu_t1"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "needs-you",
+     "detail": "",
+     "tool": "AskUserQuestion",
+     "toolUseId": "toolu_q1"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "thinking",
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "searching",
+     "detail": "https://example.com/docs",
+     "tool": "WebFetch",
+     "toolUseId": "toolu_w1"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "thinking",
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "reading",
+     "detail": "agent-skills:plan",
+     "tool": "Skill",
+     "toolUseId": "toolu_k1"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "thinking",
+     "detail": ""
+    }
+   ]
+  }
+ ],
+ "state": {
+  "owner": [],
+  "spawns": [],
+  "tools": [
+   [
+    "toolu_p3",
+    "ExitPlanMode|{\"plan\":\"# Migration plan\\n\\n1. Back up\\n2. Migrate\"}"
+   ],
+   [
+    "toolu_p4",
+    "Edit|{\"file_path\":\"C:/Users/dev/.CLAUDE/Plans/second.MD\",\"new_string\":\"b\",\"old_string\":\"a\"}"
+   ],
+   [
+    "toolu_p5",
+    "MultiEdit|{\"edits\":[{\"new_string\":\"uno\",\"old_string\":\"one\\ntwo\"},{\"new_string\":\"y\",\"old_string\":\"x\"}],\"file_path\":\"C:/x/.claude/plans/third.md\"}"
+   ],
+   [
+    "toolu_t1",
+    "TodoWrite|{\"todos\":[{\"activeForm\":\"Backing up\",\"content\":\"Back up\",\"status\":\"completed\"},{\"activeForm\":\"Migrating\"},{\"content\":\"\"}]}"
+   ]
+  ],
+  "bg": []
+ },
+ "view": {
+  "items": [
+   {
+    "role": "user",
+    "text": "Plan the migration",
+    "ts": 1790931666000
+   },
+   {
+    "role": "tool",
+    "id": "toolu_p0",
+    "tool": "Write",
+    "state": "developing",
+    "text": "plans/migration-plan.md",
+    "desc": "",
+    "view": {
+     "type": "code",
+     "text": "C:\\Users\\dev\\.claude\\plans\\migration-plan.md\n# Draft\nold"
+    },
+    "done": true,
+    "error": false,
+    "result": "File created",
+    "resultMd": false,
+    "ts": 1790931667500,
+    "planPath": "C:\\Users\\dev\\.claude\\plans\\migration-plan.md"
+   },
+   {
+    "role": "tool",
+    "id": "toolu_p1",
+    "tool": "ExitPlanMode",
+    "state": "needs-you",
+    "text": "",
+    "desc": "",
+    "view": {
+     "type": "md",
+     "text": "# Migration plan\n\n1. Back up\n2. Migrate"
+    },
+    "done": true,
+    "error": true,
+    "result": "User rejected the plan",
+    "resultMd": false,
+    "ts": 1790931670500,
+    "plan": "# Migration plan\n\n1. Back up\n2. Migrate"
+   },
+   {
+    "role": "tool",
+    "id": "toolu_p2",
+    "tool": "ExitPlanMode",
+    "state": "needs-you",
+    "text": "",
+    "desc": "",
+    "view": {
+     "type": "md",
+     "text": "#   \nno title here"
+    },
+    "done": true,
+    "error": false,
+    "result": "User approved",
+    "resultMd": true,
+    "ts": 1790931673500,
+    "plan": "#   \nno title here"
+   },
+   {
+    "role": "tool",
+    "id": "toolu_p3",
+    "tool": "ExitPlanMode",
+    "state": "needs-you",
+    "text": "",
+    "desc": "",
+    "view": {
+     "type": "md",
+     "text": "# Migration plan\n\n1. Back up\n2. Migrate"
+    },
+    "done": false,
+    "error": false,
+    "result": "",
+    "resultMd": false,
+    "ts": 1790931676500,
+    "plan": "# Migration plan\n\n1. Back up\n2. Migrate"
+   },
+   {
+    "role": "tool",
+    "id": "toolu_p4",
+    "tool": "Edit",
+    "state": "fixing",
+    "text": "Plans/second.MD",
+    "desc": "",
+    "view": {
+     "type": "code",
+     "text": "C:/Users/dev/.CLAUDE/Plans/second.MD\n- a\n+ b"
+    },
+    "done": false,
+    "error": false,
+    "result": "",
+    "resultMd": false,
+    "ts": 1790931678000,
+    "planPath": "C:/Users/dev/.CLAUDE/Plans/second.MD"
+   },
+   {
+    "role": "tool",
+    "id": "toolu_p5",
+    "tool": "MultiEdit",
+    "state": "fixing",
+    "text": "plans/third.md",
+    "desc": "",
+    "view": {
+     "type": "code",
+     "text": "C:/x/.claude/plans/third.md\n- one\n- two\n+ uno\n- x\n+ y"
+    },
+    "done": false,
+    "error": false,
+    "result": "",
+    "resultMd": false,
+    "ts": 1790931678000,
+    "planPath": "C:/x/.claude/plans/third.md"
+   },
+   {
+    "role": "tool",
+    "id": "toolu_t1",
+    "tool": "TodoWrite",
+    "state": "planning",
+    "text": "",
+    "desc": "",
+    "view": {
+     "type": "todos",
+     "items": [
+      {
+       "text": "Back up",
+       "status": "completed"
+      },
+      {
+       "text": "Migrating",
+       "status": "pending"
+      },
+      {
+       "text": "",
+       "status": "pending"
+      }
+     ]
+    },
+    "done": false,
+    "error": false,
+    "result": "",
+    "resultMd": false,
+    "ts": 1790931679500
+   },
+   {
+    "role": "tool",
+    "id": "toolu_q1",
+    "tool": "AskUserQuestion",
+    "state": "needs-you",
+    "text": "",
+    "desc": "",
+    "view": {
+     "type": "questions",
+     "items": [
+      {
+       "header": "Target",
+       "question": "Which DB?",
+       "options": [
+        {
+         "label": "MySQL",
+         "description": "8.0"
+        },
+        {
+         "label": "Postgres",
+         "description": ""
+        }
+       ]
+      },
+      {
+       "header": "",
+       "question": "Now?",
+       "options": []
+      }
+     ]
+    },
+    "done": true,
+    "error": false,
+    "result": "User answered: MySQL",
+    "resultMd": false,
+    "ts": 1790931681000
+   },
+   {
+    "role": "tool",
+    "id": "toolu_w1",
+    "tool": "WebFetch",
+    "state": "searching",
+    "text": "https://example.com/docs",
+    "desc": "",
+    "view": {
+     "type": "fields",
+     "items": [
+      {
+       "key": "url",
+       "value": "https://example.com/docs"
+      },
+      {
+       "key": "prompt",
+       "value": "Summarise"
+      }
+     ]
+    },
+    "done": true,
+    "error": false,
+    "result": "The page says:\n\n  hello",
+    "resultMd": true,
+    "ts": 1790931684000
+   },
+   {
+    "role": "tool",
+    "id": "toolu_k1",
+    "tool": "Skill",
+    "state": "reading",
+    "text": "agent-skills:plan",
+    "desc": "",
+    "view": {
+     "type": "fields",
+     "items": [
+      {
+       "key": "skill",
+       "value": "agent-skills:plan"
+      }
+     ]
+    },
+    "done": true,
+    "error": false,
+    "result": "Launching skill",
+    "resultMd": true,
+    "ts": 1790931687000
+   }
+  ],
+  "truncated": false,
+  "plans": [
+   {
+    "id": "toolu_p1",
+    "text": "# Migration plan\n\n1. Back up\n2. Migrate",
+    "ts": 1790931670500,
+    "kind": "plan",
+    "status": "Not approved",
+    "title": "Migration plan"
+   },
+   {
+    "id": "toolu_p2",
+    "text": "#   \nno title here",
+    "ts": 1790931673500,
+    "kind": "plan",
+    "status": "Approved",
+    "title": "no title here"
+   },
+   {
+    "id": "file:C:/Users/dev/.CLAUDE/Plans/second.MD",
+    "text": "## Not a title\n# Second draft  \nbody",
+    "ts": 1790931678000,
+    "kind": "draft",
+    "status": "Draft",
+    "path": "C:/Users/dev/.CLAUDE/Plans/second.MD",
+    "title": "Second draft"
+   }
+  ],
+  "sql": [],
+  "model": "claude-opus-5-5"
+ },
+ "viewSmall": {
+  "items": [
+   {
+    "role": "tool",
+    "id": "toolu_q1",
+    "tool": "AskUserQuestion",
+    "state": "needs-you",
+    "text": "",
+    "desc": "",
+    "view": {
+     "type": "questions",
+     "items": [
+      {
+       "header": "Target",
+       "question": "Which DB?",
+       "options": [
+        {
+         "label": "MySQL",
+         "description": "8.0"
+        },
+        {
+         "label": "Postgres",
+         "description": ""
+        }
+       ]
+      },
+      {
+       "header": "",
+       "question": "Now?",
+       "options": []
+      }
+     ]
+    },
+    "done": true,
+    "error": false,
+    "result": "User answered: MySQL",
+    "resultMd": false,
+    "ts": 1790931681000
+   },
+   {
+    "role": "tool",
+    "id": "toolu_w1",
+    "tool": "WebFetch",
+    "state": "searching",
+    "text": "https://example.com/docs",
+    "desc": "",
+    "view": {
+     "type": "fields",
+     "items": [
+      {
+       "key": "url",
+       "value": "https://example.com/docs"
+      },
+      {
+       "key": "prompt",
+       "value": "Summarise"
+      }
+     ]
+    },
+    "done": true,
+    "error": false,
+    "result": "The page says:\n\n  hello",
+    "resultMd": true,
+    "ts": 1790931684000
+   },
+   {
+    "role": "tool",
+    "id": "toolu_k1",
+    "tool": "Skill",
+    "state": "reading",
+    "text": "agent-skills:plan",
+    "desc": "",
+    "view": {
+     "type": "fields",
+     "items": [
+      {
+       "key": "skill",
+       "value": "agent-skills:plan"
+      }
+     ]
+    },
+    "done": true,
+    "error": false,
+    "result": "Launching skill",
+    "resultMd": true,
+    "ts": 1790931687000
+   }
+  ],
+  "truncated": true,
+  "plans": [
+   {
+    "id": "toolu_p1",
+    "text": "# Migration plan\n\n1. Back up\n2. Migrate",
+    "ts": 1790931670500,
+    "kind": "plan",
+    "status": "Not approved",
+    "title": "Migration plan"
+   },
+   {
+    "id": "toolu_p2",
+    "text": "#   \nno title here",
+    "ts": 1790931673500,
+    "kind": "plan",
+    "status": "Approved",
+    "title": "no title here"
+   },
+   {
+    "id": "file:C:/Users/dev/.CLAUDE/Plans/second.MD",
+    "text": "## Not a title\n# Second draft  \nbody",
+    "ts": 1790931678000,
+    "kind": "draft",
+    "status": "Draft",
+    "path": "C:/Users/dev/.CLAUDE/Plans/second.MD",
+    "title": "Second draft"
+   }
+  ],
+  "sql": [],
+  "model": "claude-opus-5-5"
+ },
+ "rest": ""
+}

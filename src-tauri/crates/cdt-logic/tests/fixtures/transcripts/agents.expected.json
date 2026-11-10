@@ -1,0 +1,683 @@
+{
+ "files": [
+  {
+   "file": "main.jsonl",
+   "agentId": "main",
+   "toolUseId": null
+  },
+  {
+   "file": "agent-aexplore.jsonl",
+   "agentId": "aexplore",
+   "toolUseId": "toolu_a1"
+  },
+  {
+   "file": "agent-anested.jsonl",
+   "agentId": "anested",
+   "toolUseId": "toolu_s2"
+  },
+  {
+   "file": "agent-adb.jsonl",
+   "agentId": "adb",
+   "toolUseId": "toolu_a2"
+  },
+  {
+   "file": "agent-orphan.jsonl",
+   "agentId": "orphan",
+   "toolUseId": null
+  }
+ ],
+ "plans": {},
+ "changes": [
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "thinking",
+     "detail": "Audit the payments module with two agents",
+     "prompt": true,
+     "text": "Audit the payments module with two agents"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "thinking",
+     "detail": "Starting two agents."
+    },
+    {
+     "agentId": "main",
+     "state": "delegating",
+     "detail": "Explore: Map payments",
+     "tool": "Agent",
+     "toolUseId": "toolu_a1"
+    },
+    {
+     "agentId": "main",
+     "state": "delegating",
+     "detail": "bantu-db: Check schema",
+     "tool": "Task",
+     "toolUseId": "toolu_a2"
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "thinking",
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "thinking",
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "talking",
+     "detail": "bantu-db",
+     "tool": "SendMessage",
+     "toolUseId": "toolu_m1",
+     "msg": {
+      "to": "bantu-db",
+      "text": "Also check the refunds table"
+     }
+    },
+    {
+     "agentId": "main",
+     "state": "talking",
+     "detail": "main",
+     "tool": "SendMessage",
+     "toolUseId": "toolu_m2",
+     "msg": {
+      "to": "main",
+      "text": "…"
+     }
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "thinking",
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "done",
+     "detail": "Waiting on the schema agent.",
+     "pending": 1
+    }
+   ]
+  },
+  {
+   "file": "main.jsonl",
+   "out": []
+  },
+  {
+   "file": "main.jsonl",
+   "out": []
+  },
+  {
+   "file": "main.jsonl",
+   "out": [
+    {
+     "agentId": "main",
+     "state": "done",
+     "detail": "All done.",
+     "pending": 0
+    }
+   ]
+  },
+  {
+   "file": "agent-aexplore.jsonl",
+   "out": [
+    {
+     "agentId": "aexplore",
+     "state": "thinking",
+     "detail": "Map every file under src/payments. Report the entry points.",
+     "prompt": true,
+     "text": "Map every file under src/payments.\nReport the entry points."
+    }
+   ]
+  },
+  {
+   "file": "agent-aexplore.jsonl",
+   "out": [
+    {
+     "agentId": "aexplore",
+     "state": "searching",
+     "detail": "src/payments/**/*.ts",
+     "tool": "Glob",
+     "toolUseId": "toolu_s1"
+    },
+    {
+     "agentId": "aexplore",
+     "state": "delegating",
+     "detail": "Plan: nested",
+     "tool": "Task",
+     "toolUseId": "toolu_s2"
+    }
+   ]
+  },
+  {
+   "file": "agent-aexplore.jsonl",
+   "out": [
+    {
+     "agentId": "aexplore",
+     "state": "thinking",
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "file": "agent-aexplore.jsonl",
+   "out": [
+    {
+     "agentId": "aexplore",
+     "state": "done",
+     "detail": "```SQL SHOW TABLES; ``` and ```sql ```"
+    }
+   ]
+  },
+  {
+   "file": "agent-anested.jsonl",
+   "out": [
+    {
+     "agentId": "anested",
+     "state": "thinking",
+     "detail": "nested task",
+     "prompt": true,
+     "text": "nested task"
+    }
+   ]
+  },
+  {
+   "file": "agent-anested.jsonl",
+   "out": [
+    {
+     "agentId": "anested",
+     "state": "done",
+     "detail": "```sql SELECT 1; ```"
+    }
+   ]
+  },
+  {
+   "file": "agent-adb.jsonl",
+   "out": [
+    {
+     "agentId": "adb",
+     "state": "thinking",
+     "detail": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp…",
+     "prompt": true,
+     "text": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\n…"
+    }
+   ]
+  },
+  {
+   "file": "agent-adb.jsonl",
+   "out": [
+    {
+     "agentId": "adb",
+     "state": "connector",
+     "detail": "mysql · query",
+     "tool": "mcp__mysql__query",
+     "toolUseId": "toolu_d1"
+    },
+    {
+     "agentId": "adb",
+     "state": "connector",
+     "detail": "Figma · get_screenshot",
+     "tool": "mcp__claude_ai_Figma__get_screenshot",
+     "toolUseId": "toolu_d2"
+    }
+   ]
+  },
+  {
+   "file": "agent-adb.jsonl",
+   "out": [
+    {
+     "agentId": "adb",
+     "state": "thinking",
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "file": "agent-adb.jsonl",
+   "out": [
+    {
+     "agentId": "adb",
+     "state": "error",
+     "detail": "Permission denied"
+    }
+   ]
+  },
+  {
+   "file": "agent-adb.jsonl",
+   "out": [
+    {
+     "agentId": "adb",
+     "state": "done",
+     "detail": "Schema is fine. ```sql ALTER TABLE refunds ADD COLUMN reason VARCHAR(200); ```"
+    }
+   ]
+  },
+  {
+   "file": "agent-orphan.jsonl",
+   "out": [
+    {
+     "agentId": "orphan",
+     "state": "thinking",
+     "detail": "no meta yet",
+     "prompt": true,
+     "text": "no meta yet"
+    }
+   ]
+  }
+ ],
+ "state": {
+  "owner": [
+   [
+    "toolu_a1",
+    "main"
+   ],
+   [
+    "toolu_a2",
+    "main"
+   ],
+   [
+    "toolu_s2",
+    "aexplore"
+   ]
+  ],
+  "spawns": [
+   [
+    "toolu_a1",
+    {
+     "agentType": "Explore",
+     "label": "Map payments",
+     "prompt": "Map every file under src/payments.\nReport the entry points."
+    }
+   ],
+   [
+    "toolu_a2",
+    {
+     "agentType": "bantu-db",
+     "label": "Check schema",
+     "prompt": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\n…"
+    }
+   ],
+   [
+    "toolu_s2",
+    {
+     "agentType": "Plan",
+     "label": "nested",
+     "prompt": ""
+    }
+   ]
+  ],
+  "tools": [
+   [
+    "toolu_m2",
+    "SendMessage|{\"message\":{\"type\":\"shutdown_request\"},\"summary\":\"\",\"to\":\"main\"}"
+   ],
+   [
+    "toolu_s2",
+    "Task|{\"description\":\"nested\",\"subagent_type\":\"Plan\"}"
+   ]
+  ],
+  "bg": []
+ },
+ "view": {
+  "items": [
+   {
+    "role": "user",
+    "text": "Audit the payments module with two agents",
+    "ts": 1790931633000
+   },
+   {
+    "role": "assistant",
+    "text": "Starting two agents.",
+    "ts": 1790931634500
+   },
+   {
+    "role": "tool",
+    "id": "toolu_a1",
+    "tool": "Agent",
+    "state": "delegating",
+    "text": "Explore: Map payments",
+    "desc": "Map payments",
+    "view": {
+     "type": "md",
+     "title": "Explore · Map payments",
+     "text": "Map every file under src/payments.\nReport the entry points."
+    },
+    "done": true,
+    "error": false,
+    "result": "# Payments map\n\n- src/payments/index.ts\n  - charge()\n- src/payments/refund.ts",
+    "resultMd": true,
+    "ts": 1790931634500,
+    "children": [
+     {
+      "role": "user",
+      "text": "Map every file under src/payments.\nReport the entry points.",
+      "ts": 1790931648000
+     },
+     {
+      "role": "tool",
+      "id": "toolu_s1",
+      "tool": "Glob",
+      "state": "searching",
+      "text": "src/payments/**/*.ts",
+      "desc": "",
+      "view": {
+       "type": "fields",
+       "items": [
+        {
+         "key": "pattern",
+         "value": "src/payments/**/*.ts"
+        }
+       ]
+      },
+      "done": true,
+      "error": false,
+      "result": "src/payments/index.ts\nsrc/payments/refund.ts",
+      "resultMd": false,
+      "ts": 1790931649500
+     },
+     {
+      "role": "tool",
+      "id": "toolu_s2",
+      "tool": "Task",
+      "state": "delegating",
+      "text": "Plan: nested",
+      "desc": "nested",
+      "view": {
+       "type": "md",
+       "title": "Plan · nested",
+       "text": ""
+      },
+      "done": false,
+      "error": false,
+      "result": "",
+      "resultMd": false,
+      "ts": 1790931649500,
+      "children": [
+       {
+        "role": "user",
+        "text": "nested task",
+        "ts": 1790931654000
+       },
+       {
+        "role": "assistant",
+        "text": "```sql\nSELECT 1;\n```",
+        "ts": 1790931655500
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "text": "```SQL\nSHOW TABLES;\n```\nand\n```sql   \n  \n```",
+      "ts": 1790931652500
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "id": "toolu_a2",
+    "tool": "Task",
+    "state": "delegating",
+    "text": "bantu-db: Check schema",
+    "desc": "Check schema",
+    "view": {
+     "type": "md",
+     "title": "bantu-db · Check schema",
+     "text": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+    },
+    "done": true,
+    "error": false,
+    "result": "Async agent launched successfully. (This tool result is internal metadata.)\nagentId: a1b8022b1d792c2aa (internal ID - do not mention to user.)",
+    "resultMd": true,
+    "ts": 1790931634500,
+    "children": [
+     {
+      "role": "user",
+      "text": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+      "ts": 1790931657000
+     },
+     {
+      "role": "tool",
+      "id": "toolu_d1",
+      "tool": "mcp__mysql__query",
+      "state": "connector",
+      "text": "mysql · query",
+      "desc": "",
+      "view": {
+       "type": "fields",
+       "items": [
+        {
+         "key": "sql",
+         "value": "SHOW COLUMNS FROM refunds"
+        }
+       ]
+      },
+      "done": true,
+      "error": false,
+      "result": "id int\namount decimal",
+      "resultMd": false,
+      "ts": 1790931658500
+     },
+     {
+      "role": "tool",
+      "id": "toolu_d2",
+      "tool": "mcp__claude_ai_Figma__get_screenshot",
+      "state": "connector",
+      "text": "Figma · get_screenshot",
+      "desc": "",
+      "view": {
+       "type": "fields",
+       "items": [
+        {
+         "key": "nodeId",
+         "value": "1:2"
+        }
+       ]
+      },
+      "done": true,
+      "error": true,
+      "result": "Permission denied",
+      "resultMd": false,
+      "ts": 1790931658500
+     },
+     {
+      "role": "assistant",
+      "text": "Schema is fine.\n```sql\nALTER TABLE refunds ADD COLUMN reason VARCHAR(200);\n```",
+      "ts": 1790931663000
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "id": "toolu_m1",
+    "tool": "SendMessage",
+    "state": "talking",
+    "text": "bantu-db",
+    "desc": "",
+    "view": {
+     "type": "fields",
+     "items": [
+      {
+       "key": "to",
+       "value": "bantu-db"
+      },
+      {
+       "key": "message",
+       "value": "Also check   the refunds table"
+      },
+      {
+       "key": "summary",
+       "value": "refunds"
+      }
+     ]
+    },
+    "done": true,
+    "error": false,
+    "result": "Message queued",
+    "resultMd": true,
+    "ts": 1790931639000
+   },
+   {
+    "role": "tool",
+    "id": "toolu_m2",
+    "tool": "SendMessage",
+    "state": "talking",
+    "text": "main",
+    "desc": "",
+    "view": {
+     "type": "fields",
+     "items": [
+      {
+       "key": "to",
+       "value": "main"
+      },
+      {
+       "key": "message",
+       "value": "{\n  \"type\": \"shutdown_request\"\n}"
+      }
+     ]
+    },
+    "done": false,
+    "error": false,
+    "result": "",
+    "resultMd": false,
+    "ts": 1790931639000
+   },
+   {
+    "role": "assistant",
+    "text": "Waiting on the schema agent.",
+    "ts": 1790931642000
+   },
+   {
+    "role": "assistant",
+    "text": "All done.",
+    "ts": 1790931646500
+   }
+  ],
+  "truncated": false,
+  "plans": [],
+  "sql": [
+   {
+    "id": "Plan · nested|1|0",
+    "kind": "proposed",
+    "sql": "SELECT 1;",
+    "ts": 1790931655500,
+    "agent": "Plan · nested"
+   },
+   {
+    "id": "Explore · Map payments|3|0",
+    "kind": "proposed",
+    "sql": "SHOW TABLES;",
+    "ts": 1790931652500,
+    "agent": "Explore · Map payments"
+   },
+   {
+    "id": "bantu-db · Check schema|3|0",
+    "kind": "proposed",
+    "sql": "ALTER TABLE refunds ADD COLUMN reason VARCHAR(200);",
+    "ts": 1790931663000,
+    "agent": "bantu-db · Check schema"
+   }
+  ],
+  "model": "claude-opus-5-5"
+ },
+ "viewSmall": {
+  "items": [
+   {
+    "role": "tool",
+    "id": "toolu_m2",
+    "tool": "SendMessage",
+    "state": "talking",
+    "text": "main",
+    "desc": "",
+    "view": {
+     "type": "fields",
+     "items": [
+      {
+       "key": "to",
+       "value": "main"
+      },
+      {
+       "key": "message",
+       "value": "{\n  \"type\": \"shutdown_request\"\n}"
+      }
+     ]
+    },
+    "done": false,
+    "error": false,
+    "result": "",
+    "resultMd": false,
+    "ts": 1790931639000
+   },
+   {
+    "role": "assistant",
+    "text": "Waiting on the schema agent.",
+    "ts": 1790931642000
+   },
+   {
+    "role": "assistant",
+    "text": "All done.",
+    "ts": 1790931646500
+   }
+  ],
+  "truncated": true,
+  "plans": [],
+  "sql": [
+   {
+    "id": "Plan · nested|1|0",
+    "kind": "proposed",
+    "sql": "SELECT 1;",
+    "ts": 1790931655500,
+    "agent": "Plan · nested"
+   },
+   {
+    "id": "Explore · Map payments|2|0",
+    "kind": "proposed",
+    "sql": "SHOW TABLES;",
+    "ts": 1790931652500,
+    "agent": "Explore · Map payments"
+   },
+   {
+    "id": "bantu-db · Check schema|2|0",
+    "kind": "proposed",
+    "sql": "ALTER TABLE refunds ADD COLUMN reason VARCHAR(200);",
+    "ts": 1790931663000,
+    "agent": "bantu-db · Check schema"
+   }
+  ],
+  "model": "claude-opus-5-5"
+ },
+ "rest": ""
+}

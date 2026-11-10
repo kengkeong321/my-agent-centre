@@ -1,0 +1,152 @@
+# The Tauri (Rust) build of Claude Dev Tool: builds the Windows installer, signs the update, and, when asked,
+# publishes it as a GitHub release in the public kengkeong321/my-agent-centre-releases repo.
+#
+# Until the cut-over this runs only by hand (workflow_dispatch) and, by default, only uploads the installer
+# as a workflow artifact: release.yml (Electron) keeps publishing. Run it with publish=true to make the
+# cut-over release. From then on every published release carries both update feeds:
+#   latest.json  read by installed Tauri builds (tauri-plugin-updater, src-tauri/src/selfupdate.rs);
+#   latest.yml   read by installed Electron builds (electron-updater, main/selfupdate.js). It points at the
+#                same Tauri installer, so an Electron copy that updates becomes the Tauri build; the
+#                installer's NSIS hook (src-tauri/nsis/hooks.nsh) removes the Electron install first and
+#                keeps %APPDATA%\ClaudeDevTool.
+#
+# Version: major.minor come from src-tauri/tauri.conf.json (edit by hand for a big release); the patch is
+# the next free one for that major.minor in the releases repo, as in release.yml. Nothing is committed back.
+#
+# Secrets:
+#   RELEASES_TOKEN                      fine-grained token, Contents: Read and write on my-agent-centre-releases
+#   TAURI_SIGNING_PRIVATE_KEY           the updater signing key (minisign, from `cargo tauri signer generate`);
+#                                       its public key is plugins.updater.pubkey in tauri.conf.json
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password (empty if none)
+name: Release (Tauri)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish to my-agent-centre-releases (the cut-over). Off: build an artifact only.'
+        type: boolean
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+
+      # node_modules supplies Monaco, xterm and three.js to the staged page (scripts/stage-web.js), and the
+      # JS test suite still covers renderer/lib, which both builds share.
+      - run: npm ci
+      - run: npm test
+
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo install tauri-cli --version "^2" --locked
+
+      - uses: actions/cache@v4 # TODO pin to a commit SHA like the other actions
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+
+      - run: cargo test --workspace --manifest-path src-tauri/Cargo.toml
+
+      - name: Set version
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          base=$(node -p "require('./src-tauri/tauri.conf.json').version.split('.').slice(0, 2).join('.')")
+          last=-1
+          for t in $(gh release list --repo kengkeong321/my-agent-centre-releases --limit 200 \
+              --json tagName --jq '.[].tagName' | tr -d '\r'); do
+            p=${t#"v$base."}
+            if [[ $t == "v$base."* && $p =~ ^[0-9]+$ ]] && (( p > last )); then last=$p; fi
+          done
+          version="$base.$((last + 1))"
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$version';fs.writeFileSync(f,JSON.stringify(c,null,2))"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building $version"
+
+      - name: Build installer
+        working-directory: src-tauri
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: cargo tauri build --bundles nsis
+
+      # One installer name for both feeds, plus the two feed files.
+      - name: Collect assets
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          out="$RUNNER_TEMP/assets"; mkdir -p "$out"
+          exe=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -1)
+          cp "$exe" "$out/ClaudeDevTool-Setup.exe"
+          cp "$exe.sig" "$out/ClaudeDevTool-Setup.exe.sig"
+          node scripts/release-feeds.js "$out" "$VERSION"
+          ls -la "$out"
+          size=$(stat -c %s "$out/ClaudeDevTool-Setup.exe")
+          echo "Installer size: $size bytes"
+          if (( size > 15 * 1024 * 1024 )); then echo "::warning::installer is over the 15 MB budget"; fi
+
+      - uses: actions/upload-artifact@v4 # TODO pin to a commit SHA like the other actions
+        with:
+          name: ClaudeDevTool-${{ steps.version.outputs.version }}
+          path: ${{ runner.temp }}/assets
+
+      # Created as a draft, filled, then published, as in release.yml: a published release with no assets is
+      # already "latest" and every installed app checking during the upload would fail.
+      - name: Publish GitHub release
+        if: ${{ inputs.publish }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          repo=kengkeong321/my-agent-centre-releases
+          prev=$(gh release list --repo "$repo" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName' | tr -d '\r')
+          from=""
+          if [ -n "$prev" ]; then
+            from=$(gh release view "$prev" --repo "$repo" --json body --jq .body \
+              | sed -n 's/.*<!-- source: \([0-9a-f]\{40\}\) -->.*/\1/p' | head -1)
+          fi
+          if [ -z "$from" ] || ! git cat-file -e "$from^{commit}" 2> /dev/null; then
+            from=$(git describe --tags --abbrev=0 2> /dev/null || true)
+          fi
+          notes="$RUNNER_TEMP/notes.md"
+          if [ -n "$from" ]; then log=$(git log --no-merges --format='- %s (%h)' "$from..HEAD")
+          else log=$(git log --no-merges --format='- %s (%h)' -n 20); fi
+          printf '## Changes\n\n%s\n\n<!-- source: %s -->\n' "${log:-- No code changes.}" "$GITHUB_SHA" > "$notes"
+          gh release create "$tag" --repo "$repo" --title "$VERSION" --notes-file "$notes" --draft
+          a="$RUNNER_TEMP/assets"
+          gh release upload "$tag" --repo "$repo" "$a/ClaudeDevTool-Setup.exe" "$a/ClaudeDevTool-Setup.exe.sig" "$a/latest.json" "$a/latest.yml"
+          for f in ClaudeDevTool-Setup.exe latest.json latest.yml; do
+            gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' | tr -d '\r' | grep -qx "$f" \
+              || { echo "::error::$f missing from $tag; leaving it as a draft"; exit 1; }
+          done
+          gh release edit "$tag" --repo "$repo" --draft=false --latest

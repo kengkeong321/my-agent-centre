@@ -1,0 +1,288 @@
+//! claude.js behaviours that need no process (test/process-limits.test.js, the Chats parts of
+//! test/approvals.test.js, and the pure helpers).
+use super::*;
+use cdt_core::Recorder;
+use tokio_util::sync::CancellationToken;
+
+fn chats(cfg: Value) -> (Chats, Arc<Recorder>) {
+    let rec = Recorder::new();
+    let c = Chats::new(rec.clone(), Arc::new(move || cfg.clone()));
+    (c, rec)
+}
+
+fn chat(id: &str, sid: &str, mode: &str) -> Arc<Chat> {
+    let (input, _rx) = Input::new();
+    Arc::new(Chat {
+        id: id.into(),
+        input,
+        q: OnceLock::new(),
+        s: Mutex::new(ChatState {
+            session_id: Some(sid.into()),
+            cwd: String::new(),
+            closed: false,
+            busy: false,
+            timer: None,
+            model: None,
+            effort: None,
+            mode: mode.into(),
+            ultracode: false,
+            spare: false,
+            claimed: false,
+            held: vec![],
+            slash: false,
+            stream_id: None,
+            buf: vec![],
+            flush_timer: None,
+            commands_sig: None,
+            last_used: 0,
+        }),
+    })
+}
+
+fn ctx() -> ToolPermissionContext {
+    ToolPermissionContext {
+        signal: CancellationToken::new(),
+        suggestions: None,
+        blocked_path: None,
+        decision_reason: None,
+        title: None,
+        display_name: None,
+        description: None,
+        tool_use_id: None,
+        agent_id: None,
+        request_id: "x".into(),
+        request: json!({}),
+    }
+}
+
+// ───── Process limits (test/process-limits.test.js) ────────────────────────────────────────────────────
+#[test]
+fn chats_config_defaults_overrides_and_clamping() {
+    let c = |v: Value| chats_config(&v);
+    assert_eq!(c(json!({})), ChatsConfig { idle_close_ms: 10 * 60 * 1000, max_live: 6 });
+    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": 3, "maxLive": 2 } })), ChatsConfig { idle_close_ms: 3 * 60 * 1000, max_live: 2 });
+    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": 0, "maxLive": 999 } })), ChatsConfig { idle_close_ms: 60 * 1000, max_live: 50 });
+    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": "x", "maxLive": null } })), ChatsConfig { idle_close_ms: 10 * 60 * 1000, max_live: 6 });
+    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": "2.5", "maxLive": true } })), ChatsConfig { idle_close_ms: 3 * 60 * 1000, max_live: 1 });
+}
+
+fn lc(id: &str, busy: bool, last_used: u64) -> LiveChat {
+    LiveChat { id: id.into(), busy, last_used }
+}
+
+#[test]
+fn pick_evictions_nothing_under_the_limit() {
+    assert_eq!(pick_evictions(&[lc("a", false, 1)], 2), Some(vec![]));
+}
+
+#[test]
+fn pick_evictions_closes_least_recently_used_idle_never_busy() {
+    let live = [lc("old-busy", true, 1), lc("newer", false, 30), lc("older", false, 20)];
+    assert_eq!(pick_evictions(&live, 3), Some(vec!["older".to_string()]));
+    assert_eq!(pick_evictions(&live, 2), Some(vec!["older".to_string(), "newer".to_string()]));
+}
+
+#[test]
+fn pick_evictions_none_when_every_chat_is_busy() {
+    assert_eq!(pick_evictions(&[lc("a", true, 0), lc("b", true, 0)], 2), None);
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Helpers ────────────────────────────────────────────────────
+#[test]
+fn cmp_version_orders_numerically() {
+    assert!(cmp_version("2.1.10", "2.1.9") > 0);
+    assert!(cmp_version("2.0.0", "2.1") < 0);
+    assert_eq!(cmp_version("1.2.3", "1.2.3"), 0);
+}
+
+#[test]
+fn from_extensions_takes_the_newest_with_a_binary() {
+    let home = tempfile::tempdir().unwrap();
+    let mk = |root: &str, d: &str, bin: bool| {
+        let p = home.path().join(root).join("extensions").join(d).join("resources").join("native-binary");
+        std::fs::create_dir_all(&p).unwrap();
+        if bin {
+            std::fs::write(p.join(if cfg!(windows) { "claude.exe" } else { "claude" }), "").unwrap();
+        }
+    };
+    mk(".vscode", "anthropic.claude-code-2.1.9-win32-x64", true);
+    mk(".vscode", "anthropic.claude-code-2.1.30-win32-x64", false); // no binary: skipped
+    mk(".vscode-insiders", "anthropic.claude-code-2.1.10-win32-x64", true);
+    mk(".vscode", "other.thing-9.9.9", true);
+    let r = from_extensions_in(home.path()).unwrap();
+    assert_eq!(r.version, "2.1.10");
+    assert_eq!(r.from, "VS Code extension");
+    assert!(r.path.starts_with(home.path().join(".vscode-insiders")));
+    assert!(from_extensions_in(&home.path().join("none")).is_none());
+}
+
+#[test]
+fn defaults_user_then_project_then_local() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = tempfile::tempdir().unwrap();
+    let put = |dir: &Path, f: &str, v: Value| {
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        std::fs::write(dir.join(".claude").join(f), v.to_string()).unwrap();
+    };
+    put(home.path(), "settings.json", json!({ "model": "opus", "effortLevel": "high", "modelSettings": { "a": 1 } }));
+    put(proj.path(), "settings.json", json!({ "model": "sonnet", "modelSettings": { "b": 2 } }));
+    put(proj.path(), "settings.local.json", json!({ "effortLevel": 5, "modelSettings": { "a": 3 } }));
+    let d = defaults_in(home.path(), Some(&proj.path().display().to_string()));
+    assert_eq!(d, json!({ "model": "sonnet", "effortLevel": "high", "modelSettings": { "a": 3, "b": 2 } }));
+    assert_eq!(defaults_in(&home.path().join("x"), None), json!({ "model": null, "effortLevel": null, "modelSettings": {} }));
+}
+
+#[test]
+fn same_dir_resolves_and_folds_case() {
+    assert!(same_dir("C:\\Work\\App", "c:/work/app/"));
+    assert!(same_dir("C:\\work\\x\\..\\app", "C:\\work\\app"));
+    assert!(!same_dir("", "C:\\work"));
+    assert!(!same_dir("C:\\a", "C:\\b"));
+}
+
+#[test]
+fn message_content_inlines_images_and_lists_every_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("a.png");
+    std::fs::write(&png, [1u8, 2, 3]).unwrap();
+    let zip = dir.path().join("b.zip");
+    std::fs::write(&zip, vec![0u8; 2048]).unwrap();
+    assert_eq!(message_content("hi", &json!([])).unwrap(), json!("hi"));
+    assert_eq!(message_content("hi", &json!([{ "path": dir.path().join("gone.png").display().to_string() }])).unwrap(), json!("hi"));
+    let c = message_content("hi", &json!([{ "path": png.display().to_string(), "type": "image/png" }, { "path": zip.display().to_string() }])).unwrap();
+    let blocks = c.as_array().unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0], json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AQID" } }));
+    let text = blocks[1]["text"].as_str().unwrap();
+    assert!(text.starts_with("hi\n\nAttached files:\n- "), "{text}");
+    assert!(text.contains(&format!("- {} (image/png, {})", png.display(), file_types::fmt_bytes(3))));
+    assert!(text.contains(&format!("- {} (file, {})", zip.display(), file_types::fmt_bytes(2048))));
+}
+
+#[test]
+fn child_env_pins_the_entrypoint_and_drops_claudecode() {
+    let e = child_env();
+    let get = |k: &str| e.iter().filter(|(x, _)| x == k).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    assert_eq!(get("CLAUDE_CODE_ENTRYPOINT"), vec!["sdk-ts"]);
+    assert_eq!(get("CLAUDE_DEV_TOOL"), vec!["1"]);
+    assert!(get("CLAUDECODE").is_empty());
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Chats adapter (test/approvals.test.js) ────────────────────────────────────────────────────
+#[tokio::test]
+async fn chats_keeps_its_approval_methods_and_events_sharing_its_id_counter() {
+    let (c, rec) = chats(json!({}));
+    c.inner.seq.store(4, Ordering::SeqCst); // as if four chats had been started
+    lock(&c.inner.st).chats.push(chat("c1", "s", "plan"));
+    let got = Arc::new(Mutex::new(None));
+    let g = got.clone();
+    let req_id = c.hold(HoldReq {
+        chat_id: Some("c1".into()),
+        session_id: Some("s".into()),
+        tool: "ExitPlanMode".into(),
+        input: json!({ "plan": "p" }),
+        resolve: Some(Box::new(move |r| *lock(&g) = Some(r))),
+        ..Default::default()
+    });
+    assert_eq!(req_id, "r5");
+    assert_eq!(c.inner.seq.load(Ordering::SeqCst), 5);
+    assert_eq!(c.reply(&json!({ "reqId": req_id, "decision": "plan-edits" })), json!({ "ok": true }));
+    assert_eq!(c.inner.get("c1").unwrap().st().mode, "acceptEdits");
+    assert_eq!(lock(&got).as_ref().unwrap()["updatedPermissions"][0]["mode"], "acceptEdits");
+    let r2 = c.hold(HoldReq { session_id: Some("s".into()), tool: "Bash".into(), resolve: Some(Box::new(|_| {})), release: Some(Box::new(|| {})), ..Default::default() });
+    assert_eq!(c.bridge_asks(Some("s"), None).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), vec![r2.clone()]);
+    assert!(c.cancel(&r2));
+    let evs: Vec<(String, String)> = rec.events().into_iter().map(|(_, n, p)| (n, p["reqId"].as_str().unwrap_or("").to_string())).collect();
+    let want: Vec<(String, String)> = [("permission", "r5"), ("permission-done", "r5"), ("permission", "r6"), ("permission-done", "r6")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    assert_eq!(evs, want);
+}
+
+#[tokio::test]
+async fn ask_in_plan_mode_by_default_holds_bash_and_allows_reads_with_no_card() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "plan");
+    let r = c.inner.ask(&ch, "Read".into(), json!({ "file_path": "a" }), ctx()).await;
+    assert_eq!(r, Ok(json!({ "behavior": "allow", "updatedInput": { "file_path": "a" } })));
+    let pending = c.inner.ask(&ch, "Bash".into(), json!({ "command": "python x.py" }), ctx());
+    assert_eq!(rec.named("permission").iter().map(|p| p["tool"].clone()).collect::<Vec<_>>(), vec![json!("Bash")]);
+    assert!(rec.named("auto-allowed").is_empty());
+    for (id, _) in c.approvals().list() {
+        c.reply(&json!({ "reqId": id, "decision": "deny" }));
+    }
+    assert_eq!(pending.await.unwrap()["behavior"], "deny");
+}
+
+#[tokio::test]
+async fn ask_with_plan_auto_allow_allows_bash_logs_it_and_still_holds_the_plan() {
+    let (c, rec) = chats(json!({ "approvals": { "planAutoAllow": true } }));
+    let ch = chat("c1", "s", "plan");
+    let r = c.inner.ask(&ch, "Bash".into(), json!({ "command": "python x.py" }), ctx()).await;
+    assert_eq!(r, Ok(json!({ "behavior": "allow", "updatedInput": { "command": "python x.py" } })));
+    c.inner.ask(&ch, "Read".into(), json!({ "file_path": "a" }), ctx()).await.unwrap();
+    assert!(rec.named("permission").is_empty());
+    let auto: Vec<Value> = rec.named("auto-allowed").iter().map(|p| json!([p["chatId"], p["sessionId"], p["tool"]])).collect();
+    assert_eq!(auto, vec![json!(["c1", "s", "Bash"])], "reads are not logged");
+    let _a = c.inner.ask(&ch, "ExitPlanMode".into(), json!({ "plan": "p" }), ctx());
+    let _b = c.inner.ask(&ch, "AskUserQuestion".into(), json!({ "questions": [] }), ctx());
+    ch.st().mode = "default".into();
+    let _c = c.inner.ask(&ch, "Bash".into(), json!({ "command": "ls" }), ctx());
+    let shown: Vec<Value> = rec.named("permission").iter().map(|p| p["tool"].clone()).collect();
+    assert_eq!(shown, vec![json!("ExitPlanMode"), json!("AskUserQuestion"), json!("Bash")]);
+}
+
+#[tokio::test]
+async fn ask_carries_title_description_and_suggestions_and_denies_on_cancel() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    let mut x = ctx();
+    x.title = Some(json!("Write probe.txt?"));
+    x.decision_reason = Some(json!("because"));
+    x.suggestions = Some(json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }]));
+    let sig = x.signal.clone();
+    let f = c.inner.ask(&ch, "Write".into(), json!({ "file_path": "a" }), x);
+    let p = &rec.named("permission")[0];
+    assert_eq!(p["title"], "Write probe.txt?");
+    assert_eq!(p["description"], "because");
+    assert_eq!(p["canAlways"], true);
+    assert_eq!(p["chatId"], "c1");
+    sig.cancel(); // the CLI cancelled the prompt
+    assert_eq!(f.await.unwrap(), json!({ "behavior": "deny", "message": "The user declined this in Claude Dev Tool." }));
+    assert_eq!(rec.named("permission-done").len(), 1);
+}
+
+#[tokio::test]
+async fn control_rejects_an_unknown_panel_and_send_refuses_nothing() {
+    let (c, _) = chats(json!({}));
+    assert_eq!(c.control(&json!({ "kind": "nope" })).await, json!({ "ok": false, "error": "Unknown panel: nope" }));
+    assert_eq!(c.send(&json!({ "prompt": "   " })).await, Ok(json!({ "ok": false, "error": "Nothing to send." })));
+    c.set_resolver(Arc::new(|| None));
+    assert_eq!(c.send(&json!({ "prompt": "hi" })).await, Ok(json!({ "ok": false, "error": NOT_FOUND })));
+    assert_eq!(c.runtime(), json!({ "ok": false, "error": NOT_FOUND }));
+    assert_eq!(c.lists(None).await.unwrap()["models"], json!([]));
+    c.set_resolver(Arc::new(|| Some(Runtime { path: "x.exe".into(), version: String::new(), from: "PATH".into() })));
+    assert_eq!(c.send(&json!({ "prompt": "hi", "cwd": "C:\\definitely\\not\\here" })).await, Ok(json!({ "ok": false, "error": "Folder not found: C:\\definitely\\not\\here" })));
+    assert_eq!(c.send(&json!({ "prompt": "hi" })).await, Ok(json!({ "ok": false, "error": "Folder not found: (none)" })));
+    assert_eq!(c.set_options(&json!({ "chatId": "c9" })).await, json!({ "ok": false }));
+    assert_eq!(c.interrupt(&json!({ "sessionId": "s" })).await, json!({ "ok": false }));
+    assert_eq!(c.state(), json!([]));
+}
+
+#[tokio::test]
+async fn make_room_refuses_when_every_chat_is_busy_and_closes_the_oldest_idle() {
+    let (c, rec) = chats(json!({ "chats": { "maxLive": 2 } }));
+    let a = chat("c1", "s1", "default");
+    let b = chat("c2", "s2", "default");
+    a.st().busy = true;
+    b.st().busy = true;
+    lock(&c.inner.st).chats.extend([a.clone(), b.clone()]);
+    let r = c.inner.make_room();
+    assert_eq!(r["ok"], false);
+    assert_eq!(r["error"], "2 chats are working right now, the most this app runs at once (chats.maxLive in config.json). Stop one or wait for one to finish.");
+    b.st().busy = false;
+    assert_eq!(c.inner.make_room(), json!({ "ok": true }));
+    assert_eq!(rec.named("chat").last().unwrap(), &json!({ "type": "closed", "chatId": "c2", "sessionId": "s2", "reason": "limit" }));
+    assert_eq!(c.state().as_array().unwrap().len(), 1);
+}
+// ─────────────────────────────────────────────────────────

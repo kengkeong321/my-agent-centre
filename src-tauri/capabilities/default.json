@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Local app windows only. window.stage listeners (events) and the shim's window chrome: title sync, caption buttons. App commands (stage_call) are allowed by default.",
+  "windows": ["main", "main-*", "agents", "github"],
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-set-title",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close"
+  ]
+}

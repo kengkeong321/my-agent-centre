@@ -1,0 +1,157 @@
+// Port of the git parts of test/explorer-git.test.js: Git.status_map against a throwaway repository,
+// checked against the porcelain v1 reading the Explorer used to do itself. (Explorer.gitStatus and
+// Explorer.within belong to cdt-fs.)
+mod support;
+use cdt_git::git::badge_of;
+use cdt_git::npath;
+use serde_json::{json, Map, Value};
+use support::*;
+
+/// The Explorer's former porcelain v1 reader, as the reference status_map must match.
+fn v1_reference(stdout: &str, repo: &str, root: &str) -> Value {
+    let rank = |c: &str| match c {
+        "C" => 6,
+        "D" => 5,
+        "M" | "R" => 4,
+        "A" => 3,
+        "U" => 2,
+        _ => 0,
+    };
+    let mut files = Map::new();
+    let mut dirs = Map::new();
+    let recs: Vec<&str> = stdout.split('\0').collect();
+    let mut i = 0;
+    while i < recs.len() {
+        let r = recs[i];
+        i += 1;
+        if r.len() < 4 {
+            continue;
+        }
+        let xy = &r[..2];
+        let p = &r[3..];
+        if xy.starts_with('R') || xy.starts_with('C') {
+            i += 1;
+        }
+        let Some(code) = badge_of(xy) else { continue };
+        let rel = npath::posix(&npath::relative(root, &npath::resolve2(repo, p))).to_lowercase();
+        if rel.starts_with("../") || rel == ".." || npath::is_absolute(&rel) {
+            continue;
+        }
+        let is_dir = p.ends_with('/');
+        let key = if is_dir { rel.trim_end_matches('/').to_string() } else { rel.clone() };
+        if is_dir {
+            dirs.insert(key.clone(), json!(code));
+        } else {
+            files.insert(key.clone(), json!(code));
+        }
+        if code == "I" {
+            continue;
+        }
+        let parts: Vec<&str> = key.split('/').collect();
+        for n in (1..parts.len()).rev() {
+            let anc = parts[..n].join("/");
+            let cur = dirs.get(&anc).and_then(Value::as_str).map(str::to_string);
+            if cur.as_deref().map(|c| c == "I" || rank(code) > rank(c)).unwrap_or(true) {
+                dirs.insert(anc, json!(code));
+            }
+        }
+    }
+    json!({ "files": files, "dirs": dirs })
+}
+
+#[test]
+fn badge_of_the_letters_vs_code_shows() {
+    for (xy, want) in [("!!", Some("I")), ("??", Some("U")), ("UU", Some("C")), ("AA", Some("C")), ("DD", Some("C")), ("R.", Some("R")), (".D", Some("D")), ("D.", Some("D")), ("A.", Some("A")), ("AM", Some("A")), (".M", Some("M")), (".T", Some("M")), ("C.", None)] {
+        assert_eq!(badge_of(xy), want, "{xy}"); // a copy shows nothing
+    }
+}
+
+#[tokio::test]
+async fn status_map_on_a_scratch_repository() {
+    if !has_git() {
+        return;
+    }
+    let t = Tmp::new("cas-xgit-");
+    let dir = t.path().to_string();
+    let g = git();
+    let sh = |a: &[&str]| support::sh(&dir, a);
+    let w = |n: &str, t: &str| write(&dir, n, t);
+    sh(&["init", "-q"]);
+    sh(&["config", "user.name", "Test"]);
+    sh(&["config", "user.email", "t@example.com"]);
+    sh(&["config", "commit.gpgsign", "false"]);
+    sh(&["config", "core.autocrlf", "false"]);
+    sh(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    w(".gitignore", "build/\n*.log\n");
+    w("Mod.txt", "one\n");
+    w("del.txt", "gone soon\n");
+    w("wt del.txt", "deleted in the working tree\n");
+    w("old name.txt", "a file long enough to be found as a rename\n");
+    w("src/deep/a.txt", "a\n");
+    w("src/b.txt", "b\n");
+    w("clash.txt", "base\n");
+    sh(&["add", "-A"]);
+    sh(&["commit", "-qm", "base"]);
+    // A conflict: both branches change clash.txt.
+    sh(&["switch", "-q", "-c", "other"]);
+    w("clash.txt", "other\n");
+    sh(&["commit", "-qam", "other"]);
+    sh(&["switch", "-q", "main"]);
+    w("clash.txt", "main\n");
+    sh(&["commit", "-qam", "main"]);
+    assert!(try_sh(&dir, &["merge", "-q", "other"]).is_err());
+
+    w("Mod.txt", "two\n"); // modified (upper case on disk)
+    sh(&["rm", "-q", "del.txt"]); // deleted, staged
+    std::fs::remove_file(npath::join(&dir, "wt del.txt")).unwrap(); // deleted, unstaged
+    sh(&["mv", "old name.txt", "new name.txt"]); // renamed
+    w("added.txt", "new\n");
+    sh(&["add", "added.txt"]); // added
+    w("untracked dir/u.txt", "u\n"); // untracked, in a folder
+    w("build/out.bin", "b\n"); // ignored folder
+    w("src/deep/x.log", "l\n"); // ignored file: does not colour src/deep
+    w("src/deep/a.txt", "changed\n"); // modified, two folders down
+    w("src/new.txt", "n\n"); // untracked next to it: src stays M (M outranks U)
+
+    let r = g.status_map(&dir).await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(s(&r, "repo").to_lowercase(), dir.to_lowercase());
+    assert_eq!(
+        r["files"],
+        json!({
+            "mod.txt": "M", "del.txt": "D", "wt del.txt": "D", "new name.txt": "R", "added.txt": "A", "untracked dir/u.txt": "U",
+            "src/deep/x.log": "I", "src/deep/a.txt": "M", "src/new.txt": "U", "clash.txt": "C",
+        })
+    );
+    assert_eq!(r["dirs"], json!({ "untracked dir": "U", "build": "I", "src": "M", "src/deep": "M" }));
+
+    // Same answer as the porcelain v1 reading it replaces.
+    let v1 = sh(&["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"]);
+    let repo = s(&r, "repo");
+    assert_eq!(json!({ "files": r["files"], "dirs": r["dirs"] }), v1_reference(&v1, &repo, &dir));
+
+    // A folder inside the repository: keys are relative to it and the rest of the repository is left out.
+    let sub = g.status_map(&npath::join(&dir, "src")).await;
+    assert_eq!(sub["files"], json!({ "deep/x.log": "I", "deep/a.txt": "M", "new.txt": "U" }));
+    assert_eq!(sub["dirs"], json!({ "deep": "M" }));
+    assert_eq!(json!({ "files": sub["files"], "dirs": sub["dirs"] }), v1_reference(&v1, &repo, &npath::join(&dir, "src")));
+
+    // A deletion outranks a modification in the same folder.
+    std::fs::remove_file(npath::join(&dir, "src\\b.txt")).unwrap();
+    let d = g.status_map(&dir).await;
+    assert_eq!(d["dirs"]["src"], "D");
+    assert_eq!(d["dirs"]["src/deep"], "M");
+
+    // No index rewrite: status ran without optional locks, so nothing is left behind.
+    assert!(!exists(&dir, ".git/index.lock"));
+}
+
+#[tokio::test]
+async fn status_map_outside_a_repository() {
+    if !has_git() {
+        return;
+    }
+    let t = Tmp::new("cas-xgit-none-");
+    let r = git().status_map(t.path()).await;
+    assert_eq!(r, json!({ "ok": true, "repo": null, "files": {}, "dirs": {}, "reason": "not a git repository" }));
+}

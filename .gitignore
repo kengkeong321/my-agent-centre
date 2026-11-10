@@ -3,3 +3,8 @@ dist/
 *.log
 dist-new/
 graphify-out/
+
+# Tauri build
+src-tauri/target/
+src-tauri/web/
+src-tauri/gen/

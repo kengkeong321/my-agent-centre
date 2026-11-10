@@ -1,0 +1,199 @@
+//! main/claude.js Chats end to end against the fake CLI replaying the recorded session: prewarm through
+//! lists(), claiming the spare on send(), settings applied by control calls, streamed deltas, a
+//! permission card answered from the page, an interrupt, and the panel probes.
+mod common;
+use cdt_claude::claude::{Chats, Runtime};
+use cdt_core::Recorder;
+use common::*;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::Arc;
+
+/// chat.jsonl with every control request but these (and their answers) dropped.
+fn derived(keep: &[&str], to: &Path) {
+    let text = std::fs::read_to_string(fixtures().join("chat.jsonl")).unwrap();
+    let mut dropped = vec![];
+    let mut out = vec![];
+    for (i, line) in text.lines().enumerate() {
+        let e: Value = serde_json::from_str(line).unwrap();
+        if i > 0 {
+            if let Some(r) = e.get("in").filter(|r| r["type"] == "control_request") {
+                if !keep.contains(&r["request"]["subtype"].as_str().unwrap_or("")) {
+                    dropped.push(r["request_id"].clone());
+                    continue;
+                }
+            }
+            if let Some(o) = e.get("out").filter(|o| o["type"] == "control_response") {
+                if dropped.contains(&o["response"]["request_id"]) {
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+    std::fs::write(to, out.join("\n") + "\n").unwrap();
+}
+
+struct T {
+    chats: Chats,
+    rec: Arc<Recorder>,
+    dir: tempfile::TempDir,
+}
+
+impl T {
+    fn new(fixture: &Path) -> T {
+        let rec = Recorder::new();
+        let chats = Chats::new(rec.clone(), Arc::new(|| json!({})));
+        chats.set_resolver(Arc::new(|| Some(Runtime { path: fake_exe(), version: "9.9.9".into(), from: "VS Code extension".into() })));
+        let dir = tempfile::tempdir().unwrap();
+        chats.set_extra_env(vec![
+            ("CDT_FAKE_MODE".into(), "replay".into()),
+            ("CDT_FAKE_FIXTURE".into(), fixture.display().to_string()),
+            ("CDT_FAKE_ARGS_OUT".into(), dir.path().join("args.jsonl").display().to_string()),
+            ("CDT_FAKE_IN_OUT".into(), dir.path().join("in.jsonl").display().to_string()),
+        ]);
+        T { chats, rec, dir }
+    }
+    fn chat_events(&self) -> Vec<Value> {
+        self.rec.named("chat")
+    }
+    fn written(&self) -> Vec<Value> {
+        written(&self.dir.path().join("in.jsonl"))
+    }
+    fn headers(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.path().join("args.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_from_prewarm_to_interrupt() {
+    let work = tempfile::tempdir().unwrap();
+    let fixture = work.path().join("fixture.jsonl");
+    derived(&["initialize", "set_model", "apply_flag_settings", "set_permission_mode", "interrupt"], &fixture);
+    let t = T::new(&fixture);
+    let cwd = work.path().display().to_string();
+
+    // lists() prewarms the folder's process and answers from its handshake; the second call is cached.
+    let l = t.chats.lists(Some(&cwd)).await.unwrap();
+    assert_eq!(l["models"].as_array().unwrap().len(), 6);
+    assert!(l["commands"].is_array());
+    assert!(l["defaults"]["modelSettings"].is_object());
+    assert_eq!(t.chats.lists(Some(&cwd)).await.unwrap()["models"], l["models"]);
+    assert_eq!(t.headers().len(), 1, "one prewarmed process");
+    assert!(t.chats.state().as_array().unwrap().is_empty(), "a spare is not a chat yet");
+
+    // send() claims it and applies the settings with control calls.
+    let r = t.chats.send(&json!({ "cwd": cwd, "prompt": "Use the Write tool …", "model": "haiku", "effort": "low", "ultracode": true, "mode": "plan" })).await.unwrap();
+    assert_eq!(r["ok"], true);
+    assert_eq!(r["prewarmed"], true);
+    assert_eq!(r["runtime"]["version"], "9.9.9");
+    let chat_id = r["chatId"].as_str().unwrap().to_string();
+    // The spare's held events (its hook activity) come out on claim, then the chat turns busy.
+    let ev = t.chat_events();
+    let busy = ev.iter().position(|e| *e == json!({ "type": "busy", "chatId": chat_id, "sessionId": null })).expect("busy");
+    assert!(ev[..busy].iter().all(|e| e["type"] == "activity" || e["type"] == "commands"), "{ev:?}");
+
+    // The Write prompt becomes a card (init reported the session's mode as default).
+    until("the permission card", || !t.rec.named("permission").is_empty()).await;
+    let card = t.rec.named("permission")[0].clone();
+    assert_eq!(card["tool"], "Write");
+    assert_eq!(card["chatId"], json!(chat_id));
+    assert_eq!(card["canAlways"], true);
+    assert!(card["sessionId"].is_string());
+    assert_eq!(t.chats.reply(&json!({ "reqId": card["reqId"], "decision": "allow" })), json!({ "ok": true }));
+    until("the first result", || t.chat_events().iter().any(|e| e["type"] == "result")).await;
+    let ev = t.chat_events();
+    let types: Vec<&str> = ev.iter().filter_map(|e| e["type"].as_str()).collect();
+    for want in ["init", "stream-start", "delta", "stream-end", "assistant", "activity", "commands", "result", "idle"] {
+        assert!(types.contains(&want), "{want} in {types:?}");
+    }
+    let init = ev.iter().find(|e| e["type"] == "init").unwrap();
+    assert_eq!(init["cwd"], json!(cwd));
+    assert_eq!(init["mode"], "default");
+    let sid = init["sessionId"].as_str().unwrap().to_string();
+    let delta = ev.iter().find(|e| e["type"] == "delta" && e["kind"] == "text").unwrap();
+    assert_eq!(delta["sessionId"], json!(sid));
+    assert!(delta["messageId"].is_string());
+    let result = ev.iter().find(|e| e["type"] == "result").unwrap();
+    assert_eq!(result["error"], Value::Null);
+    assert!(result.get("text").is_none(), "only a /command passes its result text on");
+    assert_eq!(t.rec.named("rate-limit").len(), 1);
+    assert!(t.chats.has_session(&sid));
+    let st = &t.chats.state()[0];
+    assert_eq!(st["model"], "haiku");
+    assert_eq!(st["effort"], "low");
+    assert_eq!(st["ultracode"], true);
+
+    // The second turn is interrupted at its first text.
+    let n = t.chat_events().len();
+    let r2 = t.chats.send(&json!({ "chatId": chat_id, "prompt": "Write the numbers …" })).await.unwrap();
+    assert_eq!(r2, json!({ "ok": true, "chatId": chat_id }));
+    until("a delta of the second turn", || t.chat_events()[n..].iter().any(|e| e["type"] == "delta")).await;
+    assert_eq!(t.chats.interrupt(&json!({ "sessionId": sid })).await, json!({ "ok": true }));
+    until("the interrupted result", || t.chat_events()[n..].iter().any(|e| e["type"] == "result")).await;
+    let r = t.chat_events()[n..].iter().find(|e| e["type"] == "result").cloned().unwrap();
+    assert!(r["error"].as_str().unwrap().contains("ede_diagnostic"), "{r}");
+
+    // What the CLI was sent: the claimed spare's settings calls, the turn, the card's answer, the interrupt.
+    let w = t.written();
+    let kinds: Vec<String> = w.iter().map(|v| format!("{}{}", v["type"].as_str().unwrap(), v["request"]["subtype"].as_str().map(|s| format!("/{s}")).unwrap_or_default())).collect();
+    assert_eq!(kinds, vec!["control_request/initialize", "control_request/set_model", "control_request/apply_flag_settings", "control_request/set_permission_mode", "user", "control_response", "user", "control_request/interrupt"]);
+    assert_eq!(w[1]["request"], json!({ "subtype": "set_model", "model": "haiku" }));
+    assert_eq!(w[2]["request"], json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "low", "ultracode": true } }));
+    assert_eq!(w[3]["request"], json!({ "subtype": "set_permission_mode", "mode": "plan" }));
+    assert_eq!(w[4], json!({ "type": "user", "message": { "role": "user", "content": "Use the Write tool …" }, "parent_tool_use_id": null }));
+    assert_eq!(w[5]["response"]["response"]["behavior"], "allow");
+    assert!(w[5]["response"]["response"]["toolUseID"].as_str().unwrap().starts_with("toolu_"));
+    // The spare started with the chat options of claude.js open() and no model or effort.
+    let argv: Vec<String> = serde_json::from_value(t.headers()[0]["argv"].clone()).unwrap();
+    assert!(argv.contains(&"--permission-prompt-tool".to_string()) && argv.contains(&"--include-partial-messages".to_string()));
+    assert!(!argv.contains(&"--model".to_string()));
+    assert_eq!(t.headers()[0]["env"]["CLAUDE_DEV_TOOL"], "1");
+
+    // closeAll ends it with a 'closed' event and no reason.
+    t.chats.close_all();
+    assert_eq!(t.chat_events().last().unwrap(), &json!({ "type": "closed", "chatId": chat_id, "sessionId": sid }));
+    assert!(t.chats.state().as_array().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lean_meter_skips_the_transcript_scan_and_the_popup_asks_for_it() {
+    let t = T::new(&fixtures().join("probe.jsonl"));
+    let a = t.chats.control(&json!({ "kind": "usage", "keep": true, "lean": true })).await;
+    assert_eq!(a["ok"], true, "{a}");
+    assert_eq!(a["live"], false);
+    assert!(a["data"]["session"].is_object());
+    let b = t.chats.control(&json!({ "kind": "usage", "cwd": "C:/x/does-not-exist" })).await;
+    assert_eq!(b["ok"], true, "{b}");
+    // The kept lean probe is reused.
+    let c = t.chats.control(&json!({ "kind": "usage", "keep": true, "lean": true })).await;
+    assert_eq!(c["ok"], false, "the replay has one get_usage per process: {c}");
+    let usage: Vec<Value> = t.written().into_iter().filter(|v| v["request"]["subtype"] == "get_usage").map(|v| v["request"].clone()).collect();
+    assert_eq!(usage.len(), 3);
+    assert!(usage.contains(&json!({ "subtype": "get_usage", "skip_behaviors": true })));
+    assert!(usage.contains(&json!({ "subtype": "get_usage" })));
+    let h = t.headers();
+    assert_eq!(h.len(), 2, "two probes: lean and the folder's");
+    let lean: Vec<bool> = h.iter().map(|x| x["argv"].as_array().unwrap().contains(&json!("--strict-mcp-config"))).collect();
+    assert!(lean.contains(&true) && lean.contains(&false));
+    // A folder that does not exist runs the probe in the home folder.
+    assert!(h.iter().any(|x| x["cwd"].as_str().unwrap().eq_ignore_ascii_case(&cdt_core::dirs::home().display().to_string())));
+    t.chats.close_all();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn call_maps_the_chat_channels_like_main_js() {
+    let t = T::new(&fixtures().join("probe.jsonl"));
+    let rt = t.chats.call("chat:runtime", &[], "main").await.unwrap();
+    assert_eq!(rt["ok"], true);
+    assert_eq!(rt["from"], "VS Code extension");
+    assert_eq!(t.chats.call("chat:send", &[Value::Null], "main").await.unwrap(), json!({ "ok": false, "error": "Nothing to send." }));
+    assert_eq!(t.chats.call("chat:state", &[], "main").await.unwrap(), json!([]));
+    assert_eq!(t.chats.call("chat:reply", &[json!({ "reqId": "r1", "decision": "allow" })], "main").await.unwrap(), json!({ "ok": false }));
+    assert_eq!(t.chats.call("chat:control", &[json!({ "kind": "x" })], "main").await.unwrap(), json!({ "ok": false, "error": "Unknown panel: x" }));
+    // No folder: a throwaway process in the home folder answers the lists.
+    let l = t.chats.call("chat:lists", &[Value::Null], "main").await.unwrap();
+    assert_eq!(l["ok"], true, "{l}");
+    assert_eq!(l["models"].as_array().unwrap().len(), 6);
+    assert!(t.chats.call("chat:nope", &[], "main").await.is_err());
+}

@@ -1,0 +1,287 @@
+//! Port of main/record-facts.js. Facts pulled out of one transcript line or record: title, folder
+//! (cwd), entrypoint / source, the prompt a person typed, and a subagent spawn (an Agent / Task tool call
+//! with its prompt). Pure: no fs. Every rule for these facts lives here, used by the watcher, the folder
+//! list, the live interpreter and the activity pane.
+//!
+//! Two ways in, one definition of each pattern:
+//!   - string probes (titles_in, cwd_in, entrypoint_in, first_prompt_in, head_prompt_of) scan raw JSONL
+//!     text with a cheap regex or a substring test, for heads and tails of big files read without
+//!     parsing every line;
+//!   - record readers (title_of, cwd_of, entrypoint_of, prompt_of, spawn_of, ...) read a parsed record.
+use crate::js;
+use regex::Regex;
+use serde_json::{json, Value};
+use std::sync::LazyLock;
+
+// ───── Prompt lengths ────────────────────────────────────────────────────
+// Different consumers, deliberately not one number:
+/// A prompt / subagent task riding on an agent event (the office pop-up).
+pub const AGENT_PROMPT_MAX: usize = 4000;
+/// An Agent / Task call's prompt as the activity pane shows it.
+pub const PANE_PROMPT_MAX: usize = 6000;
+/// A session's first prompt in the session list, on one line.
+pub const FIRST_PROMPT_MAX: usize = 200;
+// ─────────────────────────────────────────────────────────
+
+// ───── Patterns ────────────────────────────────────────────────────
+// JS `.` stops at \n \r \u2028 \u2029; the classes below spell that out.
+static TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r#""type":"(ai-title|custom-title)"[^\n\r\x{2028}\x{2029}]*?"(?:aiTitle|customTitle)":"((?:[^"\\]|\\[^\n\r\x{2028}\x{2029}])*)""#)
+});
+static CWD_RE: LazyLock<Regex> = LazyLock::new(|| re(r#""cwd":"((?:[^"\\]|\\[^\n\r\x{2028}\x{2029}])*)""#));
+static ENTRY_RE: LazyLock<Regex> = LazyLock::new(|| re(r#""entrypoint":"([^"]+)""#));
+const USER_PROBE: &str = "\"type\":\"user\"";
+pub const SPAWN_TOOLS: [&str; 2] = ["Agent", "Task"];
+
+pub(crate) fn re(src: &str) -> Regex {
+    match Regex::new(src) {
+        Ok(r) => r,
+        Err(e) => panic!("built-in pattern {src}: {e}"),
+    }
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Text helpers ────────────────────────────────────────────────────
+/// Readable body for a tool call or prompt: at most n characters (UTF-16 units), with a marker when cut.
+/// Line breaks are kept (unlike classify's clip) so diffs and file bodies stay readable.
+pub fn cut(s: &str, n: usize) -> String {
+    if js::len16(s) > n {
+        format!("{}\n…", js::slice16(s, 0, n))
+    } else {
+        s.to_string()
+    }
+}
+
+/// `cut(v, n)` for any value: `String(v || '')` first.
+pub fn cut_value(v: Option<&Value>, n: usize) -> String {
+    cut(&js::str_or_empty(v), n)
+}
+
+/// A message's text: the string itself, or an array's text blocks joined with a space.
+pub fn text_of(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|c| {
+                if js::get(Some(c), "type").and_then(|t| t.as_str()) == Some("text") {
+                    match c.get("text") {
+                        None | Some(Value::Null) => String::new(),
+                        Some(t) => js::value_to_string(t),
+                    }
+                } else {
+                    String::new()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    }
+}
+
+/// A JSON string body as matched by a regex (still escaped) -> its value. Lenient: an undecodable body
+/// comes back as it was; strict: None.
+pub fn unescape_json(s: &str, strict: bool) -> Option<String> {
+    match js::parse_string_body(s) {
+        Some(v) => Some(v),
+        None if strict => None,
+        None => Some(s.to_string()),
+    }
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── String probes (raw JSONL text) ────────────────────────────────────────────────────
+/// `{ aiTitle, customTitle }`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Titles {
+    pub ai_title: Option<String>,
+    pub custom_title: Option<String>,
+}
+
+impl Titles {
+    pub fn to_value(&self) -> Value {
+        json!({ "aiTitle": self.ai_title, "customTitle": self.custom_title })
+    }
+}
+
+/// Titles in file order (a later line wins), merged into `into`.
+pub fn titles_in(text: &str, mut into: Titles) -> Titles {
+    for m in TITLE_RE.captures_iter(text) {
+        let v = unescape_json(m.get(2).map(|g| g.as_str()).unwrap_or(""), false);
+        if m.get(1).map(|g| g.as_str()) == Some("custom-title") {
+            into.custom_title = v;
+        } else {
+            into.ai_title = v;
+        }
+    }
+    into
+}
+
+/// The first (default) or last cwd in the text, decoded; None when there is none. strict: an
+/// undecodable value is None instead of its raw text.
+pub fn cwd_in(text: &str, last: bool, strict: bool) -> Option<String> {
+    let raw = if last { CWD_RE.captures_iter(text).last() } else { CWD_RE.captures(text) };
+    let raw = raw?.get(1)?.as_str().to_string();
+    unescape_json(&raw, strict)
+}
+
+/// The first entrypoint in the text (as written, not decoded), or None.
+pub fn entrypoint_in(text: &str) -> Option<String> {
+    ENTRY_RE.captures(text).and_then(|m| m.get(1)).map(|g| g.as_str().to_string())
+}
+
+/// The first prompt the user typed, on one line, from the complete lines of a head.
+pub fn first_prompt_in(head: &str) -> Option<String> {
+    let mut lines: Vec<&str> = head.split('\n').collect();
+    lines.pop(); // the last one may be cut off
+    for line in lines {
+        if !line.contains(USER_PROBE) {
+            continue;
+        }
+        let Some(o) = js::parse(line) else { continue };
+        if let Some(t) = prompt_of(&o) {
+            let one = js::collapse_space(&t);
+            let one = js::trim(&one);
+            return Some(js::slice16(one, 0, FIRST_PROMPT_MAX));
+        }
+    }
+    None
+}
+
+/// A subagent's task: the prompt on its transcript's first line, cut for an agent event; '' when the
+/// first line is incomplete, unparseable or not a prompt.
+pub fn head_prompt_of(head: &str) -> String {
+    let Some(nl) = head.find('\n') else { return String::new() };
+    if nl == 0 {
+        return String::new();
+    }
+    let Some(o) = js::parse(&head[..nl]) else { return String::new() };
+    if !o.is_object() {
+        // promptOf(null) throws in JS and the catch answers ''.
+        return String::new();
+    }
+    prompt_of(&o).map(|t| cut(&t, AGENT_PROMPT_MAX)).unwrap_or_default()
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Record readers (one parsed record) ────────────────────────────────────────────────────
+/// An ai-title / custom-title record's title as (key: "aiTitle" | "customTitle", text), else None.
+pub fn title_of(rec: &Value) -> Option<(&'static str, String)> {
+    let t = rec.get("type").and_then(|t| t.as_str());
+    if t == Some("ai-title") && js::truthy(rec.get("aiTitle")) {
+        return Some(("aiTitle", js::to_string(rec.get("aiTitle"))));
+    }
+    if t == Some("custom-title") && js::truthy(rec.get("customTitle")) {
+        return Some(("customTitle", js::to_string(rec.get("customTitle"))));
+    }
+    None
+}
+
+/// `{ key, text }` as titleOf returns it, or null.
+pub fn title_of_value(rec: &Value) -> Value {
+    match title_of(rec) {
+        Some((key, text)) => json!({ "key": key, "text": text }),
+        None => Value::Null,
+    }
+}
+
+/// A record's cwd as written; None when missing or empty.
+pub fn cwd_of(rec: &Value) -> Option<String> {
+    let v = rec.get("cwd");
+    js::truthy(v).then(|| js::to_string(v))
+}
+
+/// A record's entrypoint; None when missing or empty.
+pub fn entrypoint_of(rec: &Value) -> Option<String> {
+    let v = rec.get("entrypoint");
+    js::truthy(v).then(|| js::to_string(v))
+}
+
+/// Which host a session runs in, from its entrypoint: 'vscode', 'cli', or 'sdk' for any other one.
+pub fn source_of(entrypoint: Option<&str>) -> &'static str {
+    match entrypoint {
+        Some("claude-vscode") => "vscode",
+        Some("cli") => "cli",
+        Some(e) if !e.is_empty() => "sdk",
+        _ => "cli",
+    }
+}
+
+/// The tool results a user record carries.
+pub fn tool_results_of(rec: &Value) -> Vec<&Value> {
+    match js::get(rec.get("message"), "content") {
+        Some(Value::Array(a)) => a.iter().filter(|b| js::get(Some(b), "type").and_then(|t| t.as_str()) == Some("tool_result")).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A user record's prompt text when it is a prompt the person actually typed (not meta, not a tool
+/// result, not a <command> wrapper), else None.
+pub fn prompt_of(rec: &Value) -> Option<String> {
+    if rec.get("type").and_then(|t| t.as_str()) != Some("user") || js::truthy(rec.get("isMeta")) || !tool_results_of(rec).is_empty() {
+        return None;
+    }
+    let content = if js::truthy(rec.get("message")) { js::get(rec.get("message"), "content") } else { None };
+    let text = text_of(content);
+    let t = js::trim(&text);
+    (!t.is_empty() && !t.starts_with('<')).then(|| t.to_string())
+}
+
+pub fn is_spawn_tool(name: &str) -> bool {
+    SPAWN_TOOLS.contains(&name)
+}
+
+/// A tool_use block that starts a subagent -> `{ agentType, label, prompt }`, its prompt cut for an
+/// agent event; None for any other block.
+pub fn spawn_of(block: &Value) -> Option<Value> {
+    if js::get(Some(block), "type").and_then(|t| t.as_str()) != Some("tool_use") {
+        return None;
+    }
+    if !block.get("name").and_then(|n| n.as_str()).map(is_spawn_tool).unwrap_or(false) {
+        return None;
+    }
+    let empty = json!({});
+    let input = if js::truthy(block.get("input")) { &block["input"] } else { &empty };
+    let agent_type = js::or(input.get("subagent_type"), None).cloned().unwrap_or_else(|| json!("general-purpose"));
+    let label = js::or(input.get("description"), input.get("name")).filter(|v| js::truthy(Some(v))).cloned().unwrap_or_else(|| json!(""));
+    let prompt = match input.get("prompt") {
+        Some(Value::String(p)) => cut(p, AGENT_PROMPT_MAX),
+        _ => String::new(),
+    };
+    Some(json!({ "agentType": agent_type, "label": label, "prompt": prompt }))
+}
+
+/// An Agent / Task call's prompt as the activity pane shows it.
+pub fn pane_prompt_of(input: &Value) -> String {
+    cut_value(js::get(Some(input), "prompt"), PANE_PROMPT_MAX)
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Background tasks ────────────────────────────────────────────────────
+// A tool call run in the background (Agent, Bash, Workflow) answers at once with a task id; the task's
+// end comes back later as a <task-notification> prompt naming the same id. Between the two the session
+// still has work running, so its turn ends are not the task's end.
+// (`\w` is ASCII in JS; `\b` an ASCII word boundary; `\s` the JS whitespace set.)
+static BG_LAUNCH_RE: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+    let s = js::SPACE_CLASS;
+    [
+        re(&format!(r"^[{s}]*Async agent launched successfully(?s:.)*?(?-u:\b)agentId:[{s}]*([0-9A-Za-z_-]+)")),
+        re(&format!(r"^[{s}]*Command running in background with ID:[{s}]*([0-9A-Za-z_-]+)")),
+        re(&format!(r"^[{s}]*Workflow launched in background\. Task ID:[{s}]*([0-9A-Za-z_-]+)")),
+    ]
+});
+static TASK_NOTE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    let s = js::SPACE_CLASS;
+    re(&format!(r"^[{s}]*<task-notification>(?s:.)*?<task-id>[{s}]*([0-9A-Za-z_-]+)[{s}]*</task-id>"))
+});
+
+/// A tool result's text -> the background task id it launched, or None.
+pub fn background_id_of(text: &str) -> Option<String> {
+    BG_LAUNCH_RE.iter().find_map(|r| r.captures(text).and_then(|m| m.get(1)).map(|g| g.as_str().to_string()))
+}
+
+/// A user record's text -> the task id a <task-notification> reports finished, or None.
+pub fn task_notification_id_of(text: &str) -> Option<String> {
+    TASK_NOTE_RE.captures(text).and_then(|m| m.get(1)).map(|g| g.as_str().to_string())
+}
+// ─────────────────────────────────────────────────────────
