@@ -41,10 +41,26 @@ function hostOf(entrypoint) {
 
 // bridge.json holds the bearer token. A new file takes its folder's ACL, which can list other local accounts,
 // so it is limited to this user. settings.json holds the same token but keeps its ACL: Claude Code must read it.
+// Dropping inheritance keeps explicit entries, and a file created in a folder that passes nothing down gets the
+// creating token's default DACL as explicit entries (SYSTEM, Administrators, sandbox groups), so every entry
+// other than this user's is removed by name afterwards.
 function ownerOnly(file) {
   try {
-    if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
-    else execFileSync('icacls', [file, '/inheritance:r', '/grant:r', os.userInfo().username + ':F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+    if (process.platform !== 'win32') { fs.chmodSync(file, 0o600); return; }
+    const me = os.userInfo().username.toLowerCase();
+    const icacls = (...args) => execFileSync('icacls', [file, ...args],
+      { windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
+    icacls('/inheritance:r', '/grant:r', me + ':F');
+    // icacls <file> prints "<file> <principal>:(<rights>)" and then one indented "<principal>:(<rights>)" per entry.
+    const principals = icacls().split(/\r?\n/)
+      .map((line, i) => (i === 0 && line.startsWith(file) ? line.slice(file.length) : line).trim())
+      .filter((line) => line.includes(':('))
+      .map((line) => line.slice(0, line.indexOf(':(')));
+    for (const p of principals) {
+      const name = p.toLowerCase();
+      if (name === me || name.endsWith('\\' + me)) continue;
+      try { icacls('/remove', /^S-1-[\d-]+$/i.test(p) ? '*' + p : p); } catch { /* keep going with the rest */ }
+    }
   } catch { /* non-fatal: the file keeps the access it had */ }
 }
 
