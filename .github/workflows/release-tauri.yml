@@ -84,6 +84,9 @@ jobs:
             src-tauri/target
           key: cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
 
+      # tauri::generate_context!() reads frontendDist (src-tauri/web, gitignored) at compile time, so the
+      # test build needs it staged too. cargo tauri build restages it through beforeBuildCommand.
+      - run: node scripts/stage-web.js
       - run: cargo test --workspace --manifest-path src-tauri/Cargo.toml
 
       - name: Set version
