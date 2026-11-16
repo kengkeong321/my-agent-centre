@@ -8,6 +8,10 @@
 #                keeps %APPDATA%\ClaudeDevTool.
 # release.yml (the Electron build) runs only by hand now.
 #
+# Jobs: js-test, rust-test and build run side by side; publish waits for all three, so a failing test still
+# stops the release. The whole run sits in one concurrency group, so pushes release one after another and
+# every push gets its own version.
+#
 # A manual run (workflow_dispatch) publishes too, unless publish is switched off: then it only uploads the
 # installer as a workflow artifact.
 #
@@ -39,10 +43,69 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Prebuilt cargo-tauri from the tauri-apps release, instead of `cargo install` (20 minutes from source).
+  TAURI_CLI_VERSION: 2.12.4
+  CARGO_TERM_COLOR: always
+
 jobs:
-  windows:
+  # The JS suite covers renderer/lib, which both builds share.
+  js-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm test
+
+  rust-test:
+    runs-on: windows-latest
+    env:
+      # Line tables keep test backtraces readable; full debug info makes Windows linking much slower.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+
+      # node_modules supplies Monaco, xterm and three.js to the staged page (scripts/stage-web.js).
+      - run: npm ci
+
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      # Caches compiled dependencies only (not the workspace crates), keyed on Cargo.lock, the toolchain and
+      # this job, so the debug test build and the release build keep separate caches.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+
+      # tauri::generate_context!() reads frontendDist (src-tauri/web, gitignored) at compile time, so the
+      # test build needs it staged too.
+      - run: node scripts/stage-web.js
+      - run: cargo test --workspace --manifest-path src-tauri/Cargo.toml
+
+  build:
     runs-on: windows-latest
     environment: release
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       # Without the signing key the build cannot sign latest.json, and installed apps would refuse the update.
       - name: Check secrets
@@ -56,7 +119,6 @@ jobs:
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -64,30 +126,29 @@ jobs:
           node-version: 22
           cache: npm
 
-      # node_modules supplies Monaco, xterm and three.js to the staged page (scripts/stage-web.js), and the
-      # JS test suite still covers renderer/lib, which both builds share.
+      # cargo tauri build restages the web page through beforeBuildCommand, which reads node_modules.
       - run: npm ci
-      - run: npm test
 
       - name: Rust toolchain
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          cargo install tauri-cli --version "^2" --locked
 
-      - uses: actions/cache@v4 # TODO pin to a commit SHA like the other actions
+      - name: Install tauri-cli
+        shell: pwsh
+        run: |
+          $url = "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$env:TAURI_CLI_VERSION/cargo-tauri-x86_64-pc-windows-msvc.zip"
+          $zip = Join-Path $env:RUNNER_TEMP 'cargo-tauri.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'cargo-tauri'
+          Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 3
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          Copy-Item (Join-Path $dir 'cargo-tauri.exe') (Join-Path $env:USERPROFILE '.cargo\bin') -Force
+          cargo tauri --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
-
-      # tauri::generate_context!() reads frontendDist (src-tauri/web, gitignored) at compile time, so the
-      # test build needs it staged too. cargo tauri build restages it through beforeBuildCommand.
-      - run: node scripts/stage-web.js
-      - run: cargo test --workspace --manifest-path src-tauri/Cargo.toml
+          workspaces: src-tauri -> target
 
       - name: Set version
         id: version
@@ -121,8 +182,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           out="$RUNNER_TEMP/assets"; mkdir -p "$out"
-          # Pick this run's installer by version: the cached target folder still holds older installers,
-          # and a glob would pick the oldest one (3.0.0 sorts before 3.0.1).
+          # Pick this run's installer by version, never by glob, in case the bundle folder holds an older one.
           exe="src-tauri/target/release/bundle/nsis/Claude Dev Tool_${VERSION}_x64-setup.exe"
           [ -f "$exe" ] && [ -f "$exe.sig" ] || { echo "::error::$exe or its .sig not built"; ls -la src-tauri/target/release/bundle/nsis; exit 1; }
           cp "$exe" "$out/ClaudeDevTool-Setup.exe"
@@ -138,14 +198,30 @@ jobs:
           name: ClaudeDevTool-${{ steps.version.outputs.version }}
           path: ${{ runner.temp }}/assets
 
+  publish:
+    needs: [js-test, rust-test, build]
+    if: ${{ github.event_name == 'push' || inputs.publish }}
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      # Full history for the release notes (git log from the previous release's source commit).
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ClaudeDevTool-${{ needs.build.outputs.version }}
+          path: ${{ runner.temp }}/assets
+
       # Created as a draft, filled, then published, as in release.yml: a published release with no assets is
       # already "latest" and every installed app checking during the upload would fail.
       - name: Publish GitHub release
-        if: ${{ github.event_name == 'push' || inputs.publish }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           tag="v$VERSION"
           repo=kengkeong321/my-agent-centre-releases
