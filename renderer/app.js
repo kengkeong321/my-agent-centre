@@ -6402,6 +6402,14 @@
     });
     document.addEventListener('pointerup', () => { chatInput.held = false; });
     document.addEventListener('pointercancel', () => { chatInput.held = false; });
+    // No browser menu (Back, Refresh, Save as, Print) on right-click. Our own menus call preventDefault
+    // first; text fields keep the native Cut/Copy/Paste menu.
+    document.addEventListener('contextmenu', (e) => {
+      if (e.defaultPrevented) return;
+      const t = e.target instanceof Element ? e.target : null;
+      if (t && t.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return;
+      e.preventDefault();
+    });
     window.addEventListener('focus', repinChat);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) repinChat(); });
     document.addEventListener('keydown', (e) => {
