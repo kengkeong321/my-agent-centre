@@ -1,6 +1,6 @@
 //! The Claude Agent SDK's query() without the SDK: claude.exe driven over its stream-json stdio protocol,
 //! as @anthropic-ai/claude-agent-sdk 0.3.284 (sdk.mjs: ProcessTransport `aA`, Query `uh`, query() `bA`)
-//! does it for the options main/claude.js passes. Same command line, same environment additions, same
+//! does it for the options claude.rs passes. Same command line, same environment additions, same
 //! control_request payloads, the same post-processing of each answer, and the same error strings.
 //!
 //! One `Query` is one claude.exe. Messages the CLI prints come out of `messages()` (control traffic,
@@ -56,7 +56,7 @@ pub struct ToolPermissionContext {
 /// message}); Err is a thrown Error (answered to the CLI as an error control_response).
 pub type CanUseTool = Arc<dyn Fn(String, Value, ToolPermissionContext) -> BoxFuture<'static, Result<Value, String>> + Send + Sync>;
 
-/// The query() options main/claude.js uses. Unset = not passed.
+/// The query() options claude.rs uses. Unset = not passed.
 #[derive(Clone, Default)]
 pub struct QueryOptions {
     pub cwd: PathBuf,
@@ -435,7 +435,7 @@ impl Query {
     }
     // ─────────────────────────────────────────────────────────
 
-    // ───── Query methods (the ones main/claude.js calls) ────────────────────────────────────────────────────
+    // ───── Query methods (the ones claude.rs calls) ────────────────────────────────────────────────────
     pub async fn initialization_result(&self) -> Result<Value, String> {
         let mut rx = self.init.subscribe();
         let r = rx.wait_for(|v| v.is_some()).await.map_err(|_| CLOSED.to_string())?;

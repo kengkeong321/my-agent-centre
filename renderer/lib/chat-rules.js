@@ -3,8 +3,7 @@
 // attachment is labelled. Pure: every input is passed in, so the same file serves the page (a classic
 // <script> that sets window.ChatRules) and the tests (require). It never touches the DOM, window.stage,
 // localStorage or app.js state; app.js keeps thin adapters with the old names. Needs lib/file-types.js
-// loaded first (window.FileTypes) for sizes and file types; main/claude.js and main/approvals.js read the
-// modes, efforts and PLAN_MODES from here too.
+// loaded first (window.FileTypes) for sizes and file types.
 (function (root, factory) {
   if (typeof module === 'object' && module && module.exports) module.exports = factory(require('./file-types'));
   else root.ChatRules = factory(root.FileTypes);
@@ -30,7 +29,7 @@
   const CYCLE = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
   const nextMode = (cur) => CYCLE[(CYCLE.indexOf(cur) + 1) % CYCLE.length];
   const modeLabel = (id) => (MODES.find((m) => m.id === id) || MODES[0]).label;
-  // The mode a plan answer starts the chat in (main/approvals.js applies it; the page moves the chip).
+  // The mode a plan answer starts the chat in (approvals.rs applies it; the page moves the chip).
   const PLAN_MODES = Object.freeze({ 'plan-edits': 'acceptEdits', 'plan-ask': 'default', 'plan-bypass': 'bypassPermissions' });
 
   // The answers to a plan that are sent as a message: Not approve, and Keep planning.
@@ -65,7 +64,7 @@
 
   // ───── Streamed replies ────────────────────────────────────────────────────
   // st: sessionId -> [{ id, final, at, blocks: Map(index -> { kind, text }) }], one entry per message being
-  // streamed (main/claude.js, includePartialMessages). A streamed block shows until the transcript has the
+  // streamed (claude.rs, includePartialMessages). A streamed block shows until the transcript has the
   // finished block.
   function streamMsg(st, sessionId, messageId) {
     let list = st.get(sessionId);
@@ -122,7 +121,7 @@
   const { fmtBytes } = FileTypes;
   const attIcon = (t) => (/^image\//.test(t) ? '🖼' : /^video\//.test(t) ? '🎞' : t === 'application/pdf' ? '📄' : /^audio\//.test(t) ? '🎵' : '📎');
   // A dropped path with no MIME type: the kind its extension names, '' for anything else. Images, video
-  // and audio stay 'image/x' etc. on purpose: main/claude.js inlines only real image types it was handed.
+  // and audio stay 'image/x' etc. on purpose: claude.rs inlines only real image types it was handed.
   const typeFromName = (p) => {
     const m = FileTypes.mimeOf(p);
     if (!m) return '';

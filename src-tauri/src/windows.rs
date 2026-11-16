@@ -1,7 +1,7 @@
-// Port of the window half of main/main.js: the primary and folder main windows, the Agents window and
+// The windows: the primary and folder main windows, the Agents window and
 // the GitHub window. Every kind loads the same renderer/index.html, put in its mode by the query string
 // (renderer/lib/window-kind.js). Labels: "main" (the first main window), "main-2", "main-3", …,
-// "agents", "github". A window is addressed by its label everywhere (webContents ids in main.js).
+// "agents", "github". A window is addressed by its label everywhere.
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -32,7 +32,7 @@ struct Inner {
     project: HashMap<String, String>,
     /// the last restored-down bounds of each window (getNormalBounds()).
     normal: HashMap<String, Bounds>,
-    /// zoom level per window, Electron units (factor 1.2^level).
+    /// zoom level per window (factor 1.2^level).
     zoom: HashMap<String, f64>,
     quitting: bool,
     tray: bool,
@@ -46,7 +46,7 @@ pub struct Windows {
     pub validate: OnceLock<Validate>,
     /// explorer.withinReal(root, rel): { ok, root, rel, abs } or { ok:false, error }.
     pub within_real: OnceLock<WithinReal>,
-    /// main.js w.on('focus'): updates / vscode / usage / mcpLive onFocus.
+    /// Window focus: updates / vscode / usage / mcpLive onFocus.
     pub on_focus: OnceLock<Hook>,
     /// config.ui.minimizeToTray, read on close.
     pub minimize_to_tray: OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
@@ -56,8 +56,6 @@ pub struct Windows {
     pub on_closed: OnceLock<Arc<dyn Fn(&str) + Send + Sync>>,
     /// A window's page reloaded or crashed and came back: shells it owned are gone from the page.
     pub on_reload: OnceLock<Arc<dyn Fn(&str) + Send + Sync>>,
-    /// The Electron build's localStorage, seeded into new pages until one has taken it (legacy_storage.rs).
-    pub storage_script: OnceLock<String>,
 }
 
 // ───── Helpers ────────────────────────────────────────────────────
@@ -69,7 +67,7 @@ fn kind_of(label: &str) -> &str {
     }
 }
 
-/// encodeURIComponent-style escaping, as Electron's loadFile({ query }) does.
+/// encodeURIComponent-style escaping of the query string.
 fn enc(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -96,7 +94,6 @@ impl Windows {
             on_focus: OnceLock::new(),
             minimize_to_tray: OnceLock::new(),
             shot_kind,
-            storage_script: OnceLock::new(),
             on_closed: OnceLock::new(),
             on_reload: OnceLock::new(),
         })
@@ -253,8 +250,6 @@ impl Windows {
         let url = if q.is_empty() { "renderer/index.html".to_string() } else { format!("renderer/index.html?{q}") };
         let kind = kind_of(label).to_string();
         let shot = self.shot_kind.as_deref() == Some(kind.as_str()) && (kind != "main" || self.inner.lock().unwrap().primary.as_deref() == Some(label));
-        let seeded = self.storage_script.get().is_some();
-        let marker = crate::legacy_storage::marker(&self.user_dir);
         let me_load = Arc::clone(self);
         let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut builder = WebviewWindowBuilder::new(&self.app, label, WebviewUrl::App(url.into()))
@@ -275,9 +270,6 @@ impl Windows {
                 }
                 if matches!(p.event(), tauri::webview::PageLoadEvent::Finished) {
                     let _ = w.show();
-                    if seeded && !marker.exists() {
-                        let _ = std::fs::write(&marker, "1");
-                    }
                     if shot {
                         crate::devshot::run(w.app_handle().clone(), w.label().to_string());
                     }
@@ -291,9 +283,6 @@ impl Windows {
                 }
                 tauri::webview::NewWindowResponse::Deny
             });
-        if let Some(script) = self.storage_script.get() {
-            builder = builder.initialization_script(script);
-        }
         if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
             builder = builder.icon(icon)?;
         }
@@ -517,7 +506,7 @@ impl Windows {
         let _ = w.request_user_attention(if on { Some(tauri::UserAttentionType::Critical) } else { None });
     }
 
-    /// page:zoom(dir) — Electron zoom levels: ±0.5 steps, clamped to ±3, factor 1.2^level.
+    /// page:zoom(dir) — zoom levels: ±0.5 steps, clamped to ±3, factor 1.2^level.
     pub fn zoom(&self, from: &str, dir: &str) {
         let Some(w) = self.get(from) else { return };
         let level = {

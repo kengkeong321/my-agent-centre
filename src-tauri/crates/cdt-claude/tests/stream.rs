@@ -16,7 +16,7 @@ fn allow_all(asks: Arc<Mutex<Vec<Value>>>) -> CanUseTool {
     })
 }
 
-/// main/claude.js open()'s options for a chat (as the SDK capture used them).
+/// The options Chats opens a chat with (as the SDK capture used them).
 fn chat_options(exe: std::path::PathBuf, cwd: std::path::PathBuf, env: Vec<(String, String)>, asks: Arc<Mutex<Vec<Value>>>) -> QueryOptions {
     QueryOptions {
         cwd,

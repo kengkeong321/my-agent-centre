@@ -1,9 +1,9 @@
-//! Port of main/claude.js. Chats driven from the app through claude.exe (the Agent SDK's protocol,
+//! Chats driven from the app through claude.exe (the Agent SDK's protocol,
 //! claude_stream.rs). The Claude binary is looked up on every session start, newest VS Code extension
 //! first, so an extension upgrade is picked up without a rebuild.
 //!
 //! Events (all windows): 'chat' (the page's chat:event), 'permission', 'permission-done', 'auto-allowed'
-//! (approvals.rs, re-emitted under the same names) and 'rate-limit' (main/usage.js re-reads /usage).
+//! (approvals.rs, re-emitted under the same names) and 'rate-limit' (usage.rs re-reads /usage).
 use crate::approvals::{js_str, now_ms, plan_auto_allow, plan_auto_allow_on, truthy, Approvals, HoldReq};
 use crate::claude_stream::{lock, CanUseTool, Input, Query, QueryOptions, ToolPermissionContext};
 use cdt_core::{chat_rules, dirs, file_types, CallResult, Emitter};
@@ -497,7 +497,7 @@ impl Chats {
     }
 
     /// Starts a new session (no sessionId) or continues one (sessionId, resumed if no live chat has it).
-    /// Err = a thrown error (main.js answers { ok: false, error }).
+    /// Err = a thrown error (the IPC layer answers { ok: false, error }).
     pub async fn send(&self, req: &Value) -> Result<Value, String> {
         self.inner.send(req).await
     }
@@ -577,7 +577,7 @@ impl Chats {
         self.inner.close_all();
     }
 
-    /// IPC: the chat:* channels main/main.js registers for this module (the send queue's chat:queue*
+    /// IPC: the chat:* channels the app routes to this module (the send queue's chat:queue*
     /// channels belong to the send queue, which calls send()).
     pub async fn call(&self, name: &str, args: &[Value], _window: &str) -> CallResult {
         let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);

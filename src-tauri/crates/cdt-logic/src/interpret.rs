@@ -1,4 +1,4 @@
-//! Port of main/interpret.js: one transcript record -> agent state changes, plus the tool-input preview
+//! One transcript record -> agent state changes, plus the tool-input preview
 //! the activity pane shows. Record facts (prompt, spawn, tool results, text) and the prompt cut lengths
 //! live in record_facts; they are re-exported here under their old names for transcript and the watcher.
 use crate::classify::{clip, Classify};

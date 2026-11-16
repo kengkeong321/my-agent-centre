@@ -1,4 +1,4 @@
-// Port of the event hub in main/main.js: keeps the latest state per session and per agent so a reloaded
+// The event hub: keeps the latest state per session and per agent so a reloaded
 // window can rebuild itself (init's snapshot), and forwards what the transcript watcher sees to every page
 // as 'stage:events', batched every 80 ms.
 use crate::windows::Windows;

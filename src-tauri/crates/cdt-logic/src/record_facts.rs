@@ -1,4 +1,4 @@
-//! Port of main/record-facts.js. Facts pulled out of one transcript line or record: title, folder
+//! Facts pulled out of one transcript line or record: title, folder
 //! (cwd), entrypoint / source, the prompt a person typed, and a subagent spawn (an Agent / Task tool call
 //! with its prompt). Pure: no fs. Every rule for these facts lives here, used by the watcher, the folder
 //! list, the live interpreter and the activity pane.
@@ -139,13 +139,19 @@ pub fn first_prompt_in(head: &str) -> Option<String> {
             continue;
         }
         let Some(o) = js::parse(line) else { continue };
-        if let Some(t) = prompt_of(&o) {
-            let one = js::collapse_space(&t);
-            let one = js::trim(&one);
-            return Some(js::slice16(one, 0, FIRST_PROMPT_MAX));
+        if let Some(t) = first_prompt_of(&o) {
+            return Some(t);
         }
     }
     None
+}
+
+/// A record's prompt the way a session's first prompt is kept: on one line, cut to FIRST_PROMPT_MAX.
+/// None when the record is not a prompt the user typed.
+pub fn first_prompt_of(rec: &Value) -> Option<String> {
+    let t = prompt_of(rec)?;
+    let one = js::collapse_space(&t);
+    Some(js::slice16(js::trim(&one), 0, FIRST_PROMPT_MAX))
 }
 
 /// A subagent's task: the prompt on its transcript's first line, cut for an agent event; '' when the

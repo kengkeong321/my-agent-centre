@@ -1,4 +1,4 @@
-//! main/claude.js Chats end to end against the fake CLI replaying the recorded session: prewarm through
+//! Chats end to end against the fake CLI replaying the recorded session: prewarm through
 //! lists(), claiming the spare on send(), settings applied by control calls, streamed deltas, a
 //! permission card answered from the page, an interrupt, and the panel probes.
 mod common;

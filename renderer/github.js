@@ -7,7 +7,7 @@
 // diff editor; pictures side by side (ghImages); File shows the whole file at that version
 // (ghViewFile). History selects several commits (Ctrl / Shift), filters, and drags them: onto a branch
 // to cherry-pick, onto a commit to squash, between two to reorder (ghDragWire), each with Undo.
-// All git runs in the main process (main/git.js); every write re-reads the status.
+// All git runs in the main process (git.rs); every write re-reads the status.
 //
 // A classic <script> loaded before app.js; it defines window.GitHubTab. app.js calls it once, where the
 // tab's section used to be, with what the tab uses from the page; the tab hands back what the page calls
@@ -60,7 +60,7 @@ window.GitHubTab = function install(app) {
   const GH_POLL_MS = 2000; // status re-read while the tab is up (window focused or not)
   const GH_AB_MS = 10000; // other repositories' picker badges re-checked at most this often while the picker is open
 
-  // ── Profile pictures: looked up by commit email in the main process (main/avatars.js), which hands back
+  // ── Profile pictures: looked up by commit email in the main process (avatars.rs), which hands back
   // data: URLs. Until one arrives (or when there is none) a coloured circle shows the initials. Pictures
   // are filled into every matching circle in place, so lists are not rebuilt and keep their scroll.
   const GH_AV_COLORS = ['#d97757', '#4daafc', '#3fb950', '#d29922', '#bc8cff', '#f778ba', '#39c5cf', '#e3b341'];
@@ -145,7 +145,7 @@ window.GitHubTab = function install(app) {
   }
   const GH_STATE = { merge: 'Merge', rebase: 'Rebase', 'cherry-pick': 'Cherry-pick', revert: 'Revert', squash: 'Squash and merge' };
   // The operation in progress, with a squash and merge waiting for its commit as 'squash' (git keeps no
-  // MERGE_HEAD for it, so main/git.js reports it apart from state).
+  // MERGE_HEAD for it, so git.rs reports it apart from state).
   const ghOpState = () => GitRules.opState(G.info);
   const ghAbs = (rel) => `${G.cur}\\${String(rel).replace(/\//g, '\\')}`;
   const ghDirOf = GitRules.dirOf;
@@ -198,12 +198,14 @@ window.GitHubTab = function install(app) {
   const ghBytes = GitRules.bytes;
 
   // ── The window
-  // The activity bar's GitHub icon: the GitHub view in its own window (main/main.js openGithubWindow),
+  // The activity bar's GitHub icon: the GitHub view in its own window (opened by windows.rs),
   // starting on this window's Explorer folder. A second press brings the open window to the front.
   function openGithubWindow() {
     if (A.solo) return;
     window.stage.github.open({ project: explorerRoot() || '' });
   }
+  // Not the GitHub window: the GitHub view is never on screen here (a main window's Explorer branch chip).
+  const ghAway = () => !A.gh;
   // Called from renderShell: in the GitHub window, starts reading and polling once the view is up.
   function ghSync() {
     const on = A.gh && !!S.ui && editorTab() === 'github';
@@ -534,7 +536,7 @@ window.GitHubTab = function install(app) {
   }
 
   // ── The Changes diff with line selection (GitHub Desktop's partial commits)
-  // Drawn from git's own hunks (main/git.js diff with lines: true), so what is picked here is exactly
+  // Drawn from git's own hunks (git.rs diff with lines: true), so what is picked here is exactly
   // what commit() stages: click a line's gutter to leave it out or put it back (drag over gutters for a
   // run of lines), click the bar at the left of a hunk to switch the whole hunk. Colours come from
   // Monaco's colorize() of both whole files, so a line is coloured in its full context.
@@ -852,6 +854,7 @@ window.GitHubTab = function install(app) {
   // A message under the toolbar: errors stay until dismissed, other notes go after a few seconds.
   // act: { label, run }, a button on the message (which then stays until dismissed).
   function ghSay(text, err, act) {
+    if (ghAway()) { UI.banner(text ? String(text) : '', { key: 'git', severity: err ? 'error' : 'info', clearAfter: err ? 0 : 5000 }); return; }
     clearTimeout(G.msgTimer);
     G.msg = text ? { text: String(text), err: !!err, act: act || null } : null;
     if (G.msg && !err && !act) G.msgTimer = setTimeout(() => { G.msg = null; ghRenderStrips(); }, 5000);
@@ -1384,7 +1387,7 @@ window.GitHubTab = function install(app) {
     ghRemoteLoad(false, [auto, ...G.repos]).then(() => { draw(); return ghAbLoad(Object.values(GR.local)); }).then(draw);
   }
 
-  // ── All of the GitHub account's repositories (main/github-repos.js), below Recent in the repository menu.
+  // ── All of the GitHub account's repositories (github_repos.rs), below Recent in the repository menu.
   // The token stays in the main process; here are only names, URLs and which ones are cloned on this PC.
   const GR = { accounts: null, login: store.get('gh.account', null), data: null, local: {}, loading: false, error: null };
   // Loads Git Credential Manager's accounts (once), then the chosen account's repositories and the local
@@ -1573,7 +1576,7 @@ window.GitHubTab = function install(app) {
   // Repository settings: Remote (the primary remote's URL: set-url, or add origin when there is none, beside
   // Desktop's Publish call to action), Ignored files (the root .gitignore, saved whole; empty deletes it) and
   // Git config (Use my global Git config, or a local one for this repository with the global values as
-  // placeholders). Save sends only what changed (main/git.js saveSettings); a failure keeps the dialog open.
+  // placeholders). Save sends only what changed (git.rs saveSettings); a failure keeps the dialog open.
   // Desktop's Fork behavior tab is left out: this tab never asks GitHub whether a repository is a fork.
   async function ghSettings(tab) {
     if (!G.cur) return;
@@ -1698,10 +1701,10 @@ window.GitHubTab = function install(app) {
     });
   }
 
-  // GitHub Desktop's sanitizedRepositoryName (main/git.js has the same): emoji and anything but letters,
+  // GitHub Desktop's sanitizedRepositoryName (git.rs has the same): emoji and anything but letters,
   // digits, _ . - become '-'.
   const ghRepoName = GitRules.repoName;
-  // Publish repository: a repository with no remote goes to GitHub (main/github-repos.js publish): the
+  // Publish repository: a repository with no remote goes to GitHub (github_repos.rs publish): the
   // account (when there are several), Name (the folder's, sanitized as Desktop does), Description (from
   // .git/description), Keep this code private, and the account's organizations. GitHub creates it, then
   // origin is added, the branch pushed with its upstream and origin/HEAD set. A failure keeps the dialog open.
@@ -1767,13 +1770,17 @@ window.GitHubTab = function install(app) {
   // below. mode 'compare': the branch History compares with. mode 'cherry': pick the branch to copy shas
   // to (GitHub Desktop's cherry-pick branch list); a commit dragged onto the branch button opens it too,
   // and dropping on a branch copies the commits there.
-  async function ghBranchMenu(mode = 'switch', shas) {
+  // at: the Explorer header's branch chip (ghBranchMenuAt) in a main window, where the GitHub view is not
+  // on screen: the same switch list under the chip, without the pull requests tab, the merge button, the
+  // branch actions and the row menu, which all work on the GitHub view.
+  async function ghBranchMenu(mode = 'switch', shas, at) {
     if (!G.cur || !G.info) return;
     const i = G.info;
     const pick = mode === 'merge' || mode === 'squash' || mode === 'rebase';
     const compare = mode === 'compare';
     const cherry = mode === 'cherry';
     const plain = !pick && !compare && !cherry;
+    const ex = !!at && plain;
     const n = cherry ? (shas || []).length : 0;
     const curName = i.branch || '';
     const titles = {
@@ -1790,15 +1797,15 @@ window.GitHubTab = function install(app) {
     }, '⋯');
     const mergeBtn = el('button', { class: 'btn sm grow', onclick: (e) => { e.stopPropagation(); ghBranchMenu('merge'); } }, `Choose a branch to merge into ${curName}…`);
     const foot = pick ? [el('div', { class: 'gh-op-foot' }, prev, el('div', { class: 'row' }, go, alt))]
-      : plain && curName ? [mergeBtn, more] : null;
+      : plain && curName && !ex ? [mergeBtn, more] : null;
     const newBtn = plain ? el('button', { class: 'btn sm', onclick: () => { closeCtx(); ghNewBranch(); } }, 'New branch') : null;
     const cmpBtn = $('#ghCompareBtn');
-    const anchor = compare && cmpBtn.offsetParent ? cmpBtn : $('#ghBranchBtn'); // History's Compare button when it shows
+    const anchor = ex ? at : compare && cmpBtn.offsetParent ? cmpBtn : $('#ghBranchBtn'); // History's Compare button when it shows
     const { m, list, filter } = ghDrop(anchor, { title: titles[mode] || null, placeholder: 'Filter branches', headExtra: newBtn, foot });
     if (cherry) m.dataset.cherry = '1';
     m.dataset.mode = mode;
     // Branches / Pull requests tabs (a repository on GitHub only).
-    const full = plain ? ghFull() : null;
+    const full = plain && !ex ? ghFull() : null;
     let tab = full ? G.brTab : 'branches';
     let draw = () => {};
     if (full) {
@@ -1884,7 +1891,7 @@ window.GitHubTab = function install(app) {
           if (compare) ghCompareStart(b.name); else if (cherry) ghCherryPick(shas, b.name); else if (!b.current) ghCheckout(b.name, remote);
         },
         ondblclick: pick ? () => { if (sel === b.name && !go.disabled) go.click(); } : null,
-        oncontextmenu: remote || !plain ? null : (e) => { e.preventDefault(); e.stopPropagation(); ghBranchCtx(e, b); },
+        oncontextmenu: remote || !plain || ex ? null : (e) => { e.preventDefault(); e.stopPropagation(); ghBranchCtx(e, b); },
         ondragover: drop && !b.current ? (e) => { if (!G.drag) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; e.currentTarget.classList.add('drop-onto'); } : null,
         ondragleave: drop ? (e) => e.currentTarget.classList.remove('drop-onto') : null,
         ondrop: drop && !b.current ? (e) => { if (!G.drag) return; e.preventDefault(); const d = G.drag.shas; ghDragEnd(); closeCtx(); ghCherryPick(d, b.name); } : null,
@@ -1930,6 +1937,18 @@ window.GitHubTab = function install(app) {
     ]);
   }
 
+  // The Explorer header's branch chip (app.js): the branch menu for repo, under the chip. Only a main
+  // window calls it; there the GitHub view is never on screen, so the menu works on G.cur / G.info read
+  // here, and ghOp / ghSay report through the banner instead of the GitHub view (ghAway).
+  async function ghBranchMenuAt(repo, at) {
+    if (!repo || !ghAway() || G.busy) return;
+    const r = await window.stage.git.info(repo);
+    if (!r.ok) { ghSay(r.error, true); return; }
+    G.cur = r.repo;
+    G.info = r;
+    ghBranchMenu('switch', null, at);
+  }
+
   // ── Writes
   // Runs one write: marks the tab busy, shows git's error, and re-reads the status afterwards.
   // opts.log also reloads History; opts.quiet(r) keeps an expected failure for the caller to handle.
@@ -1938,7 +1957,7 @@ window.GitHubTab = function install(app) {
     G.busy = name;
     G.progress = '';
     ghSay(null);
-    ghRender();
+    if (!ghAway()) ghRender();
     let r;
     try { r = await fn(); } catch (e) { r = { ok: false, error: e.message }; }
     G.busy = null;
@@ -1946,8 +1965,11 @@ window.GitHubTab = function install(app) {
     if (opts.after && r) opts.after(r);
     if (r && !r.ok && r.error !== 'Canceled.' && !(opts.quiet && opts.quiet(r))) ghSay(r.error, true);
     if (r && r.error === 'Canceled.') ghSay('Canceled.');
-    $('#ghFiles').dataset.sig = '';
-    await ghRefresh({ log: opts.log !== false, ab: true }); // the menu's other repositories re-check now too
+    if (ghAway()) G.info = null; // the chip's menu reads it again next time
+    else {
+      $('#ghFiles').dataset.sig = '';
+      await ghRefresh({ log: opts.log !== false, ab: true }); // the menu's other repositories re-check now too
+    }
     if (shown('explorer')) scheduleGit(200);
     return r;
   }
@@ -1959,7 +1981,7 @@ window.GitHubTab = function install(app) {
     const merging = i.state === 'merge';
     const amend = $('#ghAmend').checked;
     const files = merging ? i.files : ghIncluded();
-    // Files with only some lines picked go as partial (staged as a patch in main/git.js), the rest whole.
+    // Files with only some lines picked go as partial (staged as a patch in git.rs), the rest whole.
     const whole = [];
     const partial = [];
     for (const f of files) {
@@ -1989,7 +2011,7 @@ window.GitHubTab = function install(app) {
       if (await ghIdentity({ configure: true })) { await ghRefresh(); ghCommit(); }
       return;
     }
-    // Files under a gitignored folder were left out of the commit (main/git.js): they stay listed, unticked.
+    // Files under a gitignored folder were left out of the commit (git.rs): they stay listed, unticked.
     const skipped = (r && Array.isArray(r.skipped)) ? r.skipped : [];
     const untickSkipped = () => {
       if (!skipped.length) return;
@@ -2149,7 +2171,7 @@ window.GitHubTab = function install(app) {
   }
   // Pull all: fast-forwards only the listed repositories that show ↓ (behind their remote as of their
   // last fetch); every other repository is left alone. Repositories with uncommitted changes, a merge
-  // in progress, no upstream or diverged history are still skipped (main/git.js pullMany), so nothing
+  // in progress, no upstream or diverged history are still skipped (git.rs pullMany), so nothing
   // here can start a merge or lose work.
   async function ghPullAll() {
     if (G.busy === 'pull-all') { G.pullAllCanceled = true; window.stage.git.cancelMany(); return; }
@@ -2393,7 +2415,7 @@ window.GitHubTab = function install(app) {
 
   // Squash, Desktop's: shas folded into onto, at onto's place. The message box comes prefilled with their
   // messages combined: onto's summary, then onto's description and every other commit's message, oldest
-  // first; their Co-authored-by trailers go to the co-author field (main/git.js puts them back once).
+  // first; their Co-authored-by trailers go to the co-author field (git.rs puts them back once).
   async function ghSquashStart(shas, onto) {
     if (G.busy || !G.log) return;
     const all = [...new Set([...shas, onto])];
@@ -2536,7 +2558,7 @@ window.GitHubTab = function install(app) {
       return s.ok ? window.stage.git.checkout(G.cur, c.sha, { detach: true }) : s;
     }, { after: (x) => { if (x.ok) ghSelectAfter(c.sha); } });
   }
-  // Tags: made annotated (main/git.js), pushed with the next push, shown as pills on their commits.
+  // Tags: made annotated (git.rs), pushed with the next push, shown as pills on their commits.
   async function ghCreateTag(c) {
     const name = await ghAsk({
       title: 'Create a tag', text: `On ${c.short}: ${c.summary}`, placeholder: 'v1.0.0', ok: 'Create tag',
@@ -2642,7 +2664,7 @@ window.GitHubTab = function install(app) {
   const ghFull = () => GitRules.fullName(G.info && G.info.webUrl);
   const ghB = (t) => el('b', { text: t });
   const ghN = GitRules.plural;
-  // The default branch (main/git.js defaultBranch: origin's HEAD, else main / master), once per repository.
+  // The default branch (git.rs defaultBranch: origin's HEAD, else main / master), once per repository.
   async function ghDefLoad(force) {
     const repo = G.cur;
     if (!repo) return null;
@@ -2849,7 +2871,7 @@ window.GitHubTab = function install(app) {
     window.open(into ? `${i.webUrl}/compare/${enc(into)}...${enc(i.branch)}?expand=1` : `${i.webUrl}/pull/new/${enc(i.branch)}`);
   }
 
-  // ── Pull requests: the branch menu's second tab (main/github-repos.js pulls), with each one's CI status.
+  // ── Pull requests: the branch menu's second tab (github_repos.rs pulls), with each one's CI status.
   function ghPRLoad(force) {
     const full = ghFull();
     if (!full) return Promise.resolve(null);
@@ -2921,7 +2943,7 @@ window.GitHubTab = function install(app) {
     return out;
   }
   const GH_PR_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="12.5" r="1.5"/><path d="M4 5v6M12 11V6.5a2 2 0 0 0-2-2H7.5M9 3 7.5 4.5 9 6"/></svg>';
-  // Checking out a pull request (main/git.js checkoutPR): its branch, or pr/<n> for a fork's.
+  // Checking out a pull request (git.rs checkoutPR): its branch, or pr/<n> for a fork's.
   async function ghCheckoutPR(pr) {
     const req = { number: pr.number, headRef: pr.headRef, fork: pr.fork };
     const call = () => window.stage.git.checkoutPR(G.cur, req);
@@ -3103,7 +3125,7 @@ window.GitHubTab = function install(app) {
   }
 
   return {
-    GH, G, openGithubWindow, ghSync, ghSchedule, ghOpenFor,
+    GH, G, openGithubWindow, ghSync, ghSchedule, ghOpenFor, ghBranchMenuAt,
     // window.__cas.github (devScreenshot / CAS_SCRIPT): drives the tab headlessly.
     cas: {
       open: openGithubWindow, refresh: ghRefresh, setRepo: ghSetRepo, view: ghSetView,

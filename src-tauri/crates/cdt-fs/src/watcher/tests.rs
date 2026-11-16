@@ -264,6 +264,41 @@ fn a_live_file_gone_quiet_is_parked_and_resumes_from_its_offset() {
 }
 
 #[test]
+fn a_live_untitled_session_carries_its_first_prompt() {
+    run(async {
+        let (_d, root) = temp_root();
+        let now = node::now_ms();
+        let (id, _) = write_session(&root, &(user_line("fix the\nsignup form", now) + &user_line("second", now) + &bash_line("t6", now)), 1000.0);
+        let (w, rec) = make_watcher(&root, json!({}), None);
+        w.scan().await;
+        let live = || events(&rec).into_iter().filter(|e| e["kind"] == "agent" && e["sessionId"] == id.as_str()).collect::<Vec<_>>();
+        until(|| live().iter().any(|e| e["tool"] == "Bash")).await;
+        assert!(!live().is_empty());
+        assert!(live().iter().all(|e| e["title"].is_null()), "no ai-title yet");
+        assert!(live().iter().all(|e| e["firstPrompt"] == "fix the signup form"), "{:?}", live());
+        w.stop();
+    });
+}
+
+#[test]
+fn a_live_session_tailed_past_its_first_prompt_reads_it_from_the_head() {
+    run(async {
+        let (_d, root) = temp_root();
+        let now = node::now_ms();
+        let pad = line(json!({ "type": "system", "content": "x".repeat(5000) }));
+        let body = user_line("first ask", now) + &pad + &user_line("later ask", now) + &bash_line("t7", now);
+        let (id, _) = write_session(&root, &body, 1000.0);
+        let (w, rec) = make_watcher(&root, json!({ "tailBytes": 1000 }), None);
+        w.scan().await;
+        let live = || events(&rec).into_iter().filter(|e| e["kind"] == "agent" && e["sessionId"] == id.as_str()).collect::<Vec<_>>();
+        until(|| live().iter().any(|e| e["tool"] == "Bash")).await;
+        assert!(!live().is_empty());
+        assert!(live().iter().all(|e| e["firstPrompt"] == "first ask"), "{:?}", live());
+        w.stop();
+    });
+}
+
+#[test]
 fn a_cold_start_with_many_dormant_transcripts_is_emitted_in_chunks() {
     run(async {
         let (_d, root) = temp_root();

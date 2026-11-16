@@ -1,5 +1,5 @@
-//! Where the app keeps its files. Same folder as the Electron build (main/main.js "userData"), so both
-//! builds read one profile: %APPDATA%\ClaudeDevTool, or CAS_USER_DIR in debug builds.
+//! Where the app keeps its files ("userData"): %APPDATA%\ClaudeDevTool, or CAS_USER_DIR in debug builds.
+//! The folder name stays as it is, so existing profiles keep working.
 use std::path::PathBuf;
 
 pub fn user_dir() -> PathBuf {

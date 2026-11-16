@@ -1,4 +1,4 @@
-//! Port of main/watcher.js. Watch-only view of Claude Code sessions (VS Code extension, CLI, SDK) by
+//! Watch-only view of Claude Code sessions (VS Code extension, CLI, SDK) by
 //! tailing the transcripts under ~/.claude/projects. Never writes anything there.
 //!
 //! Transcripts written within lookbackHours are live: their tail is read and fed every pollMs. Older
@@ -984,6 +984,10 @@ impl Core {
         if let Some(cwd) = facts::cwd_in(&head, false, false) {
             s.cwd = Some(cwd); // the first one in the head
         }
+        // The tail window starts past the first prompt; the head still has it.
+        if !some_str(&s.first_prompt) {
+            s.first_prompt = facts::first_prompt_in(&head).filter(|p| !p.is_empty());
+        }
         if let Some(ep) = facts::entrypoint_in(&head).filter(|e| !e.is_empty()) {
             if !some_str(&s.entrypoint) {
                 s.entrypoint = Some(ep);
@@ -1383,6 +1387,10 @@ impl Core {
         if ty != "assistant" && ty != "user" {
             return;
         }
+        // A live session's name until Claude writes its ai-title: the first prompt typed in it.
+        if is_main && ty == "user" && !some_str(&s.first_prompt) {
+            s.first_prompt = facts::first_prompt_of(o).filter(|p| !p.is_empty());
+        }
         if ty == "user" && !replay {
             answered(&self.emitter, s, o);
         }
@@ -1740,6 +1748,9 @@ fn emit_agent(emitter: &Emitter, config: &Value, s: &Session, ch: &Value, ts: f6
         "agentId": field(ch, "agentId"), "parentId": field(ch, "parentId"), "agentType": field(ch, "agentType"), "label": field(ch, "label"),
         "state": field(ch, "state"), "detail": or("detail", json!("")), "tool": or("tool", Value::Null),
     });
+    if some_str(&s.first_prompt) {
+        ev["firstPrompt"] = opt(&s.first_prompt);
+    }
     if truthy(field(ch, "prompt")) {
         ev["prompt"] = field(ch, "text").clone();
     }
@@ -1859,7 +1870,7 @@ impl Watcher {
         }
     }
 
-    /// Dormant -> live for a session named by id (main.js does this for a session with queued messages).
+    /// Dormant -> live for a session named by id (the app does this for a session with queued messages).
     pub async fn promote_session(&self, session_id: &str) -> bool {
         let (tx, rx) = oneshot::channel();
         if self.tx.send(Cmd::PromoteSession(session_id.into(), tx)).is_err() {
@@ -1881,7 +1892,7 @@ impl Watcher {
         let _ = self.tx.send(Cmd::SetConfig(config, classify));
     }
 
-    /// main.js 'transcript': ({ projectKey, sessionId }) -> watcher.transcript(projectKey, sessionId).
+    /// 'transcript': ({ projectKey, sessionId }) -> watcher.transcript(projectKey, sessionId).
     pub async fn call(&self, name: &str, args: &[Value], _window: &str) -> cdt_core::CallResult {
         match name {
             "transcript" => {

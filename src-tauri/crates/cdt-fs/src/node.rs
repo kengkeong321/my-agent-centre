@@ -333,8 +333,8 @@ pub fn rename_err_msg(e: &std::io::Error, from: &str, to: &str) -> String {
 /// stat.mtimeMs: milliseconds since 1970 with the sub-millisecond part kept.
 pub fn mtime_ms(m: &std::fs::Metadata) -> f64 {
     match m.modified() {
-        // Node's msFromTimeSpec: sec * 1e3 + nsec / 1e6, so the value matches the Electron build's bit
-        // for bit (history-index.json is shared).
+        // Node's msFromTimeSpec: sec * 1e3 + nsec / 1e6, so the value matches the one already stored
+        // bit for bit (history-index.json).
         Ok(t) => match t.duration_since(UNIX_EPOCH) {
             Ok(d) => d.as_secs() as f64 * 1e3 + d.subsec_nanos() as f64 / 1e6,
             Err(e) => -(e.duration().as_secs() as f64 * 1e3 + e.duration().subsec_nanos() as f64 / 1e6),

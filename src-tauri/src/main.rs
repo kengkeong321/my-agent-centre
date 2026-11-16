@@ -1,5 +1,5 @@
-// Claude Dev Tool, Tauri build: the Rust port of main/main.js. The app crate owns the windows, the IPC
-// table and the event hub; each group of main/*.js modules lives in its own crate (crates/cdt-*).
+// Claude Dev Tool. The app crate owns the windows, the IPC table and the event hub; each group of
+// modules lives in its own crate (crates/cdt-*).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
@@ -9,14 +9,13 @@ mod filepaths;
 mod host;
 mod hub;
 mod ipc;
-mod legacy_storage;
 mod selfupdate;
 mod windows;
 
 use tauri::Manager;
 
 // ───── Quit ────────────────────────────────────────────────────
-// before-quit: every module stops in main.js's order, then the process exits with `code`.
+// before-quit: every module stops in order, then the process exits with `code`.
 pub fn quit(app: &tauri::AppHandle, code: i32) {
     if let Some(a) = app.try_state::<std::sync::Arc<app::App>>() {
         a.stop_all();

@@ -1,4 +1,4 @@
-//! Port of main/mirror.js. Screen mirroring for Android devices through scrcpy, one window per device.
+//! Screen mirroring for Android devices through scrcpy, one window per device.
 //! scrcpy is found on PATH or in its winget package folder; the Android SDK's adb is handed to it (ADB)
 //! so its own bundled adb doesn't restart the adb server flutter is using.
 //!
@@ -161,8 +161,8 @@ impl Mirror {
             Some("both") => args.push("--audio-dup".into()),
             _ => {}
         }
-        // windowsHide: false — scrcpy's own window must show, so no CREATE_NO_WINDOW here.
-        let mut cmd = tokio::process::Command::new(&exe);
+        // CREATE_NO_WINDOW drops only the console scrcpy.exe would get; its SDL mirror window still shows.
+        let mut cmd = cdt_core::proc::command(&exe);
         cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(dir) = exe.parent() {
             cmd.current_dir(dir);

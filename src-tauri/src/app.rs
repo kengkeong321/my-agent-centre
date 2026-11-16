@@ -1,4 +1,4 @@
-// The app object: what main/main.js builds at module level (config, windows, modules, lifecycle) and
+// The app object: what the app builds at start (config, windows, modules, lifecycle) and
 // its whenReady / before-quit sequence.
 use crate::windows::Windows;
 use serde_json::{json, Value};
@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, Weak};
 use tauri::{AppHandle, Manager};
 
 // ───── Page sink ────────────────────────────────────────────────────
-// A module's events go to the page under a channel (main/lifecycle.js events map). Events a module
+// A module's events go to the page under a channel (the maps below). Events a module
 // sends to one window (emit_to) go to that window only.
 pub struct PageSink {
     windows: Arc<Windows>,
@@ -60,7 +60,7 @@ pub struct App {
     stopped: AtomicBool,
 }
 
-// ───── Page channels (main.js lifecycle events maps) ────────────────────────────────────────────────────
+// ───── Page channels (events maps) ────────────────────────────────────────────────────
 fn term_events(e: &str) -> Option<&'static str> {
     match e {
         "data" => Some("term:data"),
@@ -126,7 +126,7 @@ fn chat_events(e: &str) -> Option<&'static str> {
 }
 
 // ───── Chats sink ────────────────────────────────────────────────────
-// Chat events go to the page (lifecycle 'chats' entry) and to the app's own listeners in main.js:
+// Chat events go to the page (lifecycle 'chats' entry) and to the app's own listeners:
 // the watcher follows a new chat's transcript, the notifier, the usage meter, and a bridge prompt for a
 // session the watcher has not listed yet.
 struct ChatsSink(Weak<App>, cdt_core::Emitter);
@@ -147,7 +147,7 @@ impl cdt_core::Emit for ChatsSink {
 // ─────────────────────────────────────────────────────────
 
 // ───── Watcher sink ────────────────────────────────────────────────────
-// The transcript watcher's events go to the app (main.js watcher.on(...)), not straight to the page.
+// The transcript watcher's events go to the app (on_watcher), not straight to the page.
 struct WatcherSink(Weak<App>);
 impl cdt_core::Emit for WatcherSink {
     fn emit(&self, event: &str, payload: Value) {
@@ -168,9 +168,6 @@ impl App {
         let config = crate::config::load(&user_dir);
         let shot = if crate::devshot::active() { Some(crate::devshot::target_kind()) } else { None };
         let windows = Windows::new(handle.clone(), user_dir.clone(), shot);
-        if let Some(items) = crate::legacy_storage::read(&user_dir) {
-            let _ = windows.storage_script.set(crate::legacy_storage::init_script(&items));
-        }
         let shell: Arc<dyn cdt_fs::Shell> = Arc::new(crate::host::Shell(handle.clone()));
         let classify = cdt_logic::make_classifier(&config.config);
         let first_config = config.config.clone();
@@ -196,7 +193,7 @@ impl App {
                 Arc::new(WatcherSink(weak.clone())),
             ));
             let chats = cdt_claude::claude::Chats::new(Arc::new(ChatsSink(weak.clone(), sink(&windows, chat_events))), get_config.clone());
-            // Messages waiting for another process's turn to end (main/send-queue.js).
+            // Messages waiting for another process's turn to end.
             let send_queue = cdt_fs::send_queue::SendQueue::new(user_dir.join("send-queue.json"), chats.send_fn(), cdt_fs::send_queue::SETTLE_MS, sink(&windows, queue_events));
             let bridge = cdt_claude::bridge::Bridge::for_chats(sink(&windows, bridge_events), user_dir.clone(), &chats, get_config.clone(), &version);
             let usage = cdt_claude::usage::Usage::new(sink(&windows, usage_events), chats.clone());
@@ -287,7 +284,7 @@ impl App {
             windows.open_agents(std::env::var("CAS_SESSION").ok().filter(|s| !s.is_empty()), std::env::var("CAS_PROJECT").ok().map(Some));
         }
         app.create_tray();
-        // Claude processes a crashed or killed previous run left behind (main/orphans.js).
+        // Claude processes a crashed or killed previous run left behind.
         {
             let dir = user_dir.clone();
             std::thread::spawn(move || {
@@ -313,7 +310,7 @@ impl App {
         Ok(app)
     }
 
-    // ───── Watcher events (main.js watcher.on) ────────────────────────────────────────────────────
+    // ───── Watcher events ────────────────────────────────────────────────────
     fn on_watcher(&self, event: &str, ev: &Value) {
         match event {
             "event" => {
@@ -345,7 +342,7 @@ impl App {
         }
     }
 
-    // ───── Chat events (main.js chats.on) ────────────────────────────────────────────────────
+    // ───── Chat events ────────────────────────────────────────────────────
     fn on_chat(&self, event: &str, ev: &Value) {
         match event {
             "chat" => {
@@ -397,7 +394,7 @@ impl App {
         self.config.lock().unwrap().config["ui"][key].as_bool().unwrap_or(false)
     }
 
-    // main.js publicConfig()
+    // publicConfig()
     pub fn public_config(&self) -> Value {
         let c = self.config.lock().unwrap();
         json!({
@@ -462,7 +459,7 @@ impl App {
     }
     // ─────────────────────────────────────────────────────────
 
-    /// before-quit: stop every module in main.js's order (once).
+    /// before-quit: stop every module in order (once).
     pub fn stop_all(&self) {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
@@ -470,7 +467,7 @@ impl App {
         // Called from the main thread or a dev-harness thread: the modules' stops spawn on the runtime.
         let _rt = tauri::async_runtime::handle().inner().enter();
         self.windows.set_quitting();
-        // main.js order: sendQueue, watcher, explorerWatchers, bridge, chats, flutter, terminals, mirror,
+        // Order: sendQueue, watcher, explorerWatchers, bridge, chats, flutter, terminals, mirror,
         // updates, selfUpdate, vscode, usage, mcpLive.
         self.send_queue.stop();
         self.watcher.stop();

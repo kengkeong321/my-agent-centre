@@ -1,4 +1,4 @@
-//! Port of main/flutter.js. Flutter helpers for a session's project folder: clean + pub get, device
+//! Flutter helpers for a session's project folder: clean + pub get, device
 //! list, flutter run with hot reload / restart, and flutter logs. Each folder has two channels — 'run'
 //! (clean or run, one at a time) and 'logs' (the device log stream) — so logs can stream while the app
 //! runs. Output streams to the page.
@@ -6,7 +6,7 @@
 //! Events (to every window): `output` `{ cwd, stream, text, channel }`, `state` `{ cwd, channel,
 //! running }` / `{ cwd, channel, running: null, code }`, `devices-changed` (no payload).
 //!
-//! Electron hooked each tracking page's 'destroyed'; here the app calls [`Flutter::window_closed`].
+//! When a tracking window closes, the app calls [`Flutter::window_closed`].
 use crate::js;
 use cdt_core::{CallResult, Emitter};
 use serde_json::{json, Value};
@@ -413,7 +413,7 @@ impl Flutter {
         self.track(label, on)
     }
 
-    /// The app calls this when a window is destroyed (Electron's wc 'destroyed' hook).
+    /// The app calls this when a window is destroyed.
     pub fn window_closed(&self, label: &str) {
         if self.st().hooked.remove(label) {
             self.track(label, false);
@@ -590,7 +590,7 @@ impl Flutter {
     // ─────────────────────────────────────────────────────────
 }
 
-/// main/ipc.js `from`: args[0][k]; reading a key of undefined / null throws.
+/// `from`: args[0][k]; reading a key of undefined / null throws.
 pub(crate) fn from<'a>(v: Option<&'a Value>, first: &str) -> Result<&'a Value, String> {
     match v {
         None => Err(format!("Cannot read properties of undefined (reading '{first}')")),

@@ -1,4 +1,4 @@
-//! Port of main/defined-agents.js. The agent types the office gives a desk to:
+//! The agent types the office gives a desk to:
 //! <home>/.claude/agents/*.md plus the folder's own .claude/agents/*.md. The name is the frontmatter's
 //! `name:`, else the file name.
 use crate::node;
@@ -34,7 +34,7 @@ pub fn defined_agents(project: Option<&str>, home: &Path) -> Vec<String> {
     names.into_iter().collect()
 }
 
-/// main.js agents:defined: (req) -> definedAgents(req.project, home).
+/// agents:defined: (req) -> definedAgents(req.project, home).
 pub async fn call(name: &str, args: &[Value], _window: &str) -> cdt_core::CallResult {
     match name {
         "agents:defined" => {

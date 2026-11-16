@@ -1,4 +1,4 @@
-//! Port of main/vscode.js. VS Code itself (stable, Windows): which one is installed, what the update
+//! VS Code itself (stable, Windows): which one is installed, what the update
 //! service offers for it, and the same background update VS Code runs for itself — the setup is
 //! downloaded into VS Code's own update cache and started beside the running copy, so VS Code switches to
 //! the new version the next time it restarts. The app never closes VS Code by itself; restart() does that
@@ -328,7 +328,7 @@ impl VsCode {
         }
     }
 
-    /// vscode:update waits while the Claude extension upgrade runs (main.js checks updates.running).
+    /// vscode:update waits while the Claude extension upgrade runs (the app checks updates.running).
     pub fn set_updates_running(&self, f: Arc<dyn Fn() -> bool + Send + Sync>) {
         let _ = self.inner.updates_running.set(f);
     }

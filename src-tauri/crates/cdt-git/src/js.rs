@@ -1,5 +1,5 @@
 //! The JavaScript value rules the ported modules rely on. The page's arguments reach every method as
-//! they are (main/ipc.js), so `String(x || '')`, `Number(x)` and truthiness decide what a method sees;
+//! they are, so `String(x || '')`, `Number(x)` and truthiness decide what a method sees;
 //! these helpers give the same answers on serde_json values. `None` stands for `undefined` (a missing
 //! argument or key), `Some(Value::Null)` for `null`.
 use serde_json::Value;

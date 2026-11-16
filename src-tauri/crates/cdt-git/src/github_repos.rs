@@ -1,4 +1,4 @@
-//! Port of main/github-repos.js. GithubRepos: every repository a GitHub account can reach, for the GitHub
+//! GithubRepos: every repository a GitHub account can reach, for the GitHub
 //! window's repository menu (grouped by owner the way GitHub Desktop shows them), and which of them are
 //! cloned on this PC (local_map); the open repository's pull requests (pulls) and a commit's CI checks
 //! (checks), cached and asked at most four at a time; and Publish repository (publish, orgs), which creates
@@ -393,7 +393,7 @@ impl GithubRepos {
             slots: tokio::sync::Semaphore::new(4),
         }))
     }
-    /// main.js: the real network, unless CAS_PUBLISH_STUB=<bare repository folder> asks for the stub
+    /// The real network, unless CAS_PUBLISH_STUB=<bare repository folder> asks for the stub
     /// (github_stub) during headless checks of Publish repository.
     pub fn from_env(git: Arc<Git>) -> Self {
         match std::env::var("CAS_PUBLISH_STUB").ok().filter(|s| !s.is_empty()) {
@@ -819,7 +819,7 @@ impl GithubRepos {
         spread(spread(json!({ "ok": true }), out), json!({ "pushed": g["pushed"] }))
     }
 
-    /// The page's github:* channels (main/ipc.js FORWARDED, plus github:publish that main.js registers by
+    /// The page's github:* channels (forwarded by prefix, plus github:publish, which ipc.rs routes by
     /// hand to stream the push as 'git:progress' { repo, op: 'push', line } to the calling window).
     /// The group is "safe": a failure answers { ok: false, error }.
     pub async fn call(&self, name: &str, args: &[Value], window: &str) -> CallResult {
@@ -956,7 +956,7 @@ fn spread(a: Value, b: Value) -> Value {
 // ─────────────────────────────────────────────────────────
 
 // ───── Publish stub ────────────────────────────────────────────────────
-/// Dev aid (main.js githubStub): CAS_PUBLISH_STUB=<bare repository folder> stands in for GitHub during
+/// Dev aid (githubStub): CAS_PUBLISH_STUB=<bare repository folder> stands in for GitHub during
 /// headless checks of Publish repository: a fake signed-in account, and every call answered here (a create
 /// answers with that folder as the clone URL), so nothing reaches GitHub and no real repository is made.
 pub fn github_stub(bare: &str) -> (Fetch, ListAccounts, GetToken) {

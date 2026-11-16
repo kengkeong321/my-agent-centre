@@ -1,11 +1,11 @@
-//! Port of main/orphans.js. Claude processes left behind by a crashed or killed app. A clean quit closes
+//! Claude processes left behind by a crashed or killed app. A clean quit closes
 //! every chat (before-quit), but a crash, a Task Manager kill or a power cut skips that, and the chats'
 //! claude.exe keep running with their MCP servers and database connections. Each start records this
 //! app's pid and start time; the next start finds claude.exe processes whose parent was that pid, started
 //! after it, and stops them (with their child processes). Windows only; elsewhere nothing is recorded or
 //! stopped.
 //!
-//! The record (userData/app-process.json) is shared with the Electron build: same name, same shape.
+//! The record is userData/app-process.json; keep its name and shape, older records must still read.
 use crate::js;
 use crate::mcp_live::run_ps;
 use regex::Regex;

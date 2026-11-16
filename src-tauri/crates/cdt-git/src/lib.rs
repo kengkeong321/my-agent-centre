@@ -1,5 +1,4 @@
-//! The GitHub tab's main-process side: main/git.js (git), main/github-repos.js (github_repos) and
-//! main/avatars.js (avatars), plus the fetch they are given (fetch) and the JavaScript value and path
+//! The GitHub tab's main-process side: git, github_repos and avatars, plus the fetch they are given (fetch) and the JavaScript value and path
 //! rules the ports keep (js, npath).
 pub mod avatars;
 pub mod fetch;

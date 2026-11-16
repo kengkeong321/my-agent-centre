@@ -1,5 +1,5 @@
-// The query logic of the Search side view (search_query): the "Query logic" section of
-// test/search.test.js. The engine (main/search.js) is ported elsewhere.
+// The query logic of the Search side view (search_query): the "Query logic" part.
+// The engine is in cdt-fs search.rs.
 use cdt_logic::search_query as q;
 use serde_json::json;
 

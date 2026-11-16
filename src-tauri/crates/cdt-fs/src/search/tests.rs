@@ -1,4 +1,4 @@
-//! test/search.test.js, the engine part (the query logic is cdt-logic's search_query), against
+//! The Search engine (the query logic is cdt-logic's search_query), against
 //! throwaway folders — a plain folder and a git repository.
 use super::*;
 use crate::{NoShell, ValidateFn};

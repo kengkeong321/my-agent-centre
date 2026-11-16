@@ -1,4 +1,4 @@
-//! Port of main/notify.js, logic only. Windows toasts when a session finishes its task, needs an answer,
+//! Logic only. Windows toasts when a session finishes its task, needs an answer,
 //! or fails, while the window is in the background. Watched sessions (VS Code, CLI, SDK) come from
 //! transcript events; chats this app runs also report approvals and SDK errors directly. One toast per
 //! session per change of state.

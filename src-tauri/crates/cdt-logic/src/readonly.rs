@@ -1,4 +1,4 @@
-//! Port of main/readonly.js. Read-only actions: which tool calls only read (files, the web, MCP lookups,
+//! Read-only actions: which tool calls only read (files, the web, MCP lookups,
 //! read-only shell commands), so plan mode can run them with no permission card (approvals planAutoAllow).
 //! The shell check is conservative: anything it cannot prove read-only (an unknown command, a write flag,
 //! redirection to a file, command substitution, a script block) is not a read, and the card shows as

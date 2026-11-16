@@ -1,4 +1,4 @@
-//! Port of renderer/lib/search-query.js, the query logic main/search.js uses: the regular expression a
+//! Port of renderer/lib/search-query.js, the query logic cdt-fs search.rs uses: the regular expression a
 //! query builds, the include / exclude glob filters, finding matches in a file's text and replacing
 //! them. Offsets, columns and lengths are UTF-16 code units, as the page (Monaco) counts them and sends
 //! them back. RegExp semantics come from jsregex (see its divergence list).

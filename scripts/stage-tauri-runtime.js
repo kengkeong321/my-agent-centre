@@ -1,12 +1,10 @@
-  // ───── Tauri runtime for main/preload.js ────────────────────────────────────────────────────
-  // Spliced into renderer/stage-tauri.js by scripts/stage-web.js. It gives preload.js the three things
-  // it takes from require('electron'), built on Tauri instead:
-  //   contextBridge.exposeInMainWorld  puts the API on window;
-  //   ipcRenderer.invoke / on / removeListener  go through the Rust command stage_call and this
-  //     window's own event listeners (events Rust sends to one window reach only that window);
-  //   webUtils.getPathForFile  returns '' for now (step 4 restores real paths for dropped files).
-  // It also takes over the work main.js does in 'before-input-event': Ctrl +/-/0 zoom, and in main
-  // windows Ctrl+W / Ctrl+T / Ctrl+1-9 tab keys, unless a terminal has focus.
+  // ───── Tauri runtime for scripts/stage-api.js ────────────────────────────────────────────────────
+  // Spliced into renderer/stage-tauri.js by scripts/stage-web.js. It gives stage-api.js its stageHost:
+  //   ipc.invoke / on / removeListener  go through the Rust command stage_call and this window's own
+  //     event listeners (events Rust sends to one window reach only that window);
+  //   pathOf  returns a File's disk path, resolved by the native side (see File paths below).
+  // It also handles the keys the page does not: Ctrl +/-/0 zoom, and in main windows Ctrl+W / Ctrl+T /
+  // Ctrl+1-9 tab keys, unless a terminal has focus.
   const T = window.__TAURI_INTERNALS__;
   const LABEL = (T.metadata && T.metadata.currentWebview && T.metadata.currentWebview.label) || 'main';
   const KIND = LABEL.replace(/-\d+$/, ''); // main, main-2, agents, github
@@ -32,7 +30,7 @@
   }
   let termFocused = false;
 
-  // Bytes come back as { $bytes: base64 } (src-tauri/src/ipc.rs bytes_out): a Uint8Array again, as Electron sent.
+  // Bytes come back as { $bytes: base64 } (src-tauri/src/ipc.rs bytes_out): a Uint8Array again.
   function revive(v) {
     if (Array.isArray(v)) return v.map(revive);
     if (v && typeof v === 'object') {
@@ -48,7 +46,7 @@
     return v;
   }
 
-  const ipcRenderer = {
+  const ipc = {
     invoke(ch, ...args) {
       if (ch === 'term:focus') termFocused = !!args[0];
       return T.invoke('stage_call', { ch, args: plain(args) }).then(revive);
@@ -71,8 +69,8 @@
     },
   };
 
-  // ───── File paths (webUtils.getPathForFile) ────────────────────────────────────────────────────
-  // getPathForFile is synchronous, and only the native side knows a File's disk path. So a drop, a paste
+  // ───── File paths (pathOf) ────────────────────────────────────────────────────
+  // pathOf is synchronous, and only the native side knows a File's disk path. So a drop, a paste
   // or a file picker's change is held back in the capture phase, its files go to Rust
   // (postMessageWithAdditionalObjects; src-tauri/src/filepaths.rs answers with "cdt:file-paths"), and the
   // event is dispatched again once the paths are known. '' for data with no file (a clipboard screenshot).
@@ -82,7 +80,7 @@
   const replaying = new WeakSet();
   let seq = 0;
   const waiting = new Map();
-  ipcRenderer.on('cdt:file-paths', (_e, p) => {
+  ipc.on('cdt:file-paths', (_e, p) => {
     const done = waiting.get(p.id);
     if (done) { waiting.delete(p.id); done(p.paths || []); }
   });
@@ -129,18 +127,10 @@
   const getPathForFile = (f) => (filePath.has(f) ? filePath.get(f) : (pathByKey.get(fileKey(f)) || ''));
   // ─────────────────────────────────────────────────────────
 
-  const electron = {
-    contextBridge: { exposeInMainWorld: (key, api) => { window[key] = api; } },
-    ipcRenderer,
-    webUtils: { getPathForFile },
-  };
-  function stageTauriRequire(name) {
-    if (name !== 'electron') throw new Error(`stage-tauri: cannot require ${name}`);
-    return electron;
-  }
+  const stageHost = { ipc, pathOf: getPathForFile };
 
   // ───── Window chrome ────────────────────────────────────────────────────
-  // Electron syncs document.title to the window (taskbar) title; Tauri does not.
+  // Tauri does not sync document.title to the window (taskbar) title: do it here.
   const win = (cmd, args) => T.invoke(`plugin:window|${cmd}`, { label: LABEL, ...(args || {}) });
   function syncTitle() { if (document.title) win('set_title', { value: document.title }).catch(() => {}); }
   document.addEventListener('DOMContentLoaded', () => {
@@ -149,8 +139,8 @@
     if (t) new MutationObserver(syncTitle).observe(t, { childList: true, characterData: true, subtree: true });
   });
 
-  // Main windows are frameless at the top: Electron let Windows draw min / max / close over the page's
-  // title bar (titleBarOverlay #181818 / #cccccc, 32 px). Here the shim draws the same three buttons.
+  // Main windows are frameless at the top: the shim draws min / max / close over the page's title bar
+  // (#181818 / #cccccc, 32 px).
   // Dragging and double-click-to-maximize come from the page's own -webkit-app-region: drag (WebView2
   // non-client region support, enabled by the Rust side).
   if (KIND === 'main') {

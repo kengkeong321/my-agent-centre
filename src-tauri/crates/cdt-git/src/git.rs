@@ -1,4 +1,4 @@
-//! Port of main/git.js. Git: the backend of the GitHub tab (a GitHub Desktop-style view). Runs the system
+//! Git: the backend of the GitHub tab (a GitHub Desktop-style view). Runs the system
 //! git for one repository at a time: status, diffs (text, line hunks, pictures), whole files at a version,
 //! commit (whole files or picked lines, co-author trailers), discard, branches, merge, fetch / pull / push,
 //! history, stash, undo and revert, and GitHub Desktop's history operations (cherry-pick, squash and reorder
@@ -6,7 +6,7 @@
 //! (compare, merge previews from git merge-tree, squash and merge, rebase, the default branch, pull request
 //! preview and checkout), and its Repository settings (remote URL, .gitignore, local / global identity) and
 //! the git half of Publish repository. Every method answers { ok, ... } or { ok: false, error } and never
-//! fails. The page's arguments reach the methods as they are (main/ipc.js), so an options object may be
+//! fails. The page's arguments reach the methods as they are, so an options object may be
 //! null and a list may be anything: each method defaults them itself (`&Value` parameters).
 //! Writes to one repository run one after another (a queue per repository), so two quick clicks never
 //! collide on .git/index.lock.
@@ -946,7 +946,7 @@ pub fn sanitized_repo_name(name: &str) -> String {
 // ───── Running git ────────────────────────────────────────────────────
 /// A progress line from git's stderr (fetch / pull / push / clone), as a string Value.
 pub type Progress = Arc<dyn Fn(Value) + Send + Sync>;
-/// Moves a file or folder to the Recycle Bin (Electron's shell.trashItem); Err is the error message.
+/// Moves a file or folder to the Recycle Bin; Err is the error message.
 pub type Trash = Arc<dyn Fn(PathBuf) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 /// What `run` takes: { input, timeout, onProgress, key (for Cancel), literal, env }.
@@ -1412,7 +1412,8 @@ impl Git {
     }
 
     /// The Explorer tree's badges for the folder dir (a repository's top level or any folder inside it).
-    /// → { ok, repo, files, dirs }: files maps a path under dir (posix, lower-case) to its letter (badge_of);
+    /// → { ok, repo, files, dirs, branch, detached, oid }: branch / detached / oid are HEAD (the Explorer
+    /// header's branch chip; branch is null on a detached HEAD, oid null before the first commit); files maps a path under dir (posix, lower-case) to its letter (badge_of);
     /// dirs the same for folders, where I is an ignored folder and any other letter is the strongest among
     /// its children. Entries elsewhere in the repository are left out. Not a repository, or no git:
     /// { ok: true, repo: null, files: {}, dirs: {}, reason }. Read-only and outside the write queue;
@@ -1428,14 +1429,15 @@ impl Git {
                 return none(if installed { "git is not installed".into() } else { "not a git repository".into() });
             }
         };
-        let st = self.run(&repo, &["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching"], RunOpts::default().timeout(STATUS_MS)).await;
+        let st = self.run(&repo, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignored=matching"], RunOpts::default().timeout(STATUS_MS)).await;
         if st.code != 0 {
             let reason = if st.stderr.trim().is_empty() { err_text(&st, None) } else { st.stderr.trim().to_string() };
             return spread(none(reason), json!({ "repo": repo }));
         }
         let mut files = Map::new();
         let mut dirs = Map::new();
-        for f in parse_status_v2(&st.stdout).files {
+        let parsed = parse_status_v2(&st.stdout);
+        for f in parsed.files {
             let Some(code) = badge_of(&format!("{}{}", f.x, f.y)) else { continue };
             let rel = npath::posix(&npath::relative(&base, &npath::resolve2(&repo, &f.path))).to_lowercase();
             if rel.starts_with("../") || rel == ".." || npath::is_absolute(&rel) {
@@ -1463,7 +1465,10 @@ impl Git {
                 }
             }
         }
-        json!({ "ok": true, "repo": repo, "files": files, "dirs": dirs })
+        json!({
+            "ok": true, "repo": repo, "files": files, "dirs": dirs,
+            "branch": parsed.branch, "detached": parsed.detached, "oid": parsed.oid,
+        })
     }
 
     /// Commits to pull / push for many repositories, from the last fetch (no network), for the repository menu.
@@ -3744,8 +3749,8 @@ impl Git {
     // ─────────────────────────────────────────────────────────
 
     // ───── IPC ────────────────────────────────────────────────────
-    /// The page's git:* channels (main/ipc.js FORWARDED, plus fetch / pull / push / clone that main.js
-    /// registers by hand to stream 'git:progress' { repo, op, line } to the calling window). name is the
+    /// The page's git:* channels (forwarded by prefix, plus fetch / pull / push / clone, which ipc.rs
+    /// routes by hand to stream 'git:progress' { repo, op, line } to the calling window). name is the
     /// channel ('git:info') or the bare method name ('info'); args are the page's arguments as they came.
     /// The group is "safe": a failure answers { ok: false, error } rather than an Err.
     pub async fn call(&self, name: &str, args: &[Value], window: &str) -> CallResult {
@@ -3809,7 +3814,7 @@ impl Git {
             "fetch" => self.fetch(a(0), progress(a(0).clone(), "fetch")).await,
             "pull" => self.pull(a(0), progress(a(0).clone(), "pull")).await,
             "push" => {
-                // main.js: { tags (strings), force, lease (a string or null) } from the page's options.
+                // { tags (strings), force, lease (a string or null) } from the page's options.
                 let o = a(1);
                 let opts = if truthy(o) {
                     PushOpts {
@@ -3823,7 +3828,7 @@ impl Git {
                 self.push(a(0), opts, progress(a(0).clone(), "push")).await
             }
             "clone" => {
-                // main.js destructures { url, parent, name } = {} from the first argument.
+                // { url, parent, name } = {} from the first argument.
                 let o = args.first();
                 if o.map(Value::is_null).unwrap_or(false) {
                     return Err("Cannot destructure property 'url' of 'object null' as it is null.".into());

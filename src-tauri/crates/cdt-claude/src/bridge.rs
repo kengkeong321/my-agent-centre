@@ -1,4 +1,4 @@
-//! Port of main/bridge.js. Approvals bridge: prompts raised by VS Code and terminal sessions, answered
+//! Approvals bridge: prompts raised by VS Code and terminal sessions, answered
 //! from this app.
 //!
 //! Claude Code's PermissionRequest hook of type "http" POSTs every permission prompt (plan approval,
@@ -231,7 +231,7 @@ impl Bridge {
         }
     }
 
-    /// As main/main.js builds it: the chats' approvals, and their sessions left to canUseTool.
+    /// As the app builds it: the chats' approvals, and their sessions left to canUseTool.
     pub fn for_chats(emitter: Emitter, user_dir: PathBuf, chats: &Chats, get_config: Arc<dyn Fn() -> Value + Send + Sync>, version: &str) -> Bridge {
         let c = chats.clone();
         Bridge::new(BridgeOpts { emitter, user_dir, approvals: chats.approvals(), has_session: Arc::new(move |s| c.has_session(s)), get_config, version: version.to_string() })

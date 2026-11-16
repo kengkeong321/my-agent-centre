@@ -34,7 +34,7 @@ test('fromSearch: the Agents window, with and without a session and folder', () 
   assert.equal(k.id, 'agents');
   assert.equal(k.session, 'cli|s1');
   assert.equal(k.project, 'D:\\work');
-  // main.js passes empty strings for a missing key / folder.
+  // The app passes empty strings for a missing key / folder.
   const e = WindowKind.fromSearch('?view=agents&session=&project=');
   assert.equal(e.id, 'agents');
   assert.equal(e.session, null);

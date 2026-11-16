@@ -1,6 +1,6 @@
-//! Port of main/search.js. Search: the engine behind the Search side view (Ctrl+Shift+F). Finds a
+//! Search: the engine behind the Search side view (Ctrl+Shift+F). Finds a
 //! query in every text file under a root folder and replaces matches on disk. One instance per window
-//! ([`SearchHub`], main.js searchFor), so a new search from a window cancels that window's previous
+//! ([`SearchHub`]), so a new search from a window cancels that window's previous
 //! one without touching another window's.
 //!
 //! The file list: inside a git repository, `git ls-files --cached --others --exclude-standard` (what
@@ -335,7 +335,7 @@ fn walk(dir: &str, pre: &str, skip: &HashSet<String>, inc: &Option<GlobMatcher>,
     }
 }
 
-// ───── Per-window hub (main.js searchFor) ────────────────────────────────────────────────────
+// ───── Per-window hub (searchFor) ────────────────────────────────────────────────────
 /// The Search side view, one engine per window: a new search cancels only that window's previous one.
 pub struct SearchHub {
     explorer: Arc<Explorer>,

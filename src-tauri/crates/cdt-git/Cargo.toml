@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# main/git.js, main/github-repos.js and main/avatars.js.
+# Git, GitHub repositories and avatars for the GitHub tab.
 [dependencies]
 cdt-core.workspace = true
 serde.workspace = true
@@ -17,7 +17,7 @@ trash.workspace = true
 chrono.workspace = true
 dunce.workspace = true
 futures-util.workspace = true
-# sha1 names the avatar cache files (the Electron build shares the folder) and the diff ids as main/git.js does.
+# sha1 names the avatar cache files (names already on disk stay valid) and the diff ids.
 sha1.workspace = true
 
 [dev-dependencies]

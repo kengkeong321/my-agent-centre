@@ -124,6 +124,10 @@ async fn status_map_on_a_scratch_repository() {
         })
     );
     assert_eq!(r["dirs"], json!({ "untracked dir": "U", "build": "I", "src": "M", "src/deep": "M" }));
+    // HEAD for the Explorer header's branch chip.
+    assert_eq!(r["branch"], "main");
+    assert_eq!(r["detached"], false);
+    assert_eq!(s(&r, "oid"), sh(&["rev-parse", "HEAD"]).trim());
 
     // Same answer as the porcelain v1 reading it replaces.
     let v1 = sh(&["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"]);
@@ -144,6 +148,35 @@ async fn status_map_on_a_scratch_repository() {
 
     // No index rewrite: status ran without optional locks, so nothing is left behind.
     assert!(!exists(&dir, ".git/index.lock"));
+}
+
+#[tokio::test]
+async fn status_map_names_a_detached_head() {
+    if !has_git() {
+        return;
+    }
+    let t = Tmp::new("cas-xgit-");
+    let dir = t.path().to_string();
+    let sh = |a: &[&str]| support::sh(&dir, a);
+    sh(&["init", "-q"]);
+    sh(&["config", "user.name", "Test"]);
+    sh(&["config", "user.email", "t@example.com"]);
+    sh(&["config", "commit.gpgsign", "false"]);
+    sh(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    // Before the first commit: the branch, no commit yet.
+    let unborn = git().status_map(&dir).await;
+    assert_eq!(unborn["branch"], "main");
+    assert_eq!(unborn["oid"], Value::Null);
+    write(&dir, "a.txt", "a
+");
+    sh(&["add", "-A"]);
+    sh(&["commit", "-qm", "a"]);
+    let head = sh(&["rev-parse", "HEAD"]).trim().to_string();
+    sh(&["checkout", "-q", "--detach", "HEAD"]);
+    let r = git().status_map(&dir).await;
+    assert_eq!(r["branch"], Value::Null);
+    assert_eq!(r["detached"], true);
+    assert_eq!(s(&r, "oid"), head);
 }
 
 #[tokio::test]

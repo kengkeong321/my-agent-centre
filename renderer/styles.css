@@ -1058,8 +1058,16 @@ body.github-window .editor { grid-column: 1 / -1; }
 .sr-undo .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The Explorer header shows the open folder's name, not a section title: it keeps the content colour and weight. */
 .ex-head { display: flex; align-items: center; height: 22px; padding: 0 4px 0 10px; flex-shrink: 0; color: var(--text); font-weight: 700; }
-.ex-root { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ex-tools { display: flex; opacity: 0; transition: opacity .12s; }
+.ex-root { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ex-branch {
+  display: inline-flex; align-items: center; gap: 3px; flex-shrink: 1; min-width: 0; max-width: 55%; height: 18px; padding: 0 5px; margin-left: 6px;
+  border: 1px solid var(--line); border-radius: 9px; background: transparent; color: var(--muted); cursor: pointer;
+  font: inherit; font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none;
+}
+.ex-branch:hover { color: var(--text); background: var(--surface-2); }
+.ex-branch svg { width: 12px; height: 12px; flex-shrink: 0; }
+.ex-branch-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ex-tools { display: flex; margin-left: auto; opacity: 0; transition: opacity .12s; }
 .ex-panel:hover .ex-tools, .ex-panel:focus-within .ex-tools { opacity: 1; }
 .ex-tools .icon-sm { width: 20px; height: 20px; }
 .ex-tools .icon-sm svg { width: 15px; height: 15px; }

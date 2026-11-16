@@ -1,4 +1,4 @@
-// Golden fixtures from the real JS (fixtures-gen/logic.js): RegExp construction and matching, the Search
+// Golden fixtures recorded from the former JavaScript implementation, kept as-is: RegExp construction and matching, the Search
 // query, record-facts probes, classify / clip / cut, sigOf / viewOf / previewOf / cleanReply, readonly
 // and the hub merge. Each section compares the Rust port with what node computed.
 use cdt_logic::classify::{clip, short_path};

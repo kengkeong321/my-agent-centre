@@ -1,4 +1,4 @@
-//! Port of main/avatars.js. Avatars: GitHub profile pictures for the GitHub tab, looked up by commit email
+//! Avatars: GitHub profile pictures for the GitHub tab, looked up by commit email
 //! the way GitHub Desktop does (no sign-in needed). The page's CSP allows only data: images, so pictures
 //! are fetched here and handed over as data: URLs. Pictures are cached on disk for a week; failures are
 //! remembered for an hour so an unknown email is not asked about on every redraw.
@@ -154,7 +154,7 @@ impl Avatars {
         p
     }
 
-    /// The page's channel git:avatars (main/ipc.js: Avatars.lookup). name: 'git:avatars' or 'avatars'.
+    /// The page's channel git:avatars (Avatars.lookup). name: 'git:avatars' or 'avatars'.
     pub async fn call(&self, name: &str, args: &[Value], _window: &str) -> CallResult {
         match name.strip_prefix("git:").unwrap_or(name) {
             "avatars" | "lookup" => Ok(self.lookup(args.first().unwrap_or(&NULL)).await),

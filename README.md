@@ -52,21 +52,20 @@ The setup is not code-signed, so the first time Windows SmartScreen asks for con
 
 ## Option 2: run from source
 
-You need [Node.js](https://nodejs.org) 22 or newer (the release build uses 22) and Git.
+You need [Node.js](https://nodejs.org) 22 or newer, the [Rust](https://rustup.rs) toolchain (MSVC), the
+Tauri CLI (`cargo install tauri-cli --version "^2"`) and Git. npm only supplies the page's libraries (Monaco,
+xterm.js, three.js); the app itself is Rust.
 
 ```powershell
 git clone https://github.com/kengkeong321/my-agent-centre.git
 cd my-agent-centre
 npm install
-npm start
+cd src-tauri
+cargo tauri dev
 ```
 
-To build your own: `npm run dist` writes the installer `dist\ClaudeDevTool-Setup.exe`, and
-`npm run dist:portable` writes a single portable `dist\ClaudeDevTool.exe` (no installer, keep it anywhere).
-The portable exe never updates itself; releases ship only the installer.
-
-If you start it from a Claude Code terminal and the window does not open, clear `ELECTRON_RUN_AS_NODE`
-first (the VS Code extension sets it): `Remove-Item Env:ELECTRON_RUN_AS_NODE` in PowerShell.
+To build your own installer: `cargo tauri build --bundles nsis` in `src-tauri` writes it under
+`src-tauri\target\release\bundle\nsis\`.
 
 ## Requirements
 
@@ -78,13 +77,13 @@ login or API key. Sessions from the last 12 hours appear automatically. Its netw
 
 - VS Code's update service (`update.code.visualstudio.com`), plus the download of a new VS Code setup.
 - The Visual Studio Marketplace, for the Claude extension's latest version.
-- The app's own update check, to the releases repository on GitHub (installed copies only; not the
-  portable exe or `npm start`).
+- The app's own update check, to the releases repository on GitHub (installed copies only; not
+  `cargo tauri dev`).
 - The GitHub tab: the GitHub REST API (`api.github.com`, with the token Git Credential Manager already
   holds) for your repositories and publishing, and GitHub avatars (`avatars.githubusercontent.com`).
 - Git fetch, pull, push and clone, when you run them from the GitHub tab.
-- Chats started in this app, through the Claude Agent SDK (the same `claude` login Claude Code uses), and the
-  plan-usage meter in the title bar, which asks that SDK for `/usage` once a minute.
+- Chats started in this app, through the `claude.exe` the Claude VS Code extension ships (the same `claude`
+  login Claude Code uses), and the plan-usage meter in the title bar, which asks it for `/usage` once a minute.
 
 The approvals bridge listens on `127.0.0.1` only and makes no outside calls.
 
@@ -146,20 +145,23 @@ badge, and pin two project folders:
 ## Making a release (owner)
 
 Push to `main`. Every push (except one that changes only `*.md` or `docs/`), or a manual run of the
-workflow, makes GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) build the
-installer and publish `ClaudeDevTool-Setup.exe` with `latest.yml` as a release in the public
-[my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases) repository. Tags do
-not trigger it.
+workflow, makes GitHub Actions ([.github/workflows/release-tauri.yml](.github/workflows/release-tauri.yml))
+build the installer and publish `ClaudeDevTool-Setup.exe`, its `.sig` and the `latest.json` update feed as a
+release in the public [my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases)
+repository. Tags do not trigger it.
 
-The version is major.minor from [package.json](package.json) plus the next free patch number in the
-releases repository, so 2.1 publishes 2.1.0, 2.1.1, 2.1.2, and so on. Nothing is committed back. Edit
-major.minor in package.json by hand for a bigger release. The workflow needs the `RELEASES_TOKEN` secret.
+The version is major.minor from [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json) plus the next free
+patch number in the releases repository, so 3.0 publishes 3.0.0, 3.0.1, 3.0.2, and so on. Nothing is
+committed back. Edit major.minor there by hand for a bigger release. The workflow needs the `RELEASES_TOKEN`,
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets.
 
 ## Layout
 
 ```text
-main/       Electron main: watcher.js (transcript tailing + activity pane data), interpret.js, classify.js, folders.js,
-            updates.js (Claude extension updates), vscode.js (VS Code detection and update)
+src-tauri/  the app (Rust, Tauri 2): src/ (windows, IPC table, event hub, updater) and crates/cdt-* (logic, git,
+            files, processes, Claude chats and approvals)
 renderer/   index.html, styles.css, office.js + office-room.js + office-life.js (the 3D office, Three.js), markdown.js, app.js
-scripts/    make-icon.py (regenerates build/icon.png from build/icon-source.jpg; needs Python, Pillow, numpy)
+scripts/    stage-web.js (builds src-tauri/web from renderer/ and the window.stage API in stage-api.js and
+            stage-tauri-runtime.js), release-feeds.js (writes the update feeds), make-icon.py (regenerates
+            build/icon.png from build/icon-source.jpg; needs Python, Pillow, numpy)
 ```

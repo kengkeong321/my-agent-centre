@@ -1,8 +1,8 @@
 // File types and sizes: one extension -> MIME type map, the image types shown as pictures, and one size
 // format. Pure strings (no fs, no path module), so the same file serves the page (a classic <script> that
-// sets window.FileTypes), the main process and the tests (require, module.exports).
+// sets window.FileTypes) and the tests (require, module.exports).
 //
-// main/claude.js keeps INLINE_IMAGE apart on purpose: it is the set the Claude API accepts inline, not a
+// The Rust claude module (cdt-claude) keeps INLINE_IMAGE apart on purpose: it is the set the Claude API accepts inline, not a
 // file-type rule.
 (function (root, factory) {
   const api = factory();

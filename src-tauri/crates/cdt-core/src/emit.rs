@@ -1,5 +1,5 @@
-//! Port of the EventEmitter side of main/*.js. A module emits its own event names exactly as the JS
-//! module did ('event', 'changed', 'data', …); the app maps them to page channels (main/lifecycle.js).
+//! Module events. A module emits its own event names ('event', 'changed', 'data', …); the app maps
+//! them to page channels (app.rs).
 //! `emit_to` is for events that belong to one window (a terminal's output goes to its owner only);
 //! the window is named by its label.
 use serde_json::Value;

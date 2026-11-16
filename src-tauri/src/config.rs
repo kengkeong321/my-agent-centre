@@ -1,4 +1,4 @@
-// Port of main/config.js: the bundled config.json is the defaults; <userData>/config.json (copied from
+// The bundled config.json is the defaults; <userData>/config.json (copied from
 // the defaults the first time) is laid over it. Objects merge key by key; arrays and scalars replace.
 use serde_json::{Map, Value};
 use std::path::PathBuf;

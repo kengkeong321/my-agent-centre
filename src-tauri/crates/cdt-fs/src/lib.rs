@@ -1,4 +1,4 @@
-//! Files and folders of the main process: the transcript watcher (main/watcher.js), the folder picker
+//! Files and folders of the main process: the transcript watcher (watcher.rs), the folder picker
 //! and quick list (folders.js), the Explorer's tree / editor I/O (explorer.js), the Search side view's
 //! engine (search.js), chat attachments (attachments.js), the send queue (send-queue.js) and the
 //! defined agent types (defined-agents.js). One Rust module per JS module.
@@ -28,10 +28,10 @@ pub type GetConfig = Arc<dyn Fn() -> Value + Send + Sync>;
 pub type ValidateFn = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 
 /// The native folder dialog: (window label, default path) -> the chosen folder, None when canceled.
-/// Title 'Choose a project folder to watch', openDirectory (main/folders.js pick).
+/// Title 'Choose a project folder to watch', openDirectory (folders.rs pick).
 pub type PickFn = Arc<dyn Fn(String, Option<String>) -> BoxFut<'static, Option<String>> + Send + Sync>;
 
-/// Electron's `shell`, done by the app (tauri-plugin-opener).
+/// The OS shell (open / reveal / trash), done by the app (tauri-plugin-opener).
 pub trait Shell: Send + Sync {
     /// shell.openPath: the folder or file in its default app.
     fn open_path(&self, path: &str);
@@ -51,7 +51,7 @@ impl Shell for NoShell {
     fn show_item_in_folder(&self, _: &str) {}
 }
 
-/// git's output as main/git.js run() answers it.
+/// git's output as Git::run answers it.
 #[derive(Debug, Clone, Default)]
 pub struct GitRun {
     pub code: i32,
@@ -60,7 +60,7 @@ pub struct GitRun {
     pub too_big: bool,
 }
 
-/// The two Git (main/git.js) calls the Explorer and Search make. The app hands in its shared Git.
+/// The two Git (cdt-git) calls the Explorer and Search make. The app hands in its shared Git.
 pub trait GitPort: Send + Sync {
     /// Git.statusMap(path): { ok, repo, files, dirs, reason }.
     fn status_map<'a>(&'a self, path: &'a str) -> BoxFut<'a, Value>;
@@ -74,7 +74,7 @@ pub(crate) fn unknown(ch: &str) -> String {
 }
 
 // ───── cdt-git ────────────────────────────────────────────────────
-/// The app's shared Git (main/git.js port) answers the Explorer's badges and Search's file list.
+/// The app's shared Git (cdt-git) answers the Explorer's badges and Search's file list.
 impl GitPort for cdt_git::Git {
     fn status_map<'a>(&'a self, path: &'a str) -> BoxFut<'a, Value> {
         Box::pin(cdt_git::Git::status_map(self, path))

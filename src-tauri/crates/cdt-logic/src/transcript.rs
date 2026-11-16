@@ -1,4 +1,4 @@
-//! Port of main/transcript.js: a session transcript as the activity pane shows it: JSONL bytes in,
+//! A session transcript as the activity pane shows it: JSONL bytes in,
 //! items, plans and SQL out. Pure: no fs. The watcher feeds each file's new bytes as it grows; tests
 //! feed fixtures.
 //!

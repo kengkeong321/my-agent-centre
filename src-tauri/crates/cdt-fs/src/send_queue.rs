@@ -1,7 +1,7 @@
-//! Port of main/send-queue.js. Messages sent while another process (a terminal, another app) is busy
+//! Messages sent while another process (a terminal, another app) is busy
 //! in a session. This app cannot reach that process, so a message waits here and goes out when that
 //! run's turn really ends: the main agent's end_turn or an interrupt, with no background task still
-//! running, the rule main/notify.js uses. A tool that is merely quiet is not a turn end, so a slow
+//! running, the rule notify.rs (cdt-proc) uses. A tool that is merely quiet is not a turn end, so a slow
 //! build never starts a second process. Only send_now() sends with the turn still open, because the
 //! user asked for it.
 //!

@@ -1,7 +1,6 @@
-//! The Claude side of the main process: chats through claude.exe (main/claude.js on top of the SDK's
-//! stdio protocol, claude_stream), permission prompts (main/approvals.js) and the hook bridge
-//! (main/bridge.js), the usage meter (main/usage.js), the Claude extension updater (main/updates.js) and
-//! VS Code itself (main/vscode.js).
+//! The Claude side of the main process: chats through claude.exe (claude, on top of the SDK's stdio
+//! protocol, claude_stream), permission prompts (approvals) and the hook bridge (bridge), the usage
+//! meter (usage), the Claude extension updater (updates) and VS Code itself (vscode).
 pub mod approvals;
 pub mod bridge;
 pub mod claude;

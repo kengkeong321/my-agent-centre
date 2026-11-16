@@ -1,4 +1,4 @@
-//! Pure logic of the main process, ported 1:1 from main/classify.js, record-facts.js, interpret.js,
+//! Pure logic of the main process, ported 1:1 from the former classify.js, record-facts.js, interpret.js,
 //! readonly.js, transcript.js and the parts of renderer/lib/session-model.js and search-query.js the main
 //! process requires. No I/O beyond what the JS does (none). `js` and `jsregex` carry the JavaScript
 //! semantics (UTF-16 lengths, JSON.stringify, RegExp) the outputs depend on.

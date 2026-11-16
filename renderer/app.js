@@ -523,7 +523,7 @@
       { label: 'Browse…', run: async () => { const v = await window.stage.folders.pick(S.project); if (v && v.ok) pick(v.path); } },
     ], { cls: 'gh-m agents-folder-menu' });
   }
-  // The Agents view lives in its own window (main/main.js openAgentsWindow), on the selected session.
+  // The Agents view lives in its own window (opened by windows.rs), on the selected session.
   // It is sent this window's folder too, so it shows the folder the user is working in.
   // Current-folder precedence: project filter → explorerRoot(); since the filter is checked first this
   // is effectively project → selected session → C.newFor, the same order as vsFolder.
@@ -648,7 +648,7 @@
     }))));
   }
 
-  let ghWinOpen = false; // the GitHub window is open (main/main.js sends github:state)
+  let ghWinOpen = false; // the GitHub window is open (the app sends github:state)
   function renderActbar(side, dock) {
     for (const b of $('#actbar').querySelectorAll('.act[data-view]')) {
       const id = b.dataset.view;
@@ -1054,7 +1054,7 @@
 
   // ───── Approvals bridge ────────────────────────────────────────────────────
   // Prompts from VS Code and terminal sessions reach this app through a Claude Code hook
-  // (main/bridge.js). They are ordinary asks with p.bridge set and p.host naming where they came from;
+  // (bridge.rs). They are ordinary asks with p.bridge set and p.host naming where they came from;
   // the host keeps showing its own prompt too, and the first answer wins. B.status mirrors the bridge.
   const B = { status: null, alerted: null };
   const HOST_LABEL = { vscode: 'VS Code', cli: 'the terminal', sdk: 'another app', other: 'another app' };
@@ -1308,7 +1308,7 @@
   }
 
   // This main window shows the session itself when it can (same folder, or "All projects"); otherwise
-  // main.js brings up the window already on it, or opens one (window:showSession).
+  // the app brings up the window already on it, or opens one (window:showSession).
   async function showSessionWindow(s) {
     if (!A.solo && (!S.project || !s.project || normPath(s.project) === normPath(S.project))) {
       select(s.key);
@@ -1773,7 +1773,7 @@
   }
 
   // ── Live reply: text and thinking stream in token by token from the SDK for chats this app runs
-  // (main/claude.js, includePartialMessages). A streamed block shows under the last message until the
+  // (claude.rs, includePartialMessages). A streamed block shows under the last message until the
   // transcript has the finished block, then the transcript's copy replaces it.
   // How a stream event grows ST and when its blocks go: lib/chat-rules.js (applyStream, pruneStream).
   const ST = new Map(); // sessionId -> [{ id, final, at, blocks: Map(index -> { kind, text }) }]
@@ -2020,7 +2020,7 @@
   // How sending behaves for a target: 'app' — this app runs the chat, or the session is idle, so the
   // message goes through the SDK; 'vscode' — VS Code is busy in it, so the message is handed to VS Code;
   // 'queue' — a terminal or another app is mid-turn and nothing can reach that process, so the message
-  // waits for the turn to end (main/send-queue.js); 'locked' — something is busy in a folderless session.
+  // waits for the turn to end (send_queue.rs); 'locked' — something is busy in a folderless session.
   function composeMode(t) { return SessionModel.composeMode(sm(Date.now()), t, !!(t && t.s && liveChat(t))); }
 
   function composerUi() {
@@ -2390,7 +2390,7 @@
   }
 
   // ── Queued messages: waiting for another process's turn to end. The main process owns them and tells
-  // every window when they change (main/send-queue.js); this draws the current session's.
+  // every window when they change (send_queue.rs); this draws the current session's.
   const queuedFor = (sessionId) => C.queued.filter((q) => q.sessionId === sessionId);
 
   function onQueue(list) {
@@ -2485,7 +2485,7 @@
   }
 
   // A sent message ends with "Attached files:" and one "- path (type, size)" line per file (see
-  // messageContent in main/claude.js); the bubble shows those as chips that open the file's folder.
+  // messageContent in claude.rs); the bubble shows those as chips that open the file's folder.
   function userBubble(text) {
     const m = /\n\nAttached files:\n((?:- .+(?:\n|$))+)$/.exec(text);
     if (!m) return el('div', { class: 'msg user', text });
@@ -2530,14 +2530,14 @@
   }
 
   // ───── Updates: Claude extension and VS Code ────────────────────────────────────────────────────
-  // Two watchers in the main process. main/updates.js compares the Marketplace's newest Claude extension
-  // with the newest installed one and upgrades through VS Code's CLI. main/vscode.js asks VS Code's update
+  // Two watchers in the main process. updates.rs compares the Marketplace's newest Claude extension
+  // with the newest installed one and upgrades through VS Code's CLI. vscode.rs asks VS Code's update
   // service about VS Code itself, downloads and installs a new one beside the running copy (by itself when
   // Settings allow it) and restarts VS Code only when asked. Either lights the dot in the activity bar;
   // both show as cards in the Updates pop-up.
   const U = { status: null, log: null };
   const V = { status: null, card: null };
-  const AU = { status: null, card: null }; // this app itself (main/selfupdate.js)
+  const AU = { status: null, card: null }; // this app itself (selfupdate.rs)
   const KIND_LABEL = { user: 'user setup', system: 'system setup', archive: 'zip' };
 
   function renderUpdateBadge() {
@@ -2809,7 +2809,7 @@
   }
 
   const listsFor = (t) => (t && C.lists.get(normPath(t.cwd))) || { models: [], commands: [] };
-  // A chat's or a folder's command list changed (new skill, plugin, MCP prompt, Claude update): main/claude.js.
+  // A chat's or a folder's command list changed (new skill, plugin, MCP prompt, Claude update): claude.rs.
   function onCommandsEvent(ev) {
     const cwd = ev.cwd || (C.chats.get(ev.chatId) || {}).cwd;
     if (!cwd || !Array.isArray(ev.commands)) return;
@@ -3336,7 +3336,7 @@
   // ───── Pop-up commands ────────────────────────────────────────────────────
   // Commands that open a dialog in VS Code (/usage, /mcp, /context, …) open a pop-up here too, filled
   // from the CLI's control calls: the session's live chat when this app runs one, otherwise a probe CLI
-  // for the folder (see Chats.control in main/claude.js).
+  // for the folder (see Chats.control in claude.rs).
   const TERMINAL_ONLY = new Set(['config', 'settings', 'login', 'logout', 'resume', 'continue', 'plugin', 'plugins', 'doctor', 'ide', 'terminal-setup', 'vim', 'theme', 'exit', 'quit', 'upgrade', 'install-github-app', 'bug', 'feedback', 'release-notes', 'privacy-settings', 'output-style', 'statusline', 'keybindings', 'rewind', 'export', 'tasks', 'bashes', 'remote-control', 'teleport', 'desktop', 'mobile']);
   const POPUP_CMDS = {
     usage: { kind: 'usage', title: 'Usage', desc: 'Plan limits and this session’s cost' },
@@ -3660,6 +3660,12 @@
     live: false, poll: null, devTimer: null, devicesStale: false,
   };
   const FLUTTER_LOG_MAX = 200000;
+  // A buffer trims back to FLUTTER_LOG_MAX only after it overruns by this much, so a busy run
+  // rewrites the whole log box once per 50k characters instead of on every chunk.
+  const FLUTTER_LOG_SLACK = 50000;
+  // Output waiting for the visible log box. It is written once per frame, not once per chunk.
+  // reset: the box must be redrawn from the channel's buffer (it was trimmed, or the shown channel changed).
+  const FL_DOM = { lk: null, text: '', reset: false, raf: 0 };
   const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
   const logKey = (k, channel) => `${k}|${channel || 'run'}`;
 
@@ -3840,6 +3846,7 @@
   function showLog() {
     const u = F.ui;
     u.log.textContent = F.logs.get(logKey(u.k, F.view)) || '';
+    logDrawn(logKey(u.k, F.view));
     u.log.dataset.empty = F.view === 'logs' ? 'Device logs appear here. Pick a device and press Logs.' : 'Flutter output appears here. Pick a device, then Clean + pub get or Run.';
     u.log.scrollTop = u.log.scrollHeight;
     for (const b of u.views.children) toggle(b, 'on', b.dataset.v === F.view);
@@ -3907,7 +3914,7 @@
       el('button', { 'data-v': 'run', onclick: () => setView('run') }, 'Run output'),
       el('button', { 'data-v': 'logs', onclick: () => setView('logs') }, 'Device logs'));
     u.pill = el('span', { class: 'pill', 'aria-live': 'polite' });
-    u.clear = btn('', 'Clear', 'Clear this output', () => { F.logs.set(logKey(u.k, F.view), ''); u.log.textContent = ''; });
+    u.clear = btn('', 'Clear', 'Clear this output', () => { F.logs.set(logKey(u.k, F.view), ''); u.log.textContent = ''; logDrawn(logKey(u.k, F.view)); });
     $('#flutterBar').replaceChildren(u.folder, u.proj, u.device, u.refresh, u.mirror, u.sound, el('span', { class: 'sep' }), u.clean, u.run,
       u.reload, u.restart, u.stop, u.logsBtn, u.pill, el('span', { class: 'grow' }), u.views, u.clear);
     u.device.addEventListener('change', updateFlutter);
@@ -4025,14 +4032,37 @@
     const lk = logKey(k, channel);
     text = String(text).replace(ANSI, '');
     let all = (F.logs.get(lk) || '') + text;
-    const cut = all.length > FLUTTER_LOG_MAX;
+    const cut = all.length > FLUTTER_LOG_MAX + FLUTTER_LOG_SLACK;
     if (cut) all = all.slice(all.length - FLUTTER_LOG_MAX);
     F.logs.set(lk, all);
     const u = F.ui;
     if (!u || u.k !== k || F.view !== channel) return;
+    const d = FL_DOM;
+    if (d.lk !== lk) { d.lk = lk; d.text = ''; d.reset = true; }
+    // A hidden window gets no frames, so a long backlog becomes one redraw from the buffer.
+    if (cut || d.text.length > FLUTTER_LOG_MAX) { d.text = ''; d.reset = true; } else if (!d.reset) d.text += text;
+    if (!d.raf) d.raf = requestAnimationFrame(flushLog);
+  }
+
+  // Writes the frame's waiting output into the log box: one append and one layout read per frame.
+  function flushLog() {
+    const d = FL_DOM;
+    d.raf = 0;
+    const { lk, text, reset } = d;
+    d.text = '';
+    d.reset = false;
+    const u = F.ui;
+    if (!u || lk !== logKey(u.k, F.view) || (!reset && !text)) return;
     const atBottom = u.log.scrollHeight - u.log.scrollTop - u.log.clientHeight < 40;
-    if (cut) u.log.textContent = all; else u.log.append(text);
+    if (reset) u.log.textContent = F.logs.get(lk) || ''; else u.log.append(text);
     if (atBottom) u.log.scrollTop = u.log.scrollHeight;
+  }
+
+  // The log box was just drawn from the buffer (channel switch, Clear): drop output already in it.
+  function logDrawn(lk) {
+    FL_DOM.lk = lk;
+    FL_DOM.text = '';
+    FL_DOM.reset = false;
   }
 
   function onFlutterState({ cwd, channel, running, code }) {
@@ -4081,7 +4111,7 @@
   // or the open project folder when it has no session)
   // the way VS Code does: folders first, listed when expanded, git status letters and colours, a
   // context menu, inline New File / New Folder / Rename, Delete to the Recycle Bin, and live refresh
-  // from the watcher in main/explorer.js. Nodes are keyed by normPath so a path from the watcher, from
+  // from the watcher in explorer.rs. Nodes are keyed by normPath so a path from the watcher, from
   // git and from a listing all meet.
   const X = {
     raw: null, // the folder as the session names it
@@ -4089,7 +4119,7 @@
     nodes: new Map(), // normPath -> { path, name, entries: [...] | null, loading, error }
     expanded: new Set(), // normPath of open folders, remembered per root
     selected: null, // normPath of the highlighted row
-    git: { files: {}, dirs: {}, repo: null, busy: false, again: false, timer: null },
+    git: { files: {}, dirs: {}, repo: null, head: null, busy: false, again: false, timer: null }, // head: { branch, detached, oid } for the branch chip
     edit: null, // { kind: 'create', parent, parentPath, dir } | { kind: 'rename', key, path, name }
     error: null, // why the root could not be listed
     lost: null, // why live refresh is off
@@ -4138,7 +4168,7 @@
     X.edit = null;
     X.error = null;
     X.lost = null;
-    X.git = { ...X.git, files: {}, dirs: {}, repo: null };
+    X.git = { ...X.git, files: {}, dirs: {}, repo: null, head: null };
     X.ver++;
     if (!raw) { window.stage.explorer.unwatch(); return; }
     loadRoot(raw);
@@ -4239,6 +4269,7 @@
     const head = $('#exRoot');
     setText(head, has ? baseName(X.raw).toUpperCase() : 'No folder open');
     head.title = X.raw || '';
+    exRenderBranch(has);
     const note = panel.querySelector('.ex-note');
     if (note) { const t = X.lost ? `Live refresh is off (${X.lost}). Use Refresh.` : ''; setText(note, t); if (note.hidden !== !t) note.hidden = !t; }
     if (!has) { tree.replaceChildren(); return; }
@@ -4252,6 +4283,19 @@
         if (X.edit.kind === 'rename') { const dot = X.edit.name.lastIndexOf('.'); inp.setSelectionRange(0, dot > 0 ? dot : X.edit.name.length); }
       }
     }
+  }
+
+  // The header's branch chip: the folder's repository's current branch (a detached HEAD shows its
+  // commit); hidden outside a repository. Click: the GitHub window's branch menu (github.js ghBranchMenuAt).
+  // It follows HEAD through refreshGit, which the watcher runs when .git/HEAD moves.
+  function exRenderBranch(has) {
+    const btn = $('#exBranch');
+    const h = has && X.git.repo ? X.git.head : null;
+    const name = !h ? '' : h.branch || (h.oid ? h.oid.slice(0, 7) : '');
+    if (btn.hidden !== !name) btn.hidden = !name;
+    if (!name) return;
+    setText($('#exBranchName'), name);
+    btn.title = h.branch ? `Branch: ${h.branch} (switch branch…)` : `Detached HEAD at ${name} (switch branch…)`;
   }
 
   function makeExRow(r) {
@@ -4493,6 +4537,7 @@
       X.git.files = r.files || {};
       X.git.dirs = r.dirs || {};
       X.git.repo = r.repo || null;
+      X.git.head = r.repo ? { branch: r.branch || null, detached: !!r.detached, oid: r.oid || null } : null;
       X.ver++;
       $('#tabs').dataset.sig = '';
       dirty();
@@ -4522,6 +4567,11 @@
     $('#exNewFile').addEventListener('click', () => exBeginCreate(exSelDir(), false));
     $('#exNewFolder').addEventListener('click', () => exBeginCreate(exSelDir(), true));
     $('#exRefresh').addEventListener('click', exRefresh);
+    $('#exBranch').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (document.querySelector('.gh-drop[data-for="exBranch"]')) { closeCtx(); return; } // a second click closes it
+      GHT.ghBranchMenuAt(X.git.repo, e.currentTarget);
+    });
     $('#exCollapse').addEventListener('click', () => { X.expanded = new Set(); saveExpanded(); X.ver++; dirty(); });
     $('#exPick').addEventListener('click', (e) => { e.stopPropagation(); showChatTab(); openSessionsMenu(); });
     tree.addEventListener('keydown', exKeydown);
@@ -4533,7 +4583,7 @@
   // ───── Search: find and replace across the folder's files ────────────────────────────────────
   // The Search side view (Ctrl+Shift+F, Ctrl+Shift+H with Replace open), as VS Code's: a query with
   // Match Case / Whole Word / Regex, files to include / exclude, and results grouped by file. The
-  // search runs in the main process (main/search.js) over the Explorer's folder; a newer search cancels
+  // search runs in the main process (search.rs) over the Explorer's folder; a newer search cancels
   // the older one there, and an answer to an older request is dropped here. Matching and replacing
   // share renderer/lib/search-query.js with main, so the preview shows exactly what Replace writes.
   const Q = {
@@ -5613,7 +5663,7 @@
 
   // ───── Terminal: shells in the bottom panel ────────────────────────────────────────────────────
   // VS Code's integrated terminal: each terminal is a group of one or more panes side by side (split),
-  // each pane a real shell on a pseudo-terminal in the main process (main/terminal.js) drawn by xterm.js.
+  // each pane a real shell on a pseudo-terminal in the main process (terminal.rs) drawn by xterm.js.
   // The list on the right switches terminals; the panel title bar has New, Split and Kill. Shells live
   // as long as this page: collapsing the panel keeps them, closing the Terminal tab kills them all.
   const XTERM_BASE = new URL('../node_modules/@xterm/', location.href).href;
@@ -6172,7 +6222,7 @@
     list.replaceChildren(el('div', { class: 'small muted menu-note', text: 'Loading…' }));
     S.known = await window.stage.folders.known();
     const kindLabel = { recent: 'recent', repo: 'config', claude: 'has sessions' };
-    // Each row has a × that removes the folder from this list (main/folders.js hide). Config repos and
+    // Each row has a × that removes the folder from this list (folders.rs hide). Config repos and
     // transcripts stay as they are; pasting or choosing the folder again puts it back.
     const remove = async (e, k, row) => {
       e.stopPropagation();
@@ -6523,8 +6573,8 @@
   // editor (bindShortcuts; Monaco owns the keys while it has focus) both run these entries, so a key does
   // the same thing wherever focus is. Matching rules: lib/shortcuts.js. inTerm: the key also works while a
   // terminal has focus (every other key belongs to its shell). when(ctx): the shortcut applies now; when it
-  // does not, the key goes on as if unbound. Ctrl+W, Ctrl+T, Ctrl+1…9 and Ctrl +/−/0 are taken by the main
-  // process before the page sees them (main/main.js, before-input-event) and arrive as stage:key / stage:zoom.
+  // does not, the key goes on as if unbound. Ctrl+W, Ctrl+T, Ctrl+1…9 and Ctrl +/−/0 are taken by the shim
+  // (stage-tauri.js) before the page's own handlers see them and arrive as stage:key / stage:zoom.
   const SHORTCUTS = [
     { keys: 'Ctrl+`', inTerm: true, run: () => termToggle() }, // show or hide the terminal
     { keys: 'Ctrl+Shift+`', inTerm: true, run: () => termNew() },
@@ -6614,7 +6664,7 @@
     });
     setText($('#projectLabel'), S.project ? baseName(S.project) : 'All projects');
     showTitle('project');
-    if (K.reportsProject) window.stage.window.setProject(S.project); // main.js finds the window already on a folder
+    if (K.reportsProject) window.stage.window.setProject(S.project); // the app finds the window already on a folder
     renderSources();
     // Approvals bridge: current state, and the first-run offer's buttons.
     $('#btnBridgeOn').onclick = () => setBridge(true);
@@ -6669,7 +6719,7 @@
   }
 
   // ───── Title-bar usage meter ────────────────────────────────────────────────────
-  // Rows come from main/usage.js (5H, Week, then each per-model week such as Fable), pushed on every poll.
+  // Rows come from usage.rs (5H, Week, then each per-model week such as Fable), pushed on every poll.
   const UM = { state: null };
   function renderUsage(st) {
     UM.state = st || null;
@@ -6711,7 +6761,7 @@
   // ─────────────────────────────────────────────────────────
 
   // ───── Title-bar MCP meter ────────────────────────────────────────────────────
-  // Live MCP server processes of every Claude session on this computer (main/mcp-live.js), rescanned every
+  // Live MCP server processes of every Claude session on this computer (mcp_live.rs), rescanned every
   // 20 seconds and on focus. Click lists them by session with a Stop button per server.
   const MM = { state: null };
   function renderMcpLive(st) {
@@ -6824,7 +6874,7 @@
     firstSession() { const x = visibleSessions(Date.now())[0]; return x && x.s.key; },
     openFile, closeFileTab, saveDoc, key: keyCommand, startNewIn, closeNewTab,
     // The Flutter project tabs: state() takes an event as main would send it.
-    flutter: { state: onFlutterState, output: appendLog, tabs: () => [...F.tabs.keys()], close: flutterTabClose, pick: flutterPickFolder, selected: () => (F.ui ? F.ui.k : null), log: () => (F.ui ? F.ui.log.textContent : '') },
+    flutter: { state: onFlutterState, output: appendLog, tabs: () => [...F.tabs.keys()], close: flutterTabClose, pick: flutterPickFolder, selected: () => (F.ui ? F.ui.k : null), log: () => { if (FL_DOM.raf) { cancelAnimationFrame(FL_DOM.raf); flushLog(); } return F.ui ? F.ui.log.textContent : ''; } },
     explorer: {
       root: () => X.root, expand: (p) => exToggle(p, true), reveal: exReveal, menu: (p) => exMenuAt(p), beginRename: (p) => exBeginRenameAt(p), beginCreate: (p, dir) => exBeginCreate(p, !!dir),
       rows: () => exRows().filter((r) => !r.edit).map((r) => ({ name: r.name, depth: r.depth, dir: r.dir, git: r.git })),

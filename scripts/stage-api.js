@@ -1,16 +1,17 @@
-// The only bridge between the page and the main process.
-const { contextBridge, ipcRenderer, webUtils } = require('electron');
+// window.stage: the only bridge between the page and the Rust side. scripts/stage-web.js wraps this file
+// into renderer/stage-tauri.js, where stageHost (scripts/stage-tauri-runtime.js) supplies ipc and pathOf.
+const { ipc, pathOf } = stageHost;
 
-const call = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
+const call = (ch) => (...args) => ipc.invoke(ch, ...args);
 const on = (ch) => (cb) => {
   const h = (_e, v) => cb(v);
-  ipcRenderer.on(ch, h);
-  return () => ipcRenderer.removeListener(ch, h);
+  ipc.on(ch, h);
+  return () => ipc.removeListener(ch, h);
 };
 
-// The channels main/ipc.js forwards straight to a module method, by channel prefix: each name becomes
-// window.stage.<namespace>.<name> calling '<prefix>:<name>'. The sandboxed preload cannot require
-// ipc.js, so its FORWARDED is repeated here; test/ipc.test.js fails when the two lists differ.
+// The channels src-tauri/src/ipc.rs forwards straight to a module method, by channel prefix: each name
+// becomes window.stage.<namespace>.<name> calling '<prefix>:<name>'. test/ipc-tauri.test.js fails when
+// the Rust side routes none of them.
 const FORWARDED = {
   git: ['top', 'info', 'aheadBehind', 'diff', 'fileAt', 'log', 'commitFiles', 'branches', 'stashList', 'stashFiles',
     'commit', 'discard', 'ignore', 'markResolved', 'abort', 'checkout', 'createBranch', 'renameBranch',
@@ -27,17 +28,17 @@ const FORWARDED = {
 };
 const calls = (prefix) => Object.fromEntries(FORWARDED[prefix].map((name) => [name, call(`${prefix}:${name}`)]));
 
-contextBridge.exposeInMainWorld('stage', {
+window.stage = {
   init: call('init'),
   onEvents(cb) {
     const h = (_e, evs) => cb(evs);
-    ipcRenderer.on('stage:events', h);
-    return () => ipcRenderer.removeListener('stage:events', h);
+    ipc.on('stage:events', h);
+    return () => ipc.removeListener('stage:events', h);
   },
   onZoom(cb) {
     const h = (_e, dir) => cb(dir);
-    ipcRenderer.on('stage:zoom', h);
-    return () => ipcRenderer.removeListener('stage:zoom', h);
+    ipc.on('stage:zoom', h);
+    return () => ipc.removeListener('stage:zoom', h);
   },
   zoomPage: call('page:zoom'),
   onFocusSession: on('stage:focus-session'),
@@ -53,11 +54,11 @@ contextBridge.exposeInMainWorld('stage', {
     defined: call('agents:defined'),
     onShow: on('agents:show'),
   },
-  // The GitHub window, and the repository menu's account / repository lists (main/github-repos.js).
+  // The GitHub window, and the repository menu's account / repository lists.
   github: {
     open: call('github:open'),
     ...calls('github'), // accounts, repos, localMap, user, pulls, checks, orgs
-    publish: call('github:publish'), // streams push progress as git:progress, so main.js registers it by hand
+    publish: call('github:publish'), // streams push progress as git:progress, so ipc.rs routes it by hand
     onShow: on('github:show'),
     isOpen: call('github:isOpen'), // is the GitHub window open (the activity bar marks its icon)
     onState: on('github:state'),
@@ -73,7 +74,7 @@ contextBridge.exposeInMainWorld('stage', {
     unhide: call('folders:unhide'),
     open: call('folders:open'),
   },
-  // A folder chosen in the title-bar picker opens in its own window (main.js "Folder windows").
+  // A folder chosen in the title-bar picker opens in its own window.
   window: {
     openFolder: call('window:openFolder'),
     showSession: call('window:showSession'),
@@ -84,7 +85,7 @@ contextBridge.exposeInMainWorld('stage', {
     runtime: call('chat:runtime'),
     lists: call('chat:lists'),
     send: call('chat:send'),
-    // Messages waiting for another process's turn to end (main/send-queue.js).
+    // Messages waiting for another process's turn to end.
     queueAdd: call('chat:queueAdd'),
     queueCancel: call('chat:queueCancel'),
     queueSendNow: call('chat:queueSendNow'),
@@ -101,7 +102,7 @@ contextBridge.exposeInMainWorld('stage', {
     onPermissionDone: on('chat:permission-done'),
     onAutoAllowed: on('chat:auto-allowed'),
   },
-  // Approvals bridge (main/bridge.js): prompts from VS Code and terminal sessions answered here.
+  // Approvals bridge: prompts from VS Code and terminal sessions answered here.
   bridge: {
     status: call('bridge:status'),
     enable: call('bridge:enable'),
@@ -113,21 +114,21 @@ contextBridge.exposeInMainWorld('stage', {
     onState: on('flutter:state'),
     onDevicesChanged: on('flutter:devicesChanged'),
   },
-  // Pasted / dropped files. File.path is gone in current Electron; webUtils gives a file's disk path
+  // Pasted / dropped files. the shim resolves a file's disk path
   // ('' for data with no file behind it, such as a screenshot on the clipboard).
   attach: {
-    pathOf: (file) => { try { return webUtils.getPathForFile(file) || ''; } catch { return ''; } },
+    pathOf: (file) => { try { return pathOf(file) || ''; } catch { return ''; } },
     save: call('attach:save'),
     info: call('attach:info'),
     image: call('attach:image'),
     open: call('attach:open'),
   },
-  // Plan usage for the title-bar meter (main/usage.js).
+  // Plan usage for the title-bar meter.
   usage: {
     get: call('usage:get'),
     onUpdate: on('usage:update'),
   },
-  // Live MCP servers of every Claude session on this computer, for the title-bar meter (main/mcp-live.js).
+  // Live MCP servers of every Claude session on this computer, for the title-bar meter.
   mcpLive: {
     get: call('mcplive:get'),
     scan: call('mcplive:scan'),
@@ -143,14 +144,14 @@ contextBridge.exposeInMainWorld('stage', {
     onProgress: on('update:progress'),
     onInstalled: on('update:installed'),
   },
-  // This app itself (main/selfupdate.js): background download from GitHub releases, restart to install.
+  // This app itself: background download from GitHub releases, restart to install.
   appUpdate: {
     status: call('app-update:status'),
     check: call('app-update:check'),
     restart: call('app-update:restart'),
     onStatus: on('app-update:status'),
   },
-  // VS Code itself (main/vscode.js): detect, check the update service, stage an update, restart VS Code.
+  // VS Code itself: detect, check the update service, stage an update, restart VS Code.
   vscode: {
     status: call('vscode:status'),
     check: call('vscode:check'),
@@ -165,24 +166,24 @@ contextBridge.exposeInMainWorld('stage', {
     ...calls('mirror'),
     onState: on('mirror:state'),
   },
-  // Explorer side view and the editor (main/explorer.js).
+  // Explorer side view and the editor.
   explorer: {
     ...calls('explorer'),
     onChanged: on('explorer:changed'),
   },
-  // The Search side view (main/search.js).
+  // The Search side view.
   search: calls('search'),
-  // The GitHub tab (main/git.js).
+  // The GitHub tab.
   git: {
     ...calls('git'),
-    // These stream progress to this window (git:progress), so main.js registers them by hand.
+    // These stream progress to this window (git:progress), so ipc.rs routes them by hand.
     fetch: call('git:fetch'),
     pull: call('git:pull'),
     push: call('git:push'),
     clone: call('git:clone'),
     onProgress: on('git:progress'),
   },
-  // Integrated terminal (main/terminal.js): shells on pseudo-terminals, owned by this window.
+  // Integrated terminal: shells on pseudo-terminals, owned by this window.
   terminal: {
     ...calls('term'),
     focus: call('term:focus'),
@@ -193,4 +194,4 @@ contextBridge.exposeInMainWorld('stage', {
     open: call('config:open'),
     reload: call('config:reload'),
   },
-});
+};

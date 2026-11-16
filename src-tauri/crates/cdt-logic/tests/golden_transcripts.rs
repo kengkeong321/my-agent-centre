@@ -1,6 +1,6 @@
-// Golden fixtures from the real JS (fixtures-gen/transcripts.js): synthetic transcripts in the record
-// shapes Claude Code writes, run through main/interpret.js and main/transcript.js with the shipped
-// config.json classifier. The Rust port must give the same changes, session state and pane view.
+// Golden fixtures recorded from the former JavaScript implementation and kept as-is: synthetic
+// transcripts in the record shapes Claude Code writes, run through interpret and transcript with the
+// shipped config.json classifier. The Rust port must give the same changes, session state and pane view.
 use cdt_logic::interpret::{interpret, new_session_state};
 use cdt_logic::js;
 use cdt_logic::transcript::{feed, new_transcript, view, Tools, Transcript};
@@ -148,7 +148,7 @@ fn odd() {
     run_case("odd");
 }
 
-/// Real transcripts, compared locally only: see fixtures-gen/real.js.
+/// Real transcripts, compared locally only.
 #[test]
 #[ignore]
 fn real_transcripts() {

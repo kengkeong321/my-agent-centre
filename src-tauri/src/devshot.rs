@@ -1,4 +1,4 @@
-// Port of devScreenshot in main/main.js (debug builds only). Same environment variables:
+// devScreenshot (debug builds only). Same environment variables:
 //   CAS_SCREENSHOT=out.png  capture the window once the page has loaded, then quit;
 //   CAS_SCRIPT=js           evaluated first (awaited like executeJavaScript), result printed as "CAS_SCRIPT: …";
 //   CAS_DELAY / CAS_AFTER   waits before the script (default 4000 ms) and after it (default 1500 ms);

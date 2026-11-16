@@ -210,6 +210,8 @@
     <div class="dpanel ex-panel" data-panel="explorer">
       <div class="ex-head">
         <span id="exRoot" class="ex-root"></span>
+        <!-- The folder's current git branch; click to switch (app.js exRenderBranch, github.js ghBranchMenuAt). -->
+        <button id="exBranch" class="ex-branch" aria-haspopup="true" hidden><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 2.5-2 3-5.5 4"/></svg><span id="exBranchName" class="ex-branch-name"></span></button>
         <span class="ex-tools">
           <button id="exNewFile" class="icon-sm" title="New File…" aria-label="New File"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M9 1.5H3.5v13h9V5.5z"/><path d="M9 1.5v4h3.5"/><path d="M8 8v4M6 10h4" stroke-linecap="round"/></svg></button>
           <button id="exNewFolder" class="icon-sm" title="New Folder…" aria-label="New Folder"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z"/><path d="M8 7.5v4M6 9.5h4" stroke-linecap="round"/></svg></button>
@@ -225,7 +227,7 @@
       </div>
     </div>
 
-    <!-- Search: find and replace across the folder's files (app.js, Search section; main/search.js). -->
+    <!-- Search: find and replace across the folder's files (app.js, Search section; search.rs). -->
     <div class="dpanel sr-panel" data-panel="search">
       <div class="sr-form">
         <button id="srToggleReplace" class="sr-chev" title="Toggle Replace (Ctrl+Shift+H)" aria-label="Toggle Replace" aria-expanded="false"><span class="ex-chev"></span></button>
@@ -261,7 +263,7 @@
       <div id="srResults" class="sr-results" role="tree" tabindex="0" aria-label="Search results"></div>
     </div>
 
-    <!-- GitHub: a GitHub Desktop-style view of one repository (app.js, GitHub section; git runs in main/git.js). -->
+    <!-- GitHub: a GitHub Desktop-style view of one repository (app.js, GitHub section; git runs in git.rs). -->
     <div class="dpanel gh-panel" data-panel="github">
       <div class="gh-bar">
         <button id="ghRepoBtn" class="gh-tb" aria-haspopup="true" title="">

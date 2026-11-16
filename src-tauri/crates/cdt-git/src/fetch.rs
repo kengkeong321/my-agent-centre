@@ -1,5 +1,5 @@
-//! The `fetch` main/avatars.js and main/github-repos.js are given (Electron's net.fetch in main.js; tests
-//! pass their own): one request in, the whole response out. A module wraps each call in its own time
+//! The `fetch` avatars.rs and github_repos.rs are given (the app's HTTP client; tests pass their
+//! own): one request in, the whole response out. A module wraps each call in its own time
 //! limit (`with_timeout`), as the JS wraps it in an AbortController.
 use futures_util::future::BoxFuture;
 use std::sync::Arc;

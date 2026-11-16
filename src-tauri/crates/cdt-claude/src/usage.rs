@@ -1,11 +1,11 @@
-//! Port of main/usage.js. Plan usage for the title-bar meter: the same data as /usage (5-hour window,
+//! Plan usage for the title-bar meter: the same data as /usage (5-hour window,
 //! week, per-model week), polled from one idle Claude process that is kept for the life of the app,
 //! started with no MCP servers so it holds no MCP or database connections (Chats probe, lean). A poll also
 //! runs on window focus, and shortly after activity in any session (app chats, VS Code, terminal), so the
 //! meter follows usage without a reload.
 //!
 //! Events: 'update' (the state). The app calls nudge() on the chats' 'rate-limit' event, on their
-//! 'result' chat events and on live watcher 'agent' events, as main/main.js wires it.
+//! 'result' chat events and on live watcher 'agent' events, as the app wires it.
 use crate::approvals::now_ms;
 use crate::claude::Chats;
 use crate::claude_stream::lock;

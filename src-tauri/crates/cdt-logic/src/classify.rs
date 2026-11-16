@@ -1,4 +1,4 @@
-//! Port of main/classify.js: turns a tool call into a state name plus a one-line detail, using
+//! Turns a tool call into a state name plus a one-line detail, using
 //! config.stateRules.
 use crate::js;
 use crate::jsregex::JsRegex;

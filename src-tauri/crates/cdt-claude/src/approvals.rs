@@ -1,4 +1,4 @@
-//! Port of main/approvals.js. Approvals: the permission prompts waiting for an answer from the page, and
+//! Approvals: the permission prompts waiting for an answer from the page, and
 //! how an answer becomes the result the prompt's owner gets back. Two adapters raise prompts here: chats
 //! this app runs (claude.rs, canUseTool) and the PermissionRequest hook bridge (bridge.rs), whose prompts
 //! also carry release() so they can be handed back to the host that raised them.

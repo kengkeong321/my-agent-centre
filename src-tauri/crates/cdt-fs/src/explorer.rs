@@ -1,9 +1,9 @@
-//! Port of main/explorer.js. Explorer: the file tree and editor behind the Explorer side view. Lists
+//! Explorer: the file tree and editor behind the Explorer side view. Lists
 //! folders, reads and writes files, creates / renames / trashes entries, reports git status, and
 //! watches a root folder for changes. Tree calls name the root (the session's folder) and refuse paths
 //! outside it; editor calls take a file's absolute path.
 //!
-//! [`ExplorerHub`] is main.js's side of it: the shared, stateless Explorer for the tree and editor
+//! [`ExplorerHub`] is the app's side of it: the shared, stateless Explorer for the tree and editor
 //! calls, plus one watching Explorer per window (explorerFor), whose 'changed' events go to that
 //! window only.
 use crate::node::{self, field, truthy};
@@ -19,7 +19,7 @@ use std::time::Duration;
 pub const IMAGE_MAX: u64 = 20 * 1024 * 1024;
 pub const DEBOUNCE_MS: u64 = 150;
 
-/// The shared Explorer's channels (main/ipc.js FORWARDED), then the per-window watcher's.
+/// The shared Explorer's channels (forwarded by prefix), then the per-window watcher's.
 pub const CHANNELS: &[&str] = &[
     "explorer:list", "explorer:create", "explorer:rename", "explorer:trash", "explorer:read", "explorer:stat",
     "explorer:write", "explorer:gitStatus", "explorer:openVs", "explorer:reveal", "explorer:watch", "explorer:unwatch",
@@ -97,7 +97,7 @@ pub struct Explorer {
     get_config: GetConfig,
     /// folders.validate: realpath + is-a-folder.
     validate_root: ValidateFn,
-    /// The Git (main/git.js) that answers gitStatus; main.js passes its shared one.
+    /// The Git (cdt-git) that answers gitStatus; the app passes its shared one.
     pub git: Arc<dyn GitPort>,
     shell: Arc<dyn Shell>,
     /// Where 'changed' goes: (emitter, window label). None for the shared, non-watching Explorer.
@@ -155,7 +155,7 @@ impl Explorer {
         Ok(Within { root, abs, rel })
     }
 
-    /// within as main.js sees it: { ok, root, abs, rel } or { ok: false, error }.
+    /// within as the IPC layer sees it: { ok, root, abs, rel } or { ok: false, error }.
     pub fn within(&self, root: &Value, p: &Value) -> Value {
         self.within_of(root, p).map(|w| w.to_value()).unwrap_or_else(|e| e)
     }
@@ -389,7 +389,7 @@ impl Explorer {
     // ─────────────────────────────────────────────────────────
 
     // ───── Git status ────────────────────────────────────────────────────
-    /// The tree's badges come from Git.statusMap (main/git.js): files: rel (posix, lower-case) ->
+    /// The tree's badges come from Git.statusMap (cdt-git): files: rel (posix, lower-case) ->
     /// letter; dirs: the same for folders, where I is an ignored folder and any other letter is
     /// inherited from its children. Off in settings, or no repository: empty maps and a reason.
     pub async fn git_status(&self, root: &Value) -> Value {
@@ -612,7 +612,7 @@ pub fn decode_text(buf: &[u8]) -> Option<Text> {
     Some(Text { text: s.to_string(), bom })
 }
 
-// ───── Per-window hub (main.js explorerFor) ────────────────────────────────────────────────────
+// ───── Per-window hub (explorerFor) ────────────────────────────────────────────────────
 /// File-tree watchers, one per window: two windows on different folders must not steal one watcher
 /// from each other. The shared Explorer serves the stateless calls (list, read, write, git).
 pub struct ExplorerHub {

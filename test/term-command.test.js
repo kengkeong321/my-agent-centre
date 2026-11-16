@@ -38,17 +38,3 @@ test('other prompts: the command after the first prompt mark, folder unknown', (
   assert.deepEqual(claudeLine('repo ❯ claude', win), { line: 'claude', cwd: null });
   assert.equal(claudeLine('bantu@pc:~/repo$ ls'), null);
 });
-
-test('main: a command runs through the same shell, encoded so quoting needs no escaping', () => {
-  const { commandShell } = require('../main/terminal');
-  const sh = commandShell('claude "fix the bug"');
-  assert.equal(sh.name, 'claude');
-  if (process.platform === 'win32') {
-    assert.equal(sh.file, 'powershell.exe');
-    const i = sh.args.indexOf('-EncodedCommand');
-    assert.ok(i > 0);
-    assert.equal(Buffer.from(sh.args[i + 1], 'base64').toString('utf16le'), 'claude "fix the bug"');
-  } else {
-    assert.deepEqual(sh.args, ['-lc', 'claude "fix the bug"']);
-  }
-});

@@ -2,6 +2,10 @@
 
 Read this before you try a performance change. It lists every attempt, including the ones that were reverted.
 
+The 2026-11-03 entries were measured on the former Electron build. The CSS and WebGL costs carry over to the
+Tauri build's WebView2 page; the Electron-only tools they name (`app.getGPUFeatureStatus()`, Chromium switches)
+do not.
+
 ## 2026-11-03: idle CPU from looping CSS animations
 
 **Symptom.** While a session was live, the installed app used about 30% of a core in one renderer and 40-78% in

@@ -20,7 +20,7 @@ test('same: Windows case-insensitivity, either separator, trailing separators', 
   assert.ok(Paths.same('C:\\Users\\Bantu\\', 'C:\\Users\\Bantu'));
   assert.ok(Paths.same('c:/users/bantu/', 'C:\\USERS\\BANTU'));
   assert.ok(!Paths.same('C:\\Users\\Bantu', 'C:\\Users\\Bantu2'));
-  // No resolution: relative and '..' are compared as written (main/claude.js sameDir resolves).
+  // No resolution: relative and '..' are compared as written.
   assert.ok(!Paths.same('C:\\a\\..\\b', 'C:\\b'));
   // Empty values are all the same folder ("no folder").
   assert.ok(Paths.same(null, ''));

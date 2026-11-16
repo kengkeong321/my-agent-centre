@@ -1,4 +1,4 @@
-//! Port of main/folders.js. Project folder choice: native dialog (injected, the app owns it), path
+//! Project folder choice: native dialog (injected, the app owns it), path
 //! validation, and the quick list (config repos, folders that already have Claude transcripts,
 //! recently used).
 use crate::node::{self, field, truthy};

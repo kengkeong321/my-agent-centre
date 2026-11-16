@@ -1,10 +1,10 @@
-// Port of registerIpc in main/main.js and the forwarding table in main/ipc.js. window.stage
-// (renderer/stage-tauri.js, generated from main/preload.js) sends every call here as (channel, args), with
-// the Electron channel names. The calling window's label stands in for e.sender.
+// The IPC table and the prefix forwarding. window.stage (renderer/stage-tauri.js, generated from
+// scripts/stage-api.js) sends every call here as (channel, args). The calling window's label identifies
+// the sender.
 //
 // Only this app's own windows can call: the capability file grants IPC to the local windows only, and
-// pages never navigate away from the bundled renderer (windows.rs on_navigation), which is what
-// main/ipc.js guardIpc checked.
+// pages never navigate away from the bundled renderer (windows.rs on_navigation), which keeps
+// every other origin off the IPC.
 use crate::app::App;
 use serde_json::{json, Value};
 use tauri::Manager;
@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 
 static UNPORTED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-// Bytes cross the IPC as { "$bytes": base64 }; the page's shim turns them back into a Uint8Array (Electron
-// sent a Uint8Array). Applied to the result's "bytes" field.
+// Bytes cross the IPC as { "$bytes": base64 }; the page's shim turns them back into a
+// Uint8Array. Applied to the result's "bytes" field.
 fn bytes_out(mut v: Value) -> Value {
     if let Some(arr) = v.get("bytes").and_then(Value::as_array) {
         use base64::Engine;

@@ -1,4 +1,4 @@
-//! Port of the session-merge part of renderer/lib/session-model.js that main/main.js's event hub uses
+//! Port of the session-merge part of renderer/lib/session-model.js that the app's event hub uses
 //! (sessionKey, mergeSessionFacts, hubSession). The page keeps its own copy of the file; only these three
 //! run in the main process.
 //!

@@ -5,7 +5,7 @@ use cdt_logic::session_model::{hub_session, merge_session_facts, session_key, SE
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
-/// The hub merge as main.js wrote it inline before it moved to SessionModel.hubSession, kept as the
+/// The hub merge as the app wrote it inline before it moved to SessionModel.hubSession, kept as the
 /// reference the shared version must match.
 fn old_hub(prev: Option<&Value>, ev: &Value) -> Value {
     let empty = json!({});

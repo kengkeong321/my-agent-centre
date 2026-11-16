@@ -1,4 +1,4 @@
-// What the module crates leave to the app: Electron's shell (open / reveal), the native folder dialog and
+// What the module crates leave to the app: the OS shell (open / reveal), the native folder dialog and
 // the toast itself. Each is a small adapter over a Tauri plugin.
 use crate::windows::Windows;
 use serde_json::Value;
@@ -25,7 +25,7 @@ impl cdt_fs::Shell for Shell {
 // ─────────────────────────────────────────────────────────
 
 // ───── Folder dialog ────────────────────────────────────────────────────
-// main/folders.js pick: 'Choose a project folder to watch', openDirectory, parented to the asking window.
+// The folder picker: 'Choose a project folder to watch', openDirectory, parented to the asking window.
 pub fn picker(app: AppHandle) -> cdt_fs::PickFn {
     Arc::new(move |label: String, default: Option<String>| {
         let app = app.clone();
@@ -49,7 +49,7 @@ pub fn picker(app: AppHandle) -> cdt_fs::PickFn {
 }
 // ─────────────────────────────────────────────────────────
 
-// ───── Toasts (main/notify.js host) ────────────────────────────────────────────────────
+// ───── Toasts (notify host) ────────────────────────────────────────────────────
 // Windows toasts with a click handler: the notification plugin has none on desktop, so the toast is
 // shown with WinRT directly. The installed app's Start menu shortcut carries the AppUserModelID (the
 // bundle identifier); a debug run borrows PowerShell's, as Windows shows no toast for an unknown id.

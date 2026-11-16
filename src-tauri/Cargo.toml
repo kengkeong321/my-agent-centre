@@ -1,5 +1,5 @@
-# The app crate (windows, IPC table, event hub: main/main.js) plus one library crate per group of
-# main/*.js modules. Each library builds and tests on its own: `cargo test -p cdt-git`.
+# The app crate (windows, IPC table, event hub) plus one library crate per group of main-process
+# modules. Each library builds and tests on its own: `cargo test -p cdt-git`.
 [workspace]
 members = ["crates/*"]
 resolver = "2"
@@ -74,7 +74,6 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 base64.workspace = true
-rusty-leveldb = "4"
 tauri-winrt-notification = "0.8"
 
 [target.'cfg(windows)'.dependencies]

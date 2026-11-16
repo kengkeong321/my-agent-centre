@@ -1,4 +1,4 @@
-//! Port of main/updates.js. Keeps an eye on the Claude VS Code extension: the newest stable version on the
+//! Keeps an eye on the Claude VS Code extension: the newest stable version on the
 //! Marketplace versus the newest one installed, and an upgrade through VS Code's own CLI. Chats pick the
 //! highest installed version on their next start (resolve_claude), so an upgrade needs no restart.
 //!
@@ -55,7 +55,7 @@ pub struct Updates {
     inner: Arc<Inner>,
 }
 
-/// Wires the two updaters' turn-taking (main.js: update:run waits for a VS Code update, vscode:update
+/// Wires the two updaters' turn-taking (update:run waits for a VS Code update, vscode:update
 /// waits for an extension upgrade): the extension upgrade runs Code.exe with the active commit's cli.js,
 /// which a VS Code swap would pull out from under it.
 pub fn link(updates: &Updates, vscode: &VsCode) {

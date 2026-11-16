@@ -463,8 +463,8 @@ test('upsertSession: dormant comes from session events; a live (non-replay) agen
 });
 // ─────────────────────────────────────────────────────────
 
-// ───── Shared merge: main.js's hub and the page ────────────────────────────────────────────────────
-// The hub merge as main.js wrote it inline before it moved to SessionModel.hubSession, kept verbatim as
+// ───── Shared merge: the app's hub and the page ────────────────────────────────────────────────────
+// The hub merge as the former JavaScript main process wrote it inline before it moved to SessionModel.hubSession, kept verbatim as
 // the reference the shared version must match.
 function oldHub(prev, ev) {
   prev = prev || {};

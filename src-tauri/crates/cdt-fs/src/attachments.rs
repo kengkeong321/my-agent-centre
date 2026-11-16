@@ -1,4 +1,4 @@
-//! Port of main/attachments.js. Files pasted or dropped into the chat. A real file on disk is used
+//! Files pasted or dropped into the chat. A real file on disk is used
 //! where it is; data with no file behind it (a screenshot on the clipboard) is saved under
 //! <userData>/attachments/<date>/, and day folders older than KEEP_DAYS are removed on start. Messages
 //! carry images and PDFs inline and every file as a path (see Chats.content in claude.js).
@@ -71,7 +71,7 @@ impl Attachments {
         Attachments { root: user_dir.join("attachments"), shell }
     }
 
-    /// save({ name, type, bytes }). An unexpected write error is Err (main.js turns it into
+    /// save({ name, type, bytes }). An unexpected write error is Err (the IPC layer turns it into
     /// { ok: false, error }).
     pub fn save(&self, item: &Value) -> Result<Value, String> {
         let buf = bytes_of(field(item, "bytes"));
@@ -159,7 +159,7 @@ impl Attachments {
     }
 
     // ───── IPC ────────────────────────────────────────────────────
-    /// main.js attach:* handlers, with the page's raw arguments.
+    /// The attach:* channels, with the page's raw arguments.
     pub async fn call(&self, name: &str, args: &[Value], _window: &str) -> cdt_core::CallResult {
         let p = node::arg_str(args, 0);
         match name {

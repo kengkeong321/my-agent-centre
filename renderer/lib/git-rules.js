@@ -1,6 +1,6 @@
 // GitHub tab rules: what the sync button offers, which change lines go into a commit, what the History
 // filter and a commit drag do, and the small text rules (names, sizes, the merge preview sentence). Pure:
-// every input is passed in (the repository status from main/git.js, the tab's selection), so the same
+// every input is passed in (the repository status from git.rs, the tab's selection), so the same
 // file serves the page (a classic <script> that sets window.GitRules) and the tests (require). It never
 // touches the DOM, window.stage, localStorage or github.js state; github.js keeps thin adapters. Needs
 // lib/file-types.js loaded first (window.FileTypes): sizes use its one format.
@@ -28,14 +28,14 @@
 
   // ───── Status ────────────────────────────────────────────────────
   // The operation in progress, with a squash and merge waiting for its commit as 'squash' (git keeps no
-  // MERGE_HEAD for it, so main/git.js reports it apart from state).
+  // MERGE_HEAD for it, so git.rs reports it apart from state).
   const opState = (info) => (info ? info.state || (info.squash ? 'squash' : null) : null);
   // A changed file the editor can resolve: conflicted, and still on disk (a delete-side conflict has no
   // text to merge). Not while a pull request preview stands in for the working tree.
   const resolvable = (f, preview) => !!(f && f.conflicted && f.status !== 'D' && !preview);
 
   // The toolbar's one sync button, as GitHub Desktop: Publish repository, Publish branch, Force push, Pull,
-  // Push or Fetch, with the line under it. ctx: { info (main/git.js status), busy ('fetch' | 'pull' |
+  // Push or Fetch, with the line under it. ctx: { info (git.rs status), busy ('fetch' | 'pull' |
   // 'push' while one runs), tagsPending: tags to push, forceHas: whether rewritten commits on this branch
   // need a force push, ago(ts) -> 'just now' / '5m ago' }.
   function syncState({ info: i, busy, tagsPending = [], forceHas = () => false, ago = () => '' }) {
@@ -123,7 +123,7 @@
   // ─────────────────────────────────────────────────────────
 
   // ───── Branches ────────────────────────────────────────────────────
-  // Desktop's merge preview sentence for main/git.js mergePreview's answer p: strings, and { b } for the
+  // Desktop's merge preview sentence for git.rs mergePreview's answer p: strings, and { b } for the
   // parts shown bold.
   function mergeText(p, from, into) {
     const b = (t) => ({ b: t });

@@ -1,14 +1,13 @@
-//! Port of main/terminal.js. The integrated terminal: real shells on pseudo-terminals (ConPTY through
+//! The integrated terminal: real shells on pseudo-terminals (ConPTY through
 //! portable-pty), one per terminal pane in the page. Each shell belongs to the window that opened it and
 //! dies with that page (closed, reloaded or crashed). Output is batched for a few milliseconds so a noisy
 //! command does not flood IPC with one message per chunk.
 //!
-//! Events, to the owner window only (`emit_to(owner, …)`; main.js toOwner strips `owner` the same way):
+//! Events, to the owner window only (`emit_to(owner, …)`, with `owner` stripped):
 //! - `data` `{ id, data }`
 //! - `exit` `{ id, code }`
 //!
-//! Electron watched the page itself ('destroyed', 'render-process-gone', a main-frame navigation); here
-//! the app calls [`Terminals::kill_owned_by`] with the window label on those.
+//! When a window closes, crashes or reloads, the app calls [`Terminals::kill_owned_by`] with its label.
 use crate::js;
 use base64::Engine;
 use cdt_core::{CallResult, Emitter};
@@ -304,7 +303,7 @@ impl Terminals {
 
     // ───── IPC ────────────────────────────────────────────────────
     /// term:create (the sender's window goes first), term:write, term:resize, term:kill. The group is
-    /// `safe` in main/ipc.js: a failure answers `{ ok: false, error }`.
+    /// `safe`: a failure answers `{ ok: false, error }`.
     pub async fn call(&self, name: &str, args: &[Value], window: &str) -> CallResult {
         let m = name.strip_prefix("term:").unwrap_or(name);
         let a = |i: usize| args.get(i);

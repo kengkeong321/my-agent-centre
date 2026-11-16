@@ -1,4 +1,4 @@
-//! Port of renderer/lib/file-types.js (the parts main/*.js uses).
+//! Port of renderer/lib/file-types.js (the parts the main process uses).
 pub const MIME: &[(&str, &str)] = &[
     ("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp"), ("bmp", "image/bmp"),
     ("ico", "image/x-icon"), ("svg", "image/svg+xml"), ("avif", "image/avif"),

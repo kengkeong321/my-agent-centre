@@ -1,4 +1,4 @@
-//! Port of main/mcp-live.js. Live MCP servers on this computer, for the title-bar meter: every claude.exe
+//! Live MCP servers on this computer, for the title-bar meter: every claude.exe
 //! (VS Code tabs, terminals, chats run by this app) starts its stdio MCP servers as direct child
 //! processes. A child counts as an MCP server only when its command line matches a configured stdio
 //! server (user / project / plugin config), so a long-running Bash command is never listed or stopped.
@@ -380,7 +380,7 @@ pub async fn taskkill(pid: i64) -> Option<String> {
 // ─────────────────────────────────────────────────────────
 
 // ───── Meter state ────────────────────────────────────────────────────
-/// The parts of main/claude.js Chats that remote() reads, injected by the app (cdt-claude owns them).
+/// The parts of Chats that remote() reads, injected by the app (cdt-claude owns them).
 /// `state`: the live chats ([{ chatId, sessionId, cwd }]); `control`: chats.control(req).
 #[derive(Clone)]
 pub struct ChatsHandle {

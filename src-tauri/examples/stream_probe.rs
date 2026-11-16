@@ -1,5 +1,5 @@
 // Step 0 go/no-go probe: can Rust drive claude.exe over the Agent SDK's stream-json control protocol
-// without the SDK? It does what main/claude.js does through query():
+// without the SDK? It does what the SDK's query() does:
 //   1. spawn claude.exe with the SDK's flags (--input-format/--output-format stream-json,
 //      --permission-prompt-tool stdio so permission prompts come back as control requests);
 //   2. send control_request `initialize` and wait for its control_response;
