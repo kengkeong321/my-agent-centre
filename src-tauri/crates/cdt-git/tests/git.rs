@@ -72,6 +72,86 @@ fn remote_urls_become_web_pages() {
     assert_eq!(web_url(""), None);
 }
 
+#[test]
+fn only_connection_failures_are_retried() {
+    let r = |stderr: &str| RunResult { code: 128, stderr: stderr.into(), ..Default::default() };
+    for e in [
+        "fatal: unable to access 'https://github.com/o/r.git/': Failed to connect to github.com port 443 after 21051 ms: Could not connect to server",
+        "fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com",
+        "fatal: unable to access 'https://github.com/o/r.git/': Recv failure: Connection was reset",
+        "error: RPC failed; curl 56 OpenSSL SSL_read: Connection was reset\nfatal: early EOF",
+        "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 502",
+        "ssh: connect to host github.com port 22: Connection timed out",
+    ] {
+        assert!(is_net_error(&r(e)), "{e}");
+    }
+    for e in [
+        "fatal: Authentication failed for 'https://github.com/o/r.git/'",
+        "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403",
+        "remote: Repository not found.\nfatal: repository 'https://github.com/o/r.git/' not found",
+        "CONFLICT (content): Merge conflict in a.txt",
+    ] {
+        assert!(!is_net_error(&r(e)), "{e}");
+    }
+    let net = "fatal: Failed to connect to github.com port 443";
+    assert!(!is_net_error(&RunResult { canceled: true, ..r(net) }));
+    assert!(!is_net_error(&RunResult { timed_out: true, ..r(net) }));
+    assert!(!is_net_error(&RunResult { code: 0, ..r(net) }));
+}
+
+/// A repository whose remote refuses every connection, and a progress callback that counts the failures.
+fn unreachable_repo(dir: &str) -> (Progress, Arc<Mutex<usize>>) {
+    init_repo(dir);
+    support::sh(dir, &["remote", "add", "origin", "http://127.0.0.1:1/x.git"]);
+    let tries = Arc::new(Mutex::new(0usize));
+    let t = tries.clone();
+    let progress: Progress = Arc::new(move |v: Value| {
+        if v.as_str().map(|s| s.contains("unable to access")).unwrap_or(false) {
+            *t.lock().unwrap() += 1;
+        }
+    });
+    (progress, tries)
+}
+
+#[tokio::test]
+async fn a_fetch_that_cannot_connect_is_tried_three_times() {
+    if !has_git() {
+        return;
+    }
+    let t = Tmp::new("cas-git-retry-");
+    let dir = t.path().to_string();
+    let (progress, tries) = unreachable_repo(&dir);
+    let r = git().fetch(&json!(dir), Some(progress)).await;
+    assert_eq!(r["ok"], false);
+    assert!(r["error"].as_str().unwrap().contains("unable to access"), "{r}");
+    assert_eq!(*tries.lock().unwrap(), 3);
+}
+
+#[tokio::test]
+async fn cancel_stops_a_fetch_waiting_to_retry() {
+    if !has_git() {
+        return;
+    }
+    let t = Tmp::new("cas-git-retry-cancel-");
+    let dir = t.path().to_string();
+    let (progress, tries) = unreachable_repo(&dir);
+    let g = Arc::new(git());
+    let run = tokio::spawn({
+        let (g, dir) = (g.clone(), dir.clone());
+        async move { g.fetch(&json!(dir), Some(progress)).await }
+    });
+    while *tries.lock().unwrap() == 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let asked = std::time::Instant::now();
+    assert_eq!(g.cancel(&json!(dir))["ok"], true);
+    let r = run.await.unwrap();
+    assert_eq!(r["error"], "Canceled.");
+    assert!(asked.elapsed() < std::time::Duration::from_millis(1000));
+    assert_eq!(*tries.lock().unwrap(), 1);
+}
+
 // ── Against a real repository
 #[tokio::test]
 async fn git_commands_on_a_scratch_repository() {

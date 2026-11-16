@@ -30,6 +30,8 @@ use tokio::sync::Notify;
 
 pub const LOCAL_MS: u64 = 60 * 1000;
 pub const NET_MS: u64 = 10 * 60 * 1000;
+/// The waits before the second and third try of a fetch / pull whose connection to the remote failed.
+pub const NET_RETRY_MS: [u64; 2] = [2000, 5000];
 /// The Explorer's badges: a refresh comes along soon anyway.
 pub const STATUS_MS: u64 = 15 * 1000;
 const MAX_OUT: usize = 64 * 1024 * 1024;
@@ -657,6 +659,16 @@ fn under_any(p: &str, list: &[String]) -> bool {
     list.iter().any(|e| p == e || p.starts_with(&format!("{e}/")))
 }
 
+re!(
+    NET_ERR_RE,
+    r"(?i)failed to connect to|could(n't| not) connect to server|could(n't| not) resolve host|connection (timed out|refused|reset|was reset)|operation timed out|network is unreachable|recv failure|send failure|ssl_error_syscall|failed to receive handshake|empty reply from server|transfer closed|early eof|the remote end hung up unexpectedly|rpc failed|returned error: 50[234]|ssh: connect to host"
+);
+/// Whether git failed because the connection to the remote dropped or never opened (worth another try),
+/// not because of authentication, a missing repository or a merge.
+pub fn is_net_error(r: &RunResult) -> bool {
+    r.code != 0 && !r.canceled && !r.timed_out && r.spawn_error.is_none() && NET_ERR_RE.is_match(&r.stderr)
+}
+
 re!(NOISE_RE, r"^(remote: )?(Counting|Compressing|Writing|Receiving|Resolving|Enumerating|Total) ");
 /// git's own message, without hints and blank lines: the first few lines are what the user needs.
 pub fn err_text(r: &RunResult, fallback: Option<&str>) -> String {
@@ -1258,6 +1270,41 @@ impl Git {
     }
     fn run0<S: AsRef<str>>(&self, cwd: &str, args: &[S]) -> impl Future<Output = RunResult> + Send + '_ {
         self.run(cwd, args, RunOpts::default())
+    }
+
+    /// Runs a fetch / pull and tries again when the connection to the remote failed: three tries, waiting
+    /// NET_RETRY_MS between them. Any other failure answers at once. Cancel (o.key) also stops a wait.
+    async fn run_net(&self, cwd: &str, args: &[&str], o: RunOpts) -> RunResult {
+        let mut r = self.run(cwd, args, o.clone()).await;
+        for ms in NET_RETRY_MS {
+            if !is_net_error(&r) {
+                break;
+            }
+            if self.net_wait(o.key.as_deref(), ms).await {
+                return RunResult { code: -1, canceled: true, ..Default::default() };
+            }
+            r = self.run(cwd, args, o.clone()).await;
+        }
+        r
+    }
+    /// Waits ms before a retry, registered under key like a running git so cancel / cancelMany reach it.
+    /// → true when it was canceled.
+    async fn net_wait(&self, key: Option<&str>, ms: u64) -> bool {
+        let ctl = Arc::new(Running { id: self.next_id.fetch_add(1, Ordering::Relaxed), canceled: AtomicBool::new(false), kill: Notify::new() });
+        if let Some(k) = key {
+            lock(&self.running).insert(k.to_string(), ctl.clone());
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(ms)) => {}
+            _ = ctl.kill.notified() => {}
+        }
+        if let Some(k) = key {
+            let mut running = lock(&self.running);
+            if running.get(k).map(|c| c.id == ctl.id).unwrap_or(false) {
+                running.remove(k);
+            }
+        }
+        ctl.canceled.load(Ordering::SeqCst)
     }
 
     /// Serialises writes per repository.
@@ -2791,7 +2838,7 @@ impl Git {
             if self.remote_of(&top).await.is_none() {
                 return Ok(fail("This repository has no remote."));
             }
-            let r = self.run(&top, &["fetch", "--all", "--prune", "--progress"], RunOpts { timeout: Some(NET_MS), on_progress: progress, key: Some(top.to_lowercase()), ..Default::default() }).await;
+            let r = self.run_net(&top, &["fetch", "--all", "--prune", "--progress"], RunOpts { timeout: Some(NET_MS), on_progress: progress, key: Some(top.to_lowercase()), ..Default::default() }).await;
             Ok(if r.code == 0 { json!({ "ok": true }) } else { fail(err_text(&r, None)) })
         })
         .await
@@ -2928,7 +2975,7 @@ impl Git {
                     return One::Reason("uncommitted changes".into());
                 }
                 lock(&run.keys).insert(repo.to_lowercase());
-                let f = self.run(&repo, &["fetch", "--all", "--prune", "--quiet"], RunOpts { timeout: Some(NET_MS), key: Some(repo.to_lowercase()), ..Default::default() }).await;
+                let f = self.run_net(&repo, &["fetch", "--all", "--prune", "--quiet"], RunOpts { timeout: Some(NET_MS), key: Some(repo.to_lowercase()), ..Default::default() }).await;
                 lock(&run.keys).remove(&repo.to_lowercase());
                 if f.canceled || run.canceled.load(Ordering::SeqCst) {
                     return One::Canceled;
@@ -3001,7 +3048,7 @@ impl Git {
             }
             // English output, so the CONFLICT check holds whatever language git is installed in.
             let o = RunOpts { timeout: Some(NET_MS), on_progress: progress, key: Some(top.to_lowercase()), ..RunOpts::env(&[("LC_ALL", "C"), ("LANGUAGE", "C")]) };
-            let r = self.run(&top, &args, o).await;
+            let r = self.run_net(&top, &args, o).await;
             if r.code == 0 {
                 return Ok(json!({ "ok": true }));
             }
