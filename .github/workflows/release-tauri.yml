@@ -121,7 +121,10 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           out="$RUNNER_TEMP/assets"; mkdir -p "$out"
-          exe=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -1)
+          # Pick this run's installer by version: the cached target folder still holds older installers,
+          # and a glob would pick the oldest one (3.0.0 sorts before 3.0.1).
+          exe="src-tauri/target/release/bundle/nsis/Claude Dev Tool_${VERSION}_x64-setup.exe"
+          [ -f "$exe" ] && [ -f "$exe.sig" ] || { echo "::error::$exe or its .sig not built"; ls -la src-tauri/target/release/bundle/nsis; exit 1; }
           cp "$exe" "$out/ClaudeDevTool-Setup.exe"
           cp "$exe.sig" "$out/ClaudeDevTool-Setup.exe.sig"
           node scripts/release-feeds.js "$out" "$VERSION"
