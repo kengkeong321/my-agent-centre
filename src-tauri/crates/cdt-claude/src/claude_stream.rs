@@ -48,6 +48,9 @@ pub struct ToolPermissionContext {
     pub tool_use_id: Option<Value>,
     pub agent_id: Option<Value>,
     pub request_id: String,
+    /// The session id from the CLI's system/init, read in stdout order, so it is set even when the
+    /// message consumer has not handled init yet.
+    pub session_id: Option<String>,
     /// The whole can_use_tool request, for the fields not lifted out above.
     pub request: Value,
 }
@@ -229,6 +232,7 @@ pub struct Query {
     messages: Mutex<Option<Messages>>,
     init: watch::Sender<Option<Result<Value, String>>>,
     latest_commands: Mutex<Option<Value>>,
+    session_id: Mutex<Option<String>>,
     run: Mutex<RunState>,
     run_notify: Notify,
     can_use_tool: Option<CanUseTool>,
@@ -291,6 +295,7 @@ impl Query {
             messages: Mutex::new(Some(Messages(orx))),
             init,
             latest_commands: Mutex::new(None),
+            session_id: Mutex::new(None),
             run: Mutex::new(RunState::default()),
             run_notify: Notify::new(),
             can_use_tool: options.can_use_tool.clone(),
@@ -678,6 +683,11 @@ impl Query {
             "keep_alive" | "transcript_mirror" => return,
             _ => {}
         }
+        if ty == "system" && subtype == "init" {
+            if let Some(sid) = e.get("session_id").and_then(Value::as_str) {
+                *lock(&self.session_id) = Some(sid.to_string());
+            }
+        }
         if ty == "system" && subtype == "commands_changed" && e.get("commands").is_some_and(Value::is_array) {
             *lock(&self.latest_commands) = e.get("commands").cloned();
         }
@@ -797,6 +807,7 @@ impl Query {
                     tool_use_id: opt("tool_use_id"),
                     agent_id: opt("agent_id"),
                     request_id: id.to_string(),
+                    session_id: lock(&self.session_id).clone(),
                     request: req.clone(),
                 };
                 let tool = req.get("tool_name").and_then(Value::as_str).unwrap_or("").to_string();

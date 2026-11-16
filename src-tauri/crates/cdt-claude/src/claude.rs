@@ -1565,7 +1565,9 @@ impl Inner {
         let all = plan_auto_allow_on(&(self.get_config)());
         let (mode, sid) = {
             let cs = chat.st();
-            (cs.mode.clone(), cs.session_id.clone())
+            // Control requests are handled as stdout is read, ahead of the message pump, so init may not
+            // have reached the chat yet; the query has already seen it.
+            (cs.mode.clone(), cs.session_id.clone().or_else(|| ctx.session_id.clone()))
         };
         if plan_auto_allow(Some(&mode), &tool, all, &input) {
             if all {

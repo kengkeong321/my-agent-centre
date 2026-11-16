@@ -292,6 +292,9 @@ impl Windows {
             builder = builder.center();
         }
         let w = builder.build()?;
+        if title_bar {
+            fill_maximized_gap(&w);
+        }
         if maximize {
             let _ = w.maximize();
         }
@@ -572,6 +575,83 @@ fn enable_app_region(w: &WebviewWindow) {
             }
         }
     });
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Maximized edge gap ────────────────────────────────────────────────────
+// tao keeps a maximized frameless window 1px short of every edge where an auto-hide taskbar sits, so the
+// taskbar can still slide up. It asks ABM_GETAUTOHIDEBAR, which is not per monitor: with an auto-hide
+// taskbar on the laptop screen, a window maximized on a second screen with no taskbar also loses its bottom
+// row and shows a line there. This gives the pixel back on a monitor that has no auto-hide taskbar on that
+// edge (ABM_GETAUTOHIDEBAREX); where one does, the gap stays so the taskbar still slides up.
+#[cfg(windows)]
+fn fill_maximized_gap(w: &WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    let Ok(hwnd) = w.hwnd() else { return };
+    // SetWindowSubclass only works on the thread that owns the window, and windows opened from an IPC call
+    // are built from another thread. Queued before maximize(), so it is in place for that frame change.
+    let raw = hwnd.0 as isize;
+    let _ = w.run_on_main_thread(move || unsafe {
+        let _ = SetWindowSubclass(HWND(raw as *mut _), Some(gap_proc), GAP_SUBCLASS_ID, 0);
+    });
+}
+#[cfg(not(windows))]
+fn fill_maximized_gap(_w: &WebviewWindow) {}
+
+#[cfg(windows)]
+const GAP_SUBCLASS_ID: usize = 0x4344_5447;
+
+#[cfg(windows)]
+unsafe extern "system" fn gap_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wp: windows::Win32::Foundation::WPARAM,
+    lp: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, APPBARDATA};
+    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, NCCALCSIZE_PARAMS, WM_NCCALCSIZE, WM_NCDESTROY};
+
+    let result = DefSubclassProc(hwnd, msg, wp, lp);
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(gap_proc), GAP_SUBCLASS_ID);
+        return result;
+    }
+    if msg != WM_NCCALCSIZE || lp.0 == 0 || !IsZoomed(hwnd).as_bool() {
+        return result;
+    }
+    let rect: &mut RECT = if wp.0 == 0 { &mut *(lp.0 as *mut RECT) } else { &mut (*(lp.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0] };
+    let monitor = MonitorFromRect(rect, MONITOR_DEFAULTTONULL);
+    if monitor.is_invalid() {
+        return result;
+    }
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+        return result;
+    }
+    let work = info.rcWork;
+    // An auto-hide taskbar on this edge of this monitor.
+    let has_bar = |edge: u32| {
+        let mut d = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, uEdge: edge, rc: info.rcMonitor, ..Default::default() };
+        SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut d) != 0
+    };
+    if rect.bottom == work.bottom - 1 && !has_bar(ABE_BOTTOM) {
+        rect.bottom = work.bottom;
+    }
+    if rect.top == work.top + 1 && !has_bar(ABE_TOP) {
+        rect.top = work.top;
+    }
+    if rect.left == work.left + 1 && !has_bar(ABE_LEFT) {
+        rect.left = work.left;
+    }
+    if rect.right == work.right - 1 && !has_bar(ABE_RIGHT) {
+        rect.right = work.right;
+    }
+    result
 }
 // ─────────────────────────────────────────────────────────
 

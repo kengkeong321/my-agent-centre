@@ -78,7 +78,7 @@ tauri-winrt-notification = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = [] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # Small installer: optimise for size, strip symbols, one codegen unit, abort on panic.
 [profile.release]

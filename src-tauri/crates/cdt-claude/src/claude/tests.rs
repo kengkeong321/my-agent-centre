@@ -51,6 +51,7 @@ fn ctx() -> ToolPermissionContext {
         tool_use_id: None,
         agent_id: None,
         request_id: "x".into(),
+        session_id: None,
         request: json!({}),
     }
 }
