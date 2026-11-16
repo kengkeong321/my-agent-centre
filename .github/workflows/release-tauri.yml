@@ -99,6 +99,10 @@ jobs:
       # tauri::generate_context!() reads frontendDist (src-tauri/web, gitignored) at compile time, so the
       # test build needs it staged too.
       - run: node scripts/stage-web.js
+      # cdt-proc's tests query Win32_Process for real. WMI starts cold on a fresh runner, so wake it first.
+      - name: Warm up WMI
+        shell: pwsh
+        run: Get-CimInstance Win32_Process | Measure-Object | Select-Object -ExpandProperty Count
       - run: cargo test --workspace --manifest-path src-tauri/Cargo.toml
 
   build:

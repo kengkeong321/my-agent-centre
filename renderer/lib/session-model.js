@@ -49,11 +49,11 @@
   // agents and lastTs) and the app's event hub (hub.rs; hubSession: an event-shaped record a reloaded window
   // rebuilds from, via upsertSession). The rules both apply live once, in mergeSessionFacts:
   //   key    source|sessionId (sessionKey)
-  //   fields a non-empty projectKey / project / title / firstPrompt replaces the kept one; an empty one
+  //   fields a non-empty projectKey / project / root / title / firstPrompt replaces the kept one; an empty one
   //          never clears it
   //   time   the later of the kept timestamp and the event's
   // They differ on purpose in shape and in how dormant is kept; see each.
-  const SESSION_FIELDS = ['projectKey', 'project', 'title', 'firstPrompt'];
+  const SESSION_FIELDS = ['projectKey', 'project', 'root', 'title', 'firstPrompt'];
   const sessionKey = (ev) => `${ev.source}|${ev.sessionId}`;
 
   // Copies the event's non-empty shared fields onto s; returns the later of ts and the event's ts (0: none).
@@ -170,8 +170,10 @@
     return st === 'live' && isMarkedInactive(ctx.marks, s) ? 'idle' : st;
   }
 
-  // In the folder a window is filtered on; every session when there is no filter.
-  const inProject = (project, s) => !project || Paths.norm(s.project) === Paths.norm(project);
+  // In the folder a window is filtered on; every session when there is no filter. A session started in a
+  // subfolder of a git repo also belongs to the window on the repo root (root: set by the app's hub).
+  const inProject = (project, s) => !project || Paths.norm(s.project) === Paths.norm(project)
+    || (!!s.root && Paths.norm(s.root) === Paths.norm(project));
 
   // The sessions list: filter = { sources: Set, project, search }. Asking first, then live, then idle;
   // newest first within each.

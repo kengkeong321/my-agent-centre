@@ -6,14 +6,14 @@
 //! agents and lastTs) and the main process's event hub (hub_session: an event-shaped record a reloaded
 //! window rebuilds from, via upsertSession). The rules both apply live once, in merge_session_facts:
 //!   key    source|sessionId (session_key)
-//!   fields a non-empty projectKey / project / title / firstPrompt replaces the kept one; an empty one
+//!   fields a non-empty projectKey / project / root / title / firstPrompt replaces the kept one; an empty one
 //!          never clears it
 //!   time   the later of the kept timestamp and the event's
 use crate::js;
 use serde_json::{Map, Value};
 
 // ───── Session merge (shared with the page) ────────────────────────────────────────────────────
-pub const SESSION_FIELDS: [&str; 4] = ["projectKey", "project", "title", "firstPrompt"];
+pub const SESSION_FIELDS: [&str; 5] = ["projectKey", "project", "root", "title", "firstPrompt"];
 
 /// `${ev.source}|${ev.sessionId}`.
 pub fn session_key(ev: &Value) -> String {

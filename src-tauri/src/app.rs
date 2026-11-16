@@ -314,6 +314,7 @@ impl App {
     fn on_watcher(&self, event: &str, ev: &Value) {
         match event {
             "event" => {
+                let ev = &self.hub.with_root(ev);
                 self.hub.on_event(ev);
                 self.notify.on_watcher_event(ev);
                 self.send_queue.on_watcher_event(ev);

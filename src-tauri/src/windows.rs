@@ -149,7 +149,11 @@ impl Windows {
     }
     /// The window a session's toast belongs to: the one on its folder, else one on "All projects".
     pub fn owner_window(&self, project: Option<&str>) -> Option<WebviewWindow> {
-        project.filter(|p| !p.is_empty()).and_then(|p| self.window_on(Some(p), None)).or_else(|| self.window_on(None, None))
+        let project = project.filter(|p| !p.is_empty());
+        project
+            .and_then(|p| self.window_on(Some(p), None))
+            .or_else(|| project.and_then(cdt_core::paths::git_root).and_then(|r| self.window_on(Some(&r), None)))
+            .or_else(|| self.window_on(None, None))
     }
     pub fn bring_up(w: &WebviewWindow) {
         if w.is_minimized().unwrap_or(false) {
@@ -429,8 +433,11 @@ impl Windows {
     pub fn show_session(self: &Arc<Self>, key: &str, project: Option<&str>) -> Value {
         let v = project.map(|p| self.validate(p)).unwrap_or(json!({ "ok": false }));
         let ok = v["ok"].as_bool().unwrap_or(false);
+        // A session in a subfolder of a git repo belongs to the repo root's window (SessionModel.inProject).
         let path = v["path"].as_str().map(str::to_string);
+        let root = path.as_deref().and_then(cdt_core::paths::git_root);
         let w = (if ok { self.window_on(path.as_deref(), None) } else { None })
+            .or_else(|| if ok { root.as_deref().and_then(|r| self.window_on(Some(r), None)) } else { None })
             .or_else(|| self.window_on(None, None))
             .or_else(|| if !ok { self.primary().or_else(|| self.main_windows().into_iter().next()) } else { None });
         if let Some(w) = w {
@@ -438,7 +445,7 @@ impl Windows {
             self.send(w.label(), "stage:focus-session", json!({ "key": key }));
             return json!({ "ok": true, "focused": true });
         }
-        let _ = self.create_main(if ok { path } else { None }, false, Some(key.to_string()), None);
+        let _ = self.create_main(if ok { root.or(path) } else { None }, false, Some(key.to_string()), None);
         json!({ "ok": true, "opened": true })
     }
 

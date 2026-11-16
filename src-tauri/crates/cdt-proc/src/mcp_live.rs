@@ -23,7 +23,12 @@ use tokio::task::JoinHandle;
 const POLL_MS: u64 = 20 * 1000;
 const FOCUS_RECHECK_MS: i64 = 5 * 1000;
 const CREATED_SLACK_MS: f64 = 1000.0;
+#[cfg(not(test))]
 const PS_TIMEOUT: Duration = Duration::from_millis(20000);
+/// The real-powershell tests share a cold CI runner, where the first Get-CimInstance can take well over 20 s
+/// while WMI starts up. A timeout there is the runner, not the code, so the tests get a longer budget.
+#[cfg(test)]
+const PS_TIMEOUT: Duration = Duration::from_millis(120_000);
 const PS_MAX_BUFFER: usize = 16 * 1024 * 1024;
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -321,7 +326,7 @@ pub(crate) async fn run_ps(script: &str, max_buffer: usize) -> Result<String, St
         Ok(r) => r,
         Err(_) => {
             let _ = child.start_kill();
-            return Err(format!("Command failed: {shown}\n"));
+            return Err(format!("Command failed: {shown}\ntimed out after {} ms", PS_TIMEOUT.as_millis()));
         }
     };
     if !fits {

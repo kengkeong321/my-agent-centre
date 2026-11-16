@@ -15,7 +15,7 @@ fn old_hub(prev: Option<&Value>, ev: &Value) -> Value {
     o.insert("kind".into(), json!("session"));
     o.insert("source".into(), ev["source"].clone());
     o.insert("sessionId".into(), ev["sessionId"].clone());
-    for (k, v) in [("projectKey", or("projectKey")), ("project", or("project")), ("title", or("title"))] {
+    for (k, v) in [("projectKey", or("projectKey")), ("project", or("project")), ("root", or("root")), ("title", or("title"))] {
         set(&mut o, k, v);
     }
     let num = |v: Option<&Value>| v.filter(|v| truthy(v)).and_then(|v| v.as_f64()).unwrap_or(0.0);

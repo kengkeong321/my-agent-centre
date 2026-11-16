@@ -256,6 +256,10 @@ test('inProject: no folder means every session; otherwise the same folder howeve
   assert.ok(SM.inProject('C:\\Repo', { project: 'c:/repo/' }));
   assert.ok(!SM.inProject('C:\\Repo', { project: 'C:\\Repo2' }));
   assert.ok(!SM.inProject('C:\\Repo', {}));
+  // A session started in a subfolder of a git repo also belongs to the repo root's window, not to a sibling.
+  assert.ok(SM.inProject('C:\\Repo', { project: 'C:\\Repo\\src-tauri', root: 'c:/repo' }));
+  assert.ok(SM.inProject('C:\\Repo\\src-tauri', { project: 'C:\\Repo\\src-tauri', root: 'C:\\Repo' }));
+  assert.ok(!SM.inProject('C:\\Repo\\web', { project: 'C:\\Repo\\src-tauri', root: 'C:\\Repo' }));
 });
 // ─────────────────────────────────────────────────────────
 
@@ -470,7 +474,7 @@ function oldHub(prev, ev) {
   prev = prev || {};
   return {
     ...prev, kind: 'session', source: ev.source, sessionId: ev.sessionId, projectKey: ev.projectKey || prev.projectKey,
-    project: ev.project || prev.project, title: ev.title || prev.title,
+    project: ev.project || prev.project, root: ev.root || prev.root, title: ev.title || prev.title,
     ts: Math.max(prev.ts || 0, ev.ts || 0) || undefined,
     firstPrompt: ev.firstPrompt || prev.firstPrompt,
     dormant: ev.kind === 'agent' ? false : (ev.dormant === true || !!prev.dormant),

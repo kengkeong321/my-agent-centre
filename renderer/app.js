@@ -1310,7 +1310,7 @@
   // This main window shows the session itself when it can (same folder, or "All projects"); otherwise
   // the app brings up the window already on it, or opens one (window:showSession).
   async function showSessionWindow(s) {
-    if (!A.solo && (!S.project || !s.project || normPath(s.project) === normPath(S.project))) {
+    if (!A.solo && (!s.project || inProject(s))) {
       select(s.key);
       showChatTab();
       dirty();
@@ -1445,8 +1445,8 @@
   function select(key) {
     let s = key && S.sessions.get(key);
     // The Agents window follows a session from another folder (its folder switches with it).
-    if (s && A.mode && S.project && s.project && normPath(s.project) !== normPath(S.project)) { S.project = s.project; renderAgentsFolder(); }
-    if (s && S.project && normPath(s.project) !== normPath(S.project)) s = null;
+    if (s && A.mode && S.project && s.project && !inProject(s)) { S.project = s.project; renderAgentsFolder(); }
+    if (s && !inProject(s)) s = null;
     const prev = S.selected;
     S.selected = s ? s.key : null;
     showTitle('session'); // the Agents window's title names the selected session
@@ -3251,7 +3251,7 @@
     if (s) addLog(s, { id: p.agentId || 'main', agentType: p.agentType || 'main' }, { ts: p.ts || Date.now(), state: 'planning', detail: `Auto-allowed ${p.tool} in plan mode${from}` });
   }
   const askProject = (p) => { const s = sessionOf(p.sessionId); return (s && s.project) || p.cwd || null; };
-  const askMine = (p) => { const project = askProject(p); return !project || inProject({ project }); };
+  const askMine = (p) => { const s = sessionOf(p.sessionId); const project = askProject(p); return !project || inProject(s && s.project ? s : { project }); };
 
   function onPermissionDone({ reqId }) {
     if (!C.asks.delete(reqId)) return;
@@ -6657,7 +6657,7 @@
     window.stage.onFocusSession(({ key }) => {
       const s = S.sessions.get(key);
       if (!s) return;
-      if (S.project && normPath(s.project) !== normPath(S.project)) setProject(null);
+      if (!inProject(s)) setProject(null);
       select(key);
       showChatTab();
       dirty();

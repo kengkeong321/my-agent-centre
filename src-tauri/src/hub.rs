@@ -3,6 +3,7 @@
 // as 'stage:events', batched every 80 ms.
 use crate::windows::Windows;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,6 +15,8 @@ struct Inner {
     agents: Map<String, Value>,
     pending: Vec<Value>,
     timer: bool,
+    /// folder (normalized) -> the git work tree it sits in, looked up once per folder.
+    roots: HashMap<String, Option<String>>,
 }
 
 pub struct Hub {
@@ -24,6 +27,22 @@ pub struct Hub {
 impl Hub {
     pub fn new(windows: Arc<Windows>) -> Self {
         Hub { windows, inner: Arc::default() }
+    }
+
+    /// The event with `root` added: the git work tree its project folder sits in. A window on the repo
+    /// root lists a session started in one of its subfolders (SessionModel.inProject, Windows::show_session).
+    pub fn with_root(&self, ev: &Value) -> Value {
+        let mut out = ev.clone();
+        let Some(project) = ev["project"].as_str().filter(|p| !p.is_empty()) else { return out };
+        let root = {
+            let key = cdt_core::paths::norm(project);
+            let mut i = self.inner.lock().unwrap();
+            i.roots.entry(key).or_insert_with(|| cdt_core::paths::git_root(project)).clone()
+        };
+        if let (Some(r), Some(o)) = (root, out.as_object_mut()) {
+            o.insert("root".into(), Value::String(r));
+        }
+        out
     }
 
     pub fn on_event(&self, ev: &Value) {
