@@ -4154,11 +4154,15 @@
   // session wins so the explorer shows the folder of the conversation in front of the user, which on
   // an "All projects" window changes with the selection. vsFolder / pickNewCwd put the filter first.
   const explorerRoot = () => { const s = curSession(); return (s && s.project) || C.newFor || S.project || null; };
+  // The Explorer tree's own folder: as explorerRoot, but a session in a subfolder of the window's folder
+  // keeps the window's folder, and with no window folder the session's git work tree wins over its cwd.
+  // Only the tree uses this; terminal, tools, GitHub and Agents keep explorerRoot.
+  const treeRoot = () => SessionModel.explorerFolder(S.project, curSession()) || C.newFor || S.project || null;
 
   // Called from renderShell on every render: cheap unless the folder changed.
   function syncExplorerRoot() {
     if (A.mode) return;
-    const raw = explorerRoot();
+    const raw = treeRoot();
     if (normPath(raw) === normPath(X.raw)) return;
     X.raw = raw;
     X.root = null;
@@ -4285,7 +4289,7 @@
     }
   }
 
-  // The header's branch chip: the folder's repository's current branch (a detached HEAD shows its
+  // The Explorer's branch bar (panel bottom): the folder's repository's current branch (a detached HEAD shows its
   // commit); hidden outside a repository. Click: the GitHub window's branch menu (github.js ghBranchMenuAt).
   // It follows HEAD through refreshGit, which the watcher runs when .git/HEAD moves.
   function exRenderBranch(has) {

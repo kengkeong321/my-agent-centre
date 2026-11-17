@@ -281,6 +281,29 @@ fn a_live_untitled_session_carries_its_first_prompt() {
 }
 
 #[test]
+fn a_new_session_that_opens_with_a_local_command_is_announced() {
+    run(async {
+        let (_d, root) = temp_root();
+        let now = node::now_ms();
+        let t = iso(now);
+        // The three lines Claude Code writes for `/advisor opus` sent as a chat's first message.
+        let body = line(json!({ "type": "user", "isMeta": true, "cwd": CWD, "entrypoint": "sdk-ts", "timestamp": t, "message": { "role": "user", "content": "<local-command-caveat>Caveat</local-command-caveat>" } }))
+            + &line(json!({ "type": "user", "cwd": CWD, "entrypoint": "sdk-ts", "timestamp": t, "message": { "role": "user", "content": "<command-name>/advisor</command-name>\n<command-message>advisor</command-message>\n<command-args>opus</command-args>" } }))
+            + &line(json!({ "type": "system", "subtype": "local_command", "cwd": CWD, "entrypoint": "sdk-ts", "timestamp": t, "content": "<local-command-stdout>Advisor set to Opus 5.5</local-command-stdout>" }));
+        let (id, _) = write_session(&root, &body, 1000.0);
+        let (w, rec) = make_watcher(&root, json!({}), None);
+        w.scan().await;
+        let sess = || events(&rec).into_iter().filter(|e| e["kind"] == "session" && e["sessionId"] == id.as_str() && e["dormant"].is_null()).collect::<Vec<_>>();
+        until(|| !sess().is_empty()).await;
+        assert_eq!(sess().len(), 1, "{:?}", sess());
+        assert_eq!(sess()[0]["project"], CWD);
+        assert_eq!(sess()[0]["source"], "sdk");
+        assert!(events(&rec).iter().all(|e| e["kind"] != "agent" || e["sessionId"] != id.as_str()), "a command is not a prompt");
+        w.stop();
+    });
+}
+
+#[test]
 fn a_live_session_tailed_past_its_first_prompt_reads_it_from_the_head() {
     run(async {
         let (_d, root) = temp_root();

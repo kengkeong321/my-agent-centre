@@ -1384,6 +1384,12 @@ impl Core {
             }
             return;
         }
+        // A local command's output (/advisor, /model, …) carries no prompt, so nothing below
+        // announces its session. A new chat that opens with one must still show up at once.
+        if is_main && ty == "system" && field(o, "subtype") == "local_command" {
+            emit_session(&self.emitter, &st.config, s);
+            return;
+        }
         if ty != "assistant" && ty != "user" {
             return;
         }

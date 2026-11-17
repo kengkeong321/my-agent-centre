@@ -175,6 +175,14 @@
   const inProject = (project, s) => !project || Paths.norm(s.project) === Paths.norm(project)
     || (!!s.root && Paths.norm(s.root) === Paths.norm(project));
 
+  // The folder the Explorer tree opens on for a session: the window's folder when the session ran in it
+  // or under it, else the session's git work tree, else its own folder. null when it has no folder.
+  const explorerFolder = (project, s) => {
+    if (!s || !s.project) return null;
+    if (project && (Paths.same(s.project, project) || Paths.isUnder(s.project, project))) return project;
+    return s.root || s.project;
+  };
+
   // The sessions list: filter = { sources: Set, project, search }. Asking first, then live, then idle;
   // newest first within each.
   function visibleSessions(ctx, sessions, filter) {
@@ -261,7 +269,7 @@
 
   return {
     isActiveState, pendingFor, heldFor, upsertSession, display, nextChange, rawStatus, isMarkedInactive, sessionStatus,
-    inProject, visibleSessions, turnOpen, composeMode, recentFolders, shellFromSaved,
+    inProject, explorerFolder, visibleSessions, turnOpen, composeMode, recentFolders, shellFromSaved,
     SESSION_FIELDS, sessionKey, mergeSessionFacts, hubSession,
   };
 });

@@ -1095,7 +1095,8 @@ window.GitHubTab = function install(app) {
   const ghClamp = UI.clamp;
   // A drop-down under a toolbar button: a filter box, a list, and a footer.
   // dock: an element the drop-down covers exactly instead (GitHub Desktop's repository list over the sidebar).
-  function ghDrop(btn, { title, placeholder, headExtra, foot, dock }) {
+  // above: open over the button instead of under it (the Explorer's branch bar at the panel bottom).
+  function ghDrop(btn, { title, placeholder, headExtra, foot, dock, above }) {
     closeCtx();
     closeMenus();
     const r = btn.getBoundingClientRect();
@@ -1111,7 +1112,11 @@ window.GitHubTab = function install(app) {
       el('div', { class: 'gh-drop-head' }, filter, headExtra || null), list, foot ? el('div', { class: 'gh-drop-foot' }, ...foot) : null);
     document.body.append(m);
     if (docked) window.addEventListener('resize', () => m.remove(), { once: true }); // the sidebar it covers moved
-    else ghClamp(m);
+    else {
+      // Pinned by its bottom edge, so the branch list filling in later grows it upward, not over the bar.
+      if (above) Object.assign(m.style, { top: 'auto', bottom: `${Math.round(window.innerHeight - r.top + 4)}px`, maxHeight: `${Math.max(120, Math.round(r.top - 8))}px` });
+      ghClamp(m);
+    }
     filter.focus();
     filter.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); const first = list.querySelector('.menu-item:not([disabled])'); if (first) first.click(); }
@@ -1770,8 +1775,8 @@ window.GitHubTab = function install(app) {
   // below. mode 'compare': the branch History compares with. mode 'cherry': pick the branch to copy shas
   // to (GitHub Desktop's cherry-pick branch list); a commit dragged onto the branch button opens it too,
   // and dropping on a branch copies the commits there.
-  // at: the Explorer header's branch chip (ghBranchMenuAt) in a main window, where the GitHub view is not
-  // on screen: the same switch list under the chip, without the pull requests tab, the merge button, the
+  // at: the Explorer's branch bar (ghBranchMenuAt) in a main window, where the GitHub view is not
+  // on screen: the same switch list above the bar, without the pull requests tab, the merge button, the
   // branch actions and the row menu, which all work on the GitHub view.
   async function ghBranchMenu(mode = 'switch', shas, at) {
     if (!G.cur || !G.info) return;
@@ -1801,7 +1806,7 @@ window.GitHubTab = function install(app) {
     const newBtn = plain ? el('button', { class: 'btn sm', onclick: () => { closeCtx(); ghNewBranch(); } }, 'New branch') : null;
     const cmpBtn = $('#ghCompareBtn');
     const anchor = ex ? at : compare && cmpBtn.offsetParent ? cmpBtn : $('#ghBranchBtn'); // History's Compare button when it shows
-    const { m, list, filter } = ghDrop(anchor, { title: titles[mode] || null, placeholder: 'Filter branches', headExtra: newBtn, foot });
+    const { m, list, filter } = ghDrop(anchor, { title: titles[mode] || null, placeholder: 'Filter branches', headExtra: newBtn, foot, above: ex });
     if (cherry) m.dataset.cherry = '1';
     m.dataset.mode = mode;
     // Branches / Pull requests tabs (a repository on GitHub only).
@@ -1937,7 +1942,7 @@ window.GitHubTab = function install(app) {
     ]);
   }
 
-  // The Explorer header's branch chip (app.js): the branch menu for repo, under the chip. Only a main
+  // The Explorer's branch bar (app.js): the branch menu for repo, above the bar. Only a main
   // window calls it; there the GitHub view is never on screen, so the menu works on G.cur / G.info read
   // here, and ghOp / ghSay report through the banner instead of the GitHub view (ghAway).
   async function ghBranchMenuAt(repo, at) {

@@ -261,6 +261,19 @@ test('inProject: no folder means every session; otherwise the same folder howeve
   assert.ok(SM.inProject('C:\\Repo\\src-tauri', { project: 'C:\\Repo\\src-tauri', root: 'C:\\Repo' }));
   assert.ok(!SM.inProject('C:\\Repo\\web', { project: 'C:\\Repo\\src-tauri', root: 'C:\\Repo' }));
 });
+
+test('explorerFolder: the window folder holds a subfolder session; no window folder means the repo root', () => {
+  const sub = { project: 'C:\\Repo\\src-tauri', root: 'C:\\Repo' };
+  assert.equal(SM.explorerFolder('C:\\Repo', sub), 'C:\\Repo');
+  assert.equal(SM.explorerFolder('C:\\Repo', { project: 'c:/repo/', root: 'C:\\Repo' }), 'C:\\Repo');
+  assert.equal(SM.explorerFolder('C:\\Repo\\src-tauri', sub), 'C:\\Repo\\src-tauri');
+  assert.equal(SM.explorerFolder(null, sub), 'C:\\Repo');
+  assert.equal(SM.explorerFolder(null, { project: 'C:\\Notes\\a' }), 'C:\\Notes\\a');
+  assert.equal(SM.explorerFolder('C:\\Repo\\web', sub), 'C:\\Repo');
+  assert.equal(SM.explorerFolder('C:\\Other', { project: 'C:\\Notes' }), 'C:\\Notes');
+  assert.equal(SM.explorerFolder('C:\\Repo', {}), null);
+  assert.equal(SM.explorerFolder('C:\\Repo', null), null);
+});
 // ─────────────────────────────────────────────────────────
 
 // ───── composeMode ────────────────────────────────────────────────────
