@@ -10,6 +10,7 @@ mod host;
 mod hub;
 mod ipc;
 mod selfupdate;
+mod window_state;
 mod windows;
 
 use tauri::Manager;

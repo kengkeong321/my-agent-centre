@@ -79,6 +79,8 @@ window.stage = {
     openFolder: call('window:openFolder'),
     showSession: call('window:showSession'),
     setProject: call('window:setProject'),
+    // The chat this window shows ({ session, sessionFolder, newIn }), reopened on the next launch.
+    setSession: call('window:setSession'),
   },
   transcript: call('transcript'),
   chat: {

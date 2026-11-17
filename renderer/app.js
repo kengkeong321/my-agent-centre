@@ -119,7 +119,9 @@
     selected: null,
     // Agents / GitHub windows start on the folder they were opened for (?project=), never on the
     // primary window's saved filter: that is what kept the Agents window on one folder.
-    project: W.project || (K.remembersFolder ? store.get('project', null) : null),
+    // The primary window starts on the filter saved with the open windows (windows-state.json, ?filter=),
+    // never on localStorage: dev runs share that storage and left a temp folder there.
+    project: W.project || (K.remembersFolder ? K.filter : null),
     // Sessions this app starts are 'sdk'; they are part of the history too (once added to an older saved filter).
     sources: new Set((() => { const v = store.get('sources', ['vscode', 'cli', 'sdk']); if (!store.get('sources.sdk', false)) { store.set('sources.sdk', true); if (!v.includes('sdk')) v.push('sdk'); store.set('sources', v); } return v; })()),
     search: '',
@@ -246,6 +248,7 @@
   function render() {
     if (!S.cfg) return;
     PERF.renders++;
+    reportChat();
     const now = Date.now();
     S.nextChangeAt = Math.min(SessionModel.nextChange(sm(now), S.sessions), now + SAFETY_MS);
     const list = visibleSessions(now);
@@ -1444,6 +1447,7 @@
 
   function select(key) {
     let s = key && S.sessions.get(key);
+    if (s) C.restoreKey = null; // a session chosen (or restored): the saved one no longer takes over
     // The Agents window follows a session from another folder (its folder switches with it).
     if (s && A.mode && S.project && s.project && !inProject(s)) { S.project = s.project; renderAgentsFolder(); }
     if (s && !inProject(s)) s = null;
@@ -1876,6 +1880,12 @@
   const C = {
     runtime: null, runtimeAt: 0, lists: new Map(), chats: new Map(), asks: new Map(), drafts: new Map(), files: new Map(), queued: [],
     newFor: null, newChat: null, newView: null, selectWhenSeen: null, slash: null, ui: null, pendingMode: null,
+    // Reopened at launch: the saved session to select once listed, the New session folder it opened on,
+    // and the last chat reported to the app (window:setSession).
+    restoreKey: null, restoreOn: null, reported: '',
+    // Until boot has restored the saved chat, renders report nothing: an early report of "no chat" would
+    // overwrite the saved one.
+    restoring: K.restore,
   };
   const pendingModeFor = (t) => (C.pendingMode && t && C.pendingMode.key === t.key ? C.pendingMode.mode : null);
   // The mode a new session opens in: the one the user set as default in the Modes menu, else NEW_CHAT_MODE.
@@ -3077,6 +3087,54 @@
     renderAsks(t);
     updateComposer();
   }
+
+  // ───── Reopened windows ────────────────────────────────────────────────────
+  // Tells the app which chat this window shows, so the next launch reopens it there. Sent only on a
+  // change, and not while a reopened window still waits for its saved session to be listed: a kill in
+  // that moment would otherwise save the New session screen in its place.
+  function reportChat() {
+    if (!K.reportsProject || A.solo || C.restoring || C.restoreKey || !window.stage.window.setSession) return;
+    const s = S.selected && S.sessions.get(S.selected);
+    const chat = SessionModel.savedChat(S.selected, s && s.project, C.newFor);
+    const sig = JSON.stringify(chat);
+    if (sig === C.reported) return;
+    C.reported = sig;
+    window.stage.window.setSession(chat).catch(() => {});
+  }
+
+  // ?restore=1: back on the chat the window showed when the app last ran. 'ok': on that folder's New
+  // session screen, its saved session selected once listed. 'gone': the folder was deleted. 'none':
+  // nothing was saved but the folder filter.
+  async function restoreChat() {
+    const want = K.sessionFolder || K.newIn || S.project;
+    const check = [...new Set([want, S.project].filter(Boolean))];
+    if (!check.length) return 'none';
+    const ok = await window.stage.folders.exists(check).catch(() => null);
+    const live = (p) => !ok || !!ok[check.indexOf(p)];
+    if (S.project && !live(S.project)) setProject(null);
+    if (!live(want)) return 'gone';
+    // The window's own folder first: a session in a repo subfolder sits under the repo-root window.
+    startNewIn(K.newIn || S.project || K.sessionFolder);
+    if (K.session) {
+      C.restoreKey = K.session;
+      C.restoreOn = C.newFor;
+      setTimeout(() => { if (C.restoreKey === K.session) { C.restoreKey = null; dirty(); } }, 30000);
+      tryRestore();
+    }
+    return 'ok';
+  }
+  function tryRestore() {
+    const key = C.restoreKey;
+    if (!key) return;
+    const listed = S.sessions.has(key);
+    const draft = C.ui && C.ui.ta ? C.ui.ta.value : '';
+    if (SessionModel.restorePick({ key, listed, selected: S.selected, newFor: C.newFor, openedOn: C.restoreOn, draft })) {
+      select(key);
+      showChatTab();
+    }
+    if (listed) C.restoreKey = null; // listed but the user moved on: leave them where they are
+  }
+  // ─────────────────────────────────────────────────────────
 
   function trySelectNew() {
     const id = C.selectWhenSeen;
@@ -6177,7 +6235,6 @@
     if (swap) saveShell(); // under the folder being left
     S.project = p || null;
     if (swap) swapShell();
-    if (K.remembersFolder) store.set('project', S.project);
     if (K.reportsProject) window.stage.window.setProject(S.project);
     if (A.mode) renderAgentsFolder();
     setText($('#projectLabel'), S.project ? baseName(S.project) : 'All projects');
@@ -6615,6 +6672,7 @@
       default: break;
     }
     if (C.selectWhenSeen) trySelectNew();
+    if (C.restoreKey) tryRestore();
   }
 
   async function boot() {
@@ -6705,16 +6763,21 @@
     }
     // Opened from the New session screen's folder choice (?new=1): start on this folder's New session.
     if (W.newSession && W.project && !A.solo) startNewIn(W.project);
+    // Reopened at launch: back on its saved chat (Reopened windows, above).
+    const restored = K.restore && !A.mode && !A.solo ? await restoreChat() : null;
+    C.restoring = false;
     // Opened from a sessions-menu row in another folder (?session=<key>): start on that session.
-    if (W.session && !A.solo) { select(W.session); showChatTab(); }
+    if (W.session && !K.restore && !A.solo) { select(W.session); showChatTab(); }
     // Opened for a conflicted file double-clicked in the GitHub window (?open=<file>): show it in the editor.
     if (W.open && !A.solo) openFile(W.open, { pin: true, focus: true });
     // Reopened with nothing open: land on the New session screen for the window's folder,
     // else the folder of the most recently active session.
-    if (!A.mode && !A.solo && !C.newFor && !S.selected && S.ui && S.ui.tab === 'chat') {
-      const f = S.project || (recentFolders()[0] || {}).path;
+    if (!A.mode && !A.solo && !C.newFor && !S.selected && S.ui && (S.ui.tab === 'chat' || restored === 'gone')) {
+      const f = S.project || ((await liveFolders(recentFolders()))[0] || {}).path;
       if (f) startNewIn(f);
     }
+    // Its saved folder was deleted: the Recent folders list, to pick where to carry on.
+    if (restored === 'gone') openRecentFolders();
     renderPanel();
     initUsage();
     initMcpLive();

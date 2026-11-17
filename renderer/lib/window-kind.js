@@ -6,6 +6,8 @@
 //
 // main   — the primary window (no ?project, ?view): remembers its folder filter.
 // folder — a further main window opened on one folder (?project=path, optionally &new=1 / &session=key).
+// Either main kind reopened at launch carries &restore=1, its saved chat (&session=key&sessionFolder=path,
+// or &newIn=path for a New session screen) and, for main, its saved folder filter (&filter=path).
 // agents — the Agents window (?view=agents&session=key&project=folder): only the Agents panel.
 // github — the GitHub window (?view=github&project=folder): only the GitHub view.
 // agents and github are "solo": no title bar, activity bar, tabs, dock or saved shell state.
@@ -33,7 +35,7 @@
   //   panels         — the kind-dependent panels: agents / github shown, terminal available
   //   layout         — null: the shell layout is restored from storage; else () => the fixed layout
   //   persistsShell  — saves its shell layout (per folder) and swaps it on a folder change
-  //   remembersFolder — restores and saves the folder filter ('cas.project')
+  //   remembersFolder — starts on the folder filter saved with the open windows (?filter=, windows-state.json)
   //   reportsProject — tells main which folder it is on (window.stage.window.setProject)
   //   titleFollows   — the change that (re)sets the title: 'project', 'session' or 'repo'. Until it
   //                    first happens the window keeps the page's <title> ("Claude Dev Tool").
@@ -83,6 +85,11 @@
       session: q.get('session') || null,
       newSession: q.get('new') === '1',
       open: q.get('open') || null, // a file to open in the editor (a conflicted file from the GitHub window)
+      // Reopened at launch from the saved windows: the folder filter and the chat it showed.
+      restore: q.get('restore') === '1',
+      filter: q.get('filter') || null,
+      sessionFolder: q.get('sessionFolder') || null,
+      newIn: q.get('newIn') || null,
     });
   }
 

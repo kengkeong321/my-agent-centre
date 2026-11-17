@@ -275,8 +275,11 @@ impl App {
             let _ = windows.minimize_to_tray.set(Arc::new(move || a.upgrade().map_or(false, |a| a.ui_bool("minimizeToTray"))));
         }
 
-        // whenReady
-        windows.create_main(None, false, None, None)?;
+        // whenReady: reopen the main windows open last run (windows-state.json), else one on its own.
+        // A screenshot run always starts from one plain window.
+        if crate::devshot::active() || !windows.restore_mains() {
+            windows.create_main(None, false, None, None)?;
+        }
         if std::env::var("CAS_WINDOW").as_deref() == Ok("github") {
             windows.open_github(std::env::var("CAS_PROJECT").ok().filter(|s| !s.is_empty()));
         }

@@ -126,3 +126,18 @@ test('per-kind facts: body class, panels, persistence, title bar', () => {
   assert.deepEqual(facts('?view=agents'), ['agents-window', { agents: true, github: false, terminal: false }, false, false, false, false]);
   assert.deepEqual(facts('?view=github'), ['github-window', { agents: false, github: true, terminal: false }, false, false, false, false]);
 });
+
+test('fromSearch: a window reopened at launch carries its saved filter and chat', () => {
+  const k = WindowKind.fromSearch('?restore=1&filter=C%3A%5Crepo&session=sdk%7Cabc&sessionFolder=C%3A%5Crepo%5Capp');
+  assert.equal(k.id, 'main');
+  assert.equal(k.restore, true);
+  assert.equal(k.filter, 'C:\\repo');
+  assert.equal(k.session, 'sdk|abc');
+  assert.equal(k.sessionFolder, 'C:\\repo\\app');
+  assert.equal(k.newIn, null);
+  const f = WindowKind.fromSearch('?restore=1&project=C%3A%5Cb&newIn=C%3A%5Cb');
+  assert.equal(f.id, 'folder');
+  assert.equal(f.newIn, 'C:\\b');
+  const plain = WindowKind.fromSearch('');
+  assert.deepEqual([plain.restore, plain.filter, plain.sessionFolder, plain.newIn], [false, null, null, null]);
+});

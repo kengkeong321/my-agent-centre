@@ -3,9 +3,11 @@
 // (renderer/lib/window-kind.js). Labels: "main" (the first main window), "main-2", "main-3", …,
 // "agents", "github". A window is addressed by its label everywhere.
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use crate::window_state::{self, Entry};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 pub const AGENTS: &str = "agents";
@@ -34,6 +36,11 @@ struct Inner {
     normal: HashMap<String, Bounds>,
     /// zoom level per window (factor 1.2^level).
     zoom: HashMap<String, f64>,
+    /// What reopens each main window next launch (window_state.rs): kind, chat, physical geometry.
+    /// The folder filter is `project` above, merged in when saved.
+    saved: HashMap<String, Entry>,
+    /// Main windows the user closed while others stayed open: left out of the saved set.
+    closed: HashSet<String>,
     quitting: bool,
     tray: bool,
 }
@@ -56,6 +63,8 @@ pub struct Windows {
     pub on_closed: OnceLock<Arc<dyn Fn(&str) + Send + Sync>>,
     /// A window's page reloaded or crashed and came back: shells it owned are gone from the page.
     pub on_reload: OnceLock<Arc<dyn Fn(&str) + Send + Sync>>,
+    /// Wakes the writer of windows-state.json (debounced).
+    persist_tx: Mutex<mpsc::Sender<()>>,
 }
 
 // ───── Helpers ────────────────────────────────────────────────────
@@ -85,7 +94,8 @@ fn query(pairs: &[(&str, String)]) -> String {
 
 impl Windows {
     pub fn new(app: AppHandle, user_dir: PathBuf, shot_kind: Option<String>) -> Arc<Self> {
-        Arc::new(Windows {
+        let (tx, rx) = mpsc::channel();
+        let me = Arc::new(Windows {
             app,
             user_dir,
             inner: Mutex::new(Inner { next: 1, ..Default::default() }),
@@ -96,7 +106,10 @@ impl Windows {
             shot_kind,
             on_closed: OnceLock::new(),
             on_reload: OnceLock::new(),
-        })
+            persist_tx: Mutex::new(tx),
+        });
+        Self::spawn_writer(Arc::downgrade(&me), rx);
+        me
     }
 
     pub fn app_handle(&self) -> &AppHandle {
@@ -104,6 +117,8 @@ impl Windows {
     }
 
     pub fn set_quitting(&self) {
+        // Saved now, while every window is still open: a change in the last 300 ms would miss the debounce.
+        self.write_state();
         self.inner.lock().unwrap().quitting = true;
     }
     pub fn set_tray(&self, on: bool) {
@@ -163,15 +178,30 @@ impl Windows {
         let _ = w.set_focus();
     }
     pub fn set_project(&self, label: &str, p: Option<String>) {
-        let mut i = self.inner.lock().unwrap();
-        match p.filter(|s| !s.is_empty()) {
-            Some(p) => {
-                i.project.insert(label.to_string(), p);
-            }
-            None => {
-                i.project.remove(label);
+        {
+            let mut i = self.inner.lock().unwrap();
+            match p.filter(|s| !s.is_empty()) {
+                Some(p) => {
+                    i.project.insert(label.to_string(), p);
+                }
+                None => {
+                    i.project.remove(label);
+                }
             }
         }
+        self.persist();
+    }
+    /// window:setSession — the chat a main window shows: a session (and its folder), or the New session
+    /// screen's folder, or neither.
+    pub fn set_session(&self, label: &str, session: Option<String>, session_folder: Option<String>, new_in: Option<String>) {
+        {
+            let mut i = self.inner.lock().unwrap();
+            let Some(e) = i.saved.get_mut(label) else { return };
+            e.session = session;
+            e.session_folder = session_folder;
+            e.new_in = new_in;
+        }
+        self.persist();
     }
     // ─────────────────────────────────────────────────────────
 
@@ -248,9 +278,93 @@ impl Windows {
     }
     // ─────────────────────────────────────────────────────────
 
+    // ───── Saved windows (windows-state.json) ────────────────────────────────────────────────────
+    /// One writer thread: a burst of changes (a window being dragged) is written once, 300 ms after the last.
+    fn spawn_writer(me: Weak<Self>, rx: mpsc::Receiver<()>) {
+        std::thread::spawn(move || {
+            while rx.recv().is_ok() {
+                while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+                let Some(w) = me.upgrade() else { break };
+                w.write_state();
+            }
+        });
+    }
+    fn persist(&self) {
+        let _ = self.persist_tx.lock().unwrap().send(());
+    }
+    /// The open main windows in label order, as they reopen next launch. None while quitting: windows
+    /// closing on the way out must not shrink the set.
+    fn snapshot(&self) -> Option<Vec<Entry>> {
+        let open: Vec<String> = self.main_windows().iter().map(|w| w.label().to_string()).collect();
+        let i = self.inner.lock().unwrap();
+        let kept = window_state::kept(&open, &i.closed, i.quitting)?;
+        Some(
+            kept.iter()
+                .filter_map(|l| {
+                    let mut e = i.saved.get(l)?.clone();
+                    e.project = i.project.get(l).cloned();
+                    Some(e)
+                })
+                .collect(),
+        )
+    }
+    fn write_state(&self) {
+        // A screenshot run never overwrites the windows the real app reopens.
+        if crate::devshot::active() {
+            return;
+        }
+        if let Some(list) = self.snapshot() {
+            if let Err(e) = window_state::write(&self.user_dir, &list) {
+                eprintln!("windows: saving {} failed: {e}", window_state::FILE);
+            }
+        }
+    }
+    /// Records a main window's physical position, restored-down size and maximized state.
+    fn capture(&self, w: &WebviewWindow) {
+        if kind_of(w.label()) != "main" || w.is_minimized().unwrap_or(false) {
+            return;
+        }
+        let max = w.is_maximized().unwrap_or(false);
+        let Ok(p) = w.outer_position() else { return };
+        let size = w.inner_size().ok();
+        {
+            let mut i = self.inner.lock().unwrap();
+            let Some(e) = i.saved.get_mut(w.label()) else { return };
+            // Maximized: the position names the monitor it is maximized on; the size stays the restored-down one.
+            e.x = Some(p.x);
+            e.y = Some(p.y);
+            e.maximized = max;
+            if let (false, Some(s)) = (max, size) {
+                e.width = s.width;
+                e.height = s.height;
+            }
+        }
+        self.persist();
+    }
+    /// The saved physical rectangle, when it still overlaps an attached monitor.
+    fn placeable(&self, e: &Entry) -> Option<window_state::Rect> {
+        let (x, y) = (e.x?, e.y?);
+        if e.width == 0 || e.height == 0 {
+            return None;
+        }
+        let areas: Vec<window_state::Rect> = self
+            .app
+            .available_monitors()
+            .unwrap_or_default()
+            .iter()
+            .map(|m| {
+                let a = m.work_area();
+                (a.position.x, a.position.y, a.size.width, a.size.height)
+            })
+            .collect();
+        let r = (x, y, e.width, e.height);
+        window_state::on_a_monitor(r, &areas).then_some(r)
+    }
+    // ─────────────────────────────────────────────────────────
+
     // ───── makeWindow ────────────────────────────────────────────────────
     #[allow(clippy::too_many_arguments)]
-    fn make(self: &Arc<Self>, label: &str, b: Bounds, min: (f64, f64), title: &str, title_bar: bool, maximize: bool, q: &str) -> tauri::Result<WebviewWindow> {
+    fn make(self: &Arc<Self>, label: &str, b: Bounds, min: (f64, f64), title: &str, title_bar: bool, maximize: bool, q: &str, phys: Option<window_state::Rect>) -> tauri::Result<WebviewWindow> {
         let url = if q.is_empty() { "renderer/index.html".to_string() } else { format!("renderer/index.html?{q}") };
         let kind = kind_of(label).to_string();
         let shot = self.shot_kind.as_deref() == Some(kind.as_str()) && (kind != "main" || self.inner.lock().unwrap().primary.as_deref() == Some(label));
@@ -296,6 +410,11 @@ impl Windows {
             builder = builder.center();
         }
         let w = builder.build()?;
+        if let Some((x, y, width, height)) = phys {
+            // Position first: crossing to a monitor of another scale resizes the window, then the size wins.
+            let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+            let _ = w.set_size(tauri::PhysicalSize::new(width, height));
+        }
         if title_bar {
             fill_maximized_gap(&w);
         }
@@ -320,7 +439,10 @@ impl Windows {
     fn on_event(self: &Arc<Self>, w: &WebviewWindow, ev: &WindowEvent) {
         let label = w.label().to_string();
         match ev {
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) => self.track_normal(w),
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                self.track_normal(w);
+                self.capture(w);
+            }
             WindowEvent::Focused(true) => {
                 let _ = w.request_user_attention(None);
                 if kind_of(&label) == "main" {
@@ -336,14 +458,22 @@ impl Windows {
                 };
                 match kind_of(&label) {
                     "main" => {
-                        if !primary {
-                            return; // a folder window just closes
+                        if primary {
+                            self.save_bounds(w, true);
+                            let to_tray = self.minimize_to_tray.get().map_or(false, |f| f());
+                            if !quitting && to_tray && tray {
+                                api.prevent_close();
+                                let _ = w.hide(); // still open: it stays in the saved set
+                                return;
+                            }
                         }
-                        self.save_bounds(w, true);
-                        let to_tray = self.minimize_to_tray.get().map_or(false, |f| f());
-                        if !quitting && to_tray && tray {
-                            api.prevent_close();
-                            let _ = w.hide();
+                        // The user closed one of several main windows: it does not reopen next launch.
+                        // The last one closing quits the app, so that one stays saved and reopens.
+                        let open: Vec<String> = self.main_windows().iter().map(|x| x.label().to_string()).collect();
+                        let closed = self.inner.lock().unwrap().closed.clone();
+                        if window_state::forget_on_close(&label, &open, &closed, quitting) {
+                            self.inner.lock().unwrap().closed.insert(label.clone());
+                            self.persist();
                         }
                     }
                     AGENTS => self.save_bounds(w, false),
@@ -358,6 +488,8 @@ impl Windows {
                 i.project.remove(&label);
                 i.normal.remove(&label);
                 i.zoom.remove(&label);
+                i.saved.remove(&label);
+                i.closed.remove(&label);
                 if i.primary.as_deref() == Some(label.as_str()) {
                     drop(i);
                     let next = self.main_windows().into_iter().find(|x| x.label() != label).map(|x| x.label().to_string());
@@ -379,6 +511,23 @@ impl Windows {
     // ───── Main windows ────────────────────────────────────────────────────
     /// createWindow(project, { newSession, session, openFile })
     pub fn create_main(self: &Arc<Self>, project: Option<String>, new_session: bool, session: Option<String>, open_file: Option<String>) -> tauri::Result<WebviewWindow> {
+        self.open_main(project, new_session, session, open_file, None)
+    }
+
+    /// Reopens the main windows open when the app last ran (windows-state.json). False: none were saved,
+    /// or none could be opened.
+    pub fn restore_mains(self: &Arc<Self>) -> bool {
+        let mut any = false;
+        for e in window_state::read(&self.user_dir) {
+            match self.open_main(None, false, None, None, Some(e)) {
+                Ok(_) => any = true,
+                Err(err) => eprintln!("windows: reopening a saved window failed: {err}"),
+            }
+        }
+        any
+    }
+
+    fn open_main(self: &Arc<Self>, project: Option<String>, new_session: bool, session: Option<String>, open_file: Option<String>, restore: Option<Entry>) -> tauri::Result<WebviewWindow> {
         let (primary, label) = {
             let mut i = self.inner.lock().unwrap();
             let primary = i.primary.as_ref().and_then(|l| self.app.get_webview_window(l)).is_none();
@@ -399,6 +548,9 @@ impl Windows {
             (primary, label)
         };
         let mut b = self.read_bounds("main", (1440.0, 900.0));
+        if let Some(e) = restore {
+            return self.reopen(label, b, e);
+        }
         if !primary {
             // Cascaded from the window in front.
             let from = self.pages().into_iter().find(|w| w.is_focused().unwrap_or(false) && kind_of(w.label()) == "main").or_else(|| self.primary());
@@ -421,11 +573,50 @@ impl Windows {
                 pairs.push(("open", f.clone()));
             }
         }
-        let w = self.make(&label, b, (380.0, 520.0), "Claude Dev Tool", true, !primary || b.maximized, &query(&pairs))?;
-        // Claim the folder now: the page reports it only once loaded (window:setProject).
-        if let Some(p) = project {
-            self.inner.lock().unwrap().project.insert(label, p);
+        let kind = if project.is_some() { "folder" } else { "main" };
+        let w = self.make(&label, b, (380.0, 520.0), "Claude Dev Tool", true, !primary || b.maximized, &query(&pairs), None)?;
+        let sf = w.scale_factor().unwrap_or(1.0);
+        {
+            let mut i = self.inner.lock().unwrap();
+            // Claim the folder now: the page reports it only once loaded (window:setProject).
+            if let Some(p) = project {
+                i.project.insert(label.clone(), p);
+            }
+            let e = Entry { kind: kind.into(), width: (b.width * sf).round() as u32, height: (b.height * sf).round() as u32, ..Default::default() };
+            i.saved.insert(label, e);
         }
+        self.capture(&w);
+        Ok(w)
+    }
+
+    /// One saved main window: same kind, folder and chat, at its physical place, maximized if it was.
+    /// The page (?restore=1) picks the chat back up once the session is listed.
+    fn reopen(self: &Arc<Self>, label: String, b: Bounds, e: Entry) -> tauri::Result<WebviewWindow> {
+        let folder = e.kind == "folder" && e.project.as_deref().is_some_and(|p| !p.is_empty());
+        let mut pairs: Vec<(&str, String)> = vec![("restore", "1".into())];
+        if folder {
+            pairs.push(("project", e.project.clone().unwrap_or_default()));
+        } else {
+            pairs.push(("filter", e.project.clone().unwrap_or_default()));
+        }
+        for (k, v) in [("session", &e.session), ("sessionFolder", &e.session_folder), ("newIn", &e.new_in)] {
+            if let Some(v) = v.as_ref().filter(|s| !s.is_empty()) {
+                pairs.push((k, v.clone()));
+            }
+        }
+        // Off every attached monitor: centred, at the last saved logical size.
+        let phys = self.placeable(&e);
+        let b = Bounds { x: None, y: None, ..b };
+        let w = self.make(&label, b, (380.0, 520.0), "Claude Dev Tool", true, e.maximized, &query(&pairs), phys)?;
+        {
+            let mut i = self.inner.lock().unwrap();
+            if let Some(p) = e.project.clone().filter(|s| !s.is_empty()) {
+                i.project.insert(label.clone(), p);
+            }
+            let kind = if folder { "folder" } else { "main" };
+            i.saved.insert(label, Entry { kind: kind.into(), ..e });
+        }
+        self.capture(&w);
         Ok(w)
     }
 
@@ -544,7 +735,7 @@ impl Windows {
         }
         let b = self.read_bounds(AGENTS, (1000.0, 720.0));
         let q = query(&[("view", "agents".into()), ("session", key.unwrap_or_default()), ("project", project.flatten().unwrap_or_default())]);
-        let _ = self.make(AGENTS, b, (480.0, 360.0), "Agents", false, false, &q);
+        let _ = self.make(AGENTS, b, (480.0, 360.0), "Agents", false, false, &q, None);
     }
 
     /// openGithubWindow(project)
@@ -556,7 +747,7 @@ impl Windows {
         }
         let b = self.read_bounds(GITHUB, (1100.0, 760.0));
         let q = query(&[("view", "github".into()), ("project", project.unwrap_or_default())]);
-        if self.make(GITHUB, b, (640.0, 420.0), "GitHub", false, b.maximized, &q).is_ok() {
+        if self.make(GITHUB, b, (640.0, 420.0), "GitHub", false, b.maximized, &q, None).is_ok() {
             self.send_mains("github:state", json!(true));
         }
     }

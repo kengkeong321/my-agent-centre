@@ -183,6 +183,17 @@
     return s.root || s.project;
   };
 
+  // A window reopened at launch: what it reports to the app for next time, as one comparable value.
+  // A session wins over the New session screen; neither = nothing to reopen but the folder filter.
+  const savedChat = (selected, sessionFolder, newFor) => (selected
+    ? { session: selected, sessionFolder: sessionFolder || null, newIn: null }
+    : { session: null, sessionFolder: null, newIn: newFor || null });
+
+  // A reopened window picks its saved session once the watcher lists it, but only while it is still on the
+  // untouched New session screen it opened on: nothing selected, same folder, nothing typed.
+  const restorePick = ({ key, listed, selected, newFor, openedOn, draft }) =>
+    !!key && !!listed && !selected && !!newFor && newFor === openedOn && !draft;
+
   // The sessions list: filter = { sources: Set, project, search }. Asking first, then live, then idle;
   // newest first within each.
   function visibleSessions(ctx, sessions, filter) {
@@ -269,7 +280,7 @@
 
   return {
     isActiveState, pendingFor, heldFor, upsertSession, display, nextChange, rawStatus, isMarkedInactive, sessionStatus,
-    inProject, explorerFolder, visibleSessions, turnOpen, composeMode, recentFolders, shellFromSaved,
+    inProject, explorerFolder, visibleSessions, turnOpen, composeMode, recentFolders, shellFromSaved, savedChat, restorePick,
     SESSION_FIELDS, sessionKey, mergeSessionFacts, hubSession,
   };
 });

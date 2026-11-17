@@ -80,6 +80,10 @@ pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Valu
             w.set_project(&from, s(&a0));
             Ok(json!(true))
         }
+        "window:setSession" => {
+            w.set_session(&from, s(&a0["session"]), s(&a0["sessionFolder"]), s(&a0["newIn"]));
+            Ok(json!(true))
+        }
         "window:openFolder" => Ok(w.open_folder(&from, a0.as_str().unwrap_or(""), &arg(&args, 1))),
         "window:showSession" => {
             let key = a0["key"].as_str().map(str::to_string).unwrap_or_else(|| if a0["key"].is_null() { String::new() } else { a0["key"].to_string() });

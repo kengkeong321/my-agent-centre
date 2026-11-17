@@ -608,3 +608,20 @@ test('nextChange agrees with display(): nothing flips before it, something flips
   }
 });
 // ─────────────────────────────────────────────────────────
+
+test('savedChat: a selected session wins over the New session screen', () => {
+  assert.deepEqual(SM.savedChat('sdk|a', 'C:\\r', 'C:\\x'), { session: 'sdk|a', sessionFolder: 'C:\\r', newIn: null });
+  assert.deepEqual(SM.savedChat(null, null, 'C:\\x'), { session: null, sessionFolder: null, newIn: 'C:\\x' });
+  assert.deepEqual(SM.savedChat(null, null, null), { session: null, sessionFolder: null, newIn: null });
+});
+
+test('restorePick: the saved session takes over only the untouched New session screen it opened on', () => {
+  const base = { key: 'sdk|a', listed: true, selected: null, newFor: 'C:\\r', openedOn: 'C:\\r', draft: '' };
+  assert.equal(SM.restorePick(base), true);
+  assert.equal(SM.restorePick({ ...base, listed: false }), false); // not listed by the watcher yet
+  assert.equal(SM.restorePick({ ...base, selected: 'sdk|b' }), false); // the user picked another session
+  assert.equal(SM.restorePick({ ...base, newFor: 'C:\\other' }), false); // moved to another folder
+  assert.equal(SM.restorePick({ ...base, newFor: null }), false); // left the New session screen
+  assert.equal(SM.restorePick({ ...base, draft: 'hi' }), false); // started typing
+  assert.equal(SM.restorePick({ ...base, key: null }), false);
+});
