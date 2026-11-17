@@ -49,7 +49,8 @@ const DORMANT_TAIL: u64 = 64_000;
 const HEADS_PER_TICK: usize = 25;
 /// Dormant sessions emitted per tick from the index cache.
 const CACHED_PER_TICK: usize = 400;
-const INDEX_VERSION: i64 = 1;
+/// 2: firstPrompt falls back to the opening slash command (firstPromptIsCommand); older entries lack it.
+const INDEX_VERSION: i64 = 2;
 /// Transcript bytes read and fed per turn of the loop.
 pub const READ_CHUNK: u64 = 2 * 1024 * 1024;
 /// Stats in flight at once during a sweep.
@@ -209,6 +210,8 @@ struct Session {
     ai_title: Option<String>,
     custom_title: Option<String>,
     first_prompt: Option<String>,
+    /// first_prompt is a slash command ("/name args"), held until a typed prompt replaces it.
+    first_prompt_is_command: bool,
     state: SessionState,
 }
 
@@ -919,7 +922,8 @@ impl Core {
         let t = facts::titles_in(&end, facts::titles_in(&head, Default::default()));
         let cwd = facts::cwd_in(&end, true, false).filter(|s| !s.is_empty()).or_else(|| facts::cwd_in(&head, true, false));
         let ep = facts::entrypoint_in(&head).filter(|s| !s.is_empty()).or_else(|| facts::entrypoint_in(&end));
-        Some(json!({ "cwd": cwd, "entrypoint": ep, "aiTitle": t.ai_title, "customTitle": t.custom_title, "firstPrompt": facts::first_prompt_in(&head) }))
+        let (first, is_command) = facts::first_label_in(&head).map_or((None, false), |(p, c)| (Some(p), c));
+        Some(json!({ "cwd": cwd, "entrypoint": ep, "aiTitle": t.ai_title, "customTitle": t.custom_title, "firstPrompt": first, "firstPromptIsCommand": is_command }))
     }
 
     /// A session this run already tailed knows better; the head only fills what is missing.
@@ -942,7 +946,10 @@ impl Core {
         fill(&mut s.entrypoint, "entrypoint");
         fill(&mut s.ai_title, "aiTitle");
         fill(&mut s.custom_title, "customTitle");
-        fill(&mut s.first_prompt, "firstPrompt");
+        if !some_str(&s.first_prompt) {
+            fill(&mut s.first_prompt, "firstPrompt");
+            s.first_prompt_is_command = some_str(&s.first_prompt) && m.get("firstPromptIsCommand").and_then(Value::as_bool).unwrap_or(false);
+        }
         emit_dormant(&self.emitter, &st.config, s, mtime);
     }
 
@@ -985,8 +992,13 @@ impl Core {
             s.cwd = Some(cwd); // the first one in the head
         }
         // The tail window starts past the first prompt; the head still has it.
-        if !some_str(&s.first_prompt) {
-            s.first_prompt = facts::first_prompt_in(&head).filter(|p| !p.is_empty());
+        if !some_str(&s.first_prompt) || s.first_prompt_is_command {
+            if let Some((p, is_command)) = facts::first_label_in(&head) {
+                if !is_command || !some_str(&s.first_prompt) {
+                    s.first_prompt = Some(p);
+                    s.first_prompt_is_command = is_command;
+                }
+            }
         }
         if let Some(ep) = facts::entrypoint_in(&head).filter(|e| !e.is_empty()) {
             if !some_str(&s.entrypoint) {
@@ -1393,9 +1405,18 @@ impl Core {
         if ty != "assistant" && ty != "user" {
             return;
         }
-        // A live session's name until Claude writes its ai-title: the first prompt typed in it.
-        if is_main && ty == "user" && !some_str(&s.first_prompt) {
-            s.first_prompt = facts::first_prompt_of(o).filter(|p| !p.is_empty());
+        // A live session's name until Claude writes its ai-title: the first prompt typed in it, or
+        // the slash command it opened with until a prompt is typed.
+        if is_main && ty == "user" && (!some_str(&s.first_prompt) || s.first_prompt_is_command) {
+            if let Some(p) = facts::first_prompt_of(o) {
+                s.first_prompt = Some(p);
+                s.first_prompt_is_command = false;
+            } else if !some_str(&s.first_prompt) {
+                if let Some(c) = facts::first_command_of(o) {
+                    s.first_prompt = Some(c);
+                    s.first_prompt_is_command = true;
+                }
+            }
         }
         if ty == "user" && !replay {
             answered(&self.emitter, s, o);
@@ -1669,6 +1690,7 @@ fn session<'a>(sessions: &'a mut HashMap<String, Session>, session_id: &str, pro
         ai_title: None,
         custom_title: None,
         first_prompt: None,
+        first_prompt_is_command: false,
         state: interpret::new_session_state(),
     })
 }
@@ -1718,10 +1740,15 @@ fn emit_session(emitter: &Emitter, config: &Value, s: &Session) {
     if !allowed(config, s) {
         return;
     }
-    emitter.emit("event", json!({
+    let mut ev = json!({
         "kind": "session", "source": source_of(s), "sessionId": s.session_id, "projectKey": s.project_key,
         "project": opt(&s.cwd), "title": title_of(s),
-    }));
+    });
+    // A chat that opens with a local command (/advisor) has no agent event to carry its name.
+    if some_str(&s.first_prompt) {
+        ev["firstPrompt"] = opt(&s.first_prompt);
+    }
+    emitter.emit("event", ev);
 }
 
 /// A finished session from history: no agents, last activity = the transcript's mtime. replay keeps

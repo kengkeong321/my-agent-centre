@@ -186,6 +186,31 @@ fn first_prompt_in_head() {
 }
 
 #[test]
+fn a_head_without_a_typed_prompt_is_named_after_its_first_command() {
+    let skill = "<command-message>agent-skills:interview-me</command-message>\n<command-name>/agent-skills:interview-me</command-name>\n<command-args>Issues /\n  Before Changes</command-args>";
+    let head = line(&user_rec(json!("<local-command-caveat>Caveat</local-command-caveat>"), json!({ "isMeta": true })))
+        + &line(&u(skill))
+        + &line(&user_rec(json!("skill body"), json!({ "isMeta": true })))
+        + &line(&user_rec(json!([{ "type": "tool_result", "tool_use_id": "x", "content": "answer" }]), json!({})))
+        + &line(&u("<command-name>/clear</command-name>"));
+    assert_eq!(f::first_label_in(&head), Some(("/agent-skills:interview-me Issues / Before Changes".to_string(), true)));
+    assert_eq!(f::first_prompt_in(&head).as_deref(), Some("/agent-skills:interview-me Issues / Before Changes"));
+    // A prompt typed after the command still names the session.
+    let typed = head + &line(&u("fix login"));
+    assert_eq!(f::first_label_in(&typed), Some(("fix login".to_string(), false)));
+}
+
+#[test]
+fn sent_command_of_reads_command_records_only() {
+    assert_eq!(f::sent_command_of(&u("<command-name>/advisor</command-name>\n<command-args>opus</command-args>")).as_deref(), Some("/advisor opus"));
+    assert_eq!(f::sent_command_of(&u("<command-name>context</command-name>")).as_deref(), Some("/context"));
+    assert_eq!(f::sent_command_of(&user_rec(json!("<command-name>/x</command-name>"), json!({ "isMeta": true }))), None);
+    assert_eq!(f::sent_command_of(&u("<local-command-stdout>done</local-command-stdout>")), None);
+    assert_eq!(f::sent_command_of(&u("typed <command-name>/x</command-name>")), None);
+    assert_eq!(f::first_prompt_of(&u("<command-name>/x</command-name>")), None);
+}
+
+#[test]
 fn head_prompt_of_first_line() {
     assert_eq!(f::head_prompt_of(&(line(&u("Do the task")) + &line(&u("later")))), "Do the task");
     assert_eq!(f::head_prompt_of(&line(&u(&"y".repeat(5000)))), "y".repeat(4000) + "\n…");

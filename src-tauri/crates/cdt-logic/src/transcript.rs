@@ -9,7 +9,7 @@ use crate::classify::Classify;
 use crate::interpret::{clean_reply, cut, prompt_of, text_of, tool_results_of, view_of, PROSE_RESULTS};
 use crate::js;
 use crate::jsregex::JsRegex;
-use crate::record_facts::re;
+use crate::record_facts::{command_of, re};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -76,8 +76,6 @@ fn str_field(o: &Map<String, Value>, k: &str) -> Option<String> {
 // ───── Transcript ────────────────────────────────────────────────────
 static MODEL_RE: LazyLock<Regex> = LazyLock::new(|| re(r#""model":"(claude-[^"]+)""#));
 static ANSI: LazyLock<Regex> = LazyLock::new(|| re(r"\x1b\[[0-9;?]*[A-Za-z]"));
-static COMMAND_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"<command-name>([^<]*)</command-name>"));
-static COMMAND_ARGS: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)<command-args>(.*?)</command-args>"));
 static SQL_BLOCK: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)```[sS][qQ][lL][^\n]*\n(.*?)```"));
 static PLAN_TITLE: LazyLock<Option<JsRegex>> = LazyLock::new(|| JsRegex::new(r"^#\s+(.+)$", "m").ok());
 
@@ -147,18 +145,6 @@ pub fn feed<'t>(t: &'t mut Transcript, bytes: &[u8], tools: &mut Tools, classify
         apply(&mut t.items, &o, tools, classify);
     }
     t
-}
-
-/// A slash command as typed ("/context", "/b2u-spec arg"), from the record Claude writes for it.
-fn command_of(text: &str) -> Option<String> {
-    let m = COMMAND_NAME.captures(text)?;
-    let name = js::trim(m.get(1).map(|g| g.as_str()).unwrap_or("")).to_string();
-    let args = COMMAND_ARGS.captures(text).and_then(|a| a.get(1)).map(|g| js::trim(g.as_str()).to_string()).filter(|a| !a.is_empty());
-    let name = if name.starts_with('/') { name } else { format!("/{name}") };
-    Some(match args {
-        Some(a) => format!("{name} {a}"),
-        None => name,
-    })
 }
 
 /// What a local command printed (<local-command-stdout> / <local-command-stderr>): (text, error).

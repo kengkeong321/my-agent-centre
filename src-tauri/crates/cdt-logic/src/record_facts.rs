@@ -31,6 +31,8 @@ static TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
 static CWD_RE: LazyLock<Regex> = LazyLock::new(|| re(r#""cwd":"((?:[^"\\]|\\[^\n\r\x{2028}\x{2029}])*)""#));
 static ENTRY_RE: LazyLock<Regex> = LazyLock::new(|| re(r#""entrypoint":"([^"]+)""#));
 const USER_PROBE: &str = "\"type\":\"user\"";
+static COMMAND_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"<command-name>([^<]*)</command-name>"));
+static COMMAND_ARGS: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)<command-args>(.*?)</command-args>"));
 pub const SPAWN_TOOLS: [&str; 2] = ["Agent", "Task"];
 
 pub(crate) fn re(src: &str) -> Regex {
@@ -130,28 +132,50 @@ pub fn entrypoint_in(text: &str) -> Option<String> {
     ENTRY_RE.captures(text).and_then(|m| m.get(1)).map(|g| g.as_str().to_string())
 }
 
-/// The first prompt the user typed, on one line, from the complete lines of a head.
+/// The first prompt the user typed, on one line, from the complete lines of a head; when none was
+/// typed, the first slash command sent ("/name args"). See first_label_in.
 pub fn first_prompt_in(head: &str) -> Option<String> {
+    first_label_in(head).map(|(t, _)| t)
+}
+
+/// A session's name from the complete lines of a head, as (text, is_command): the first typed prompt
+/// wins; a chat that opened with a slash command and has no typed prompt yet is named after the command.
+pub fn first_label_in(head: &str) -> Option<(String, bool)> {
     let mut lines: Vec<&str> = head.split('\n').collect();
     lines.pop(); // the last one may be cut off
+    let mut command = None;
     for line in lines {
         if !line.contains(USER_PROBE) {
             continue;
         }
         let Some(o) = js::parse(line) else { continue };
         if let Some(t) = first_prompt_of(&o) {
-            return Some(t);
+            return Some((t, false));
+        }
+        if command.is_none() {
+            command = first_command_of(&o);
         }
     }
-    None
+    command.map(|c| (c, true))
 }
 
 /// A record's prompt the way a session's first prompt is kept: on one line, cut to FIRST_PROMPT_MAX.
 /// None when the record is not a prompt the user typed.
+/// An interrupt marker ("[Request interrupted by user]") is not a prompt.
 pub fn first_prompt_of(rec: &Value) -> Option<String> {
-    let t = prompt_of(rec)?;
-    let one = js::collapse_space(&t);
-    Some(js::slice16(js::trim(&one), 0, FIRST_PROMPT_MAX))
+    prompt_of(rec).filter(|t| !crate::interpret::is_interrupted(t)).and_then(|t| one_line(&t))
+}
+
+/// A record's slash command kept the same way as a first prompt. None when the record is not a
+/// command the user sent.
+pub fn first_command_of(rec: &Value) -> Option<String> {
+    one_line(&sent_command_of(rec)?)
+}
+
+fn one_line(t: &str) -> Option<String> {
+    let one = js::collapse_space(t);
+    let t = js::slice16(js::trim(&one), 0, FIRST_PROMPT_MAX);
+    (!t.is_empty()).then_some(t)
 }
 
 /// A subagent's task: the prompt on its transcript's first line, cut for an agent event; '' when the
@@ -231,6 +255,30 @@ pub fn prompt_of(rec: &Value) -> Option<String> {
     let text = text_of(content);
     let t = js::trim(&text);
     (!t.is_empty() && !t.starts_with('<')).then(|| t.to_string())
+}
+
+/// A slash command as typed ("/context", "/b2u-spec arg"), from the text of the record Claude writes for it.
+pub fn command_of(text: &str) -> Option<String> {
+    let m = COMMAND_NAME.captures(text)?;
+    let name = js::trim(m.get(1).map(|g| g.as_str()).unwrap_or("")).to_string();
+    let args = COMMAND_ARGS.captures(text).and_then(|a| a.get(1)).map(|g| js::trim(g.as_str()).to_string()).filter(|a| !a.is_empty());
+    let name = if name.starts_with('/') { name } else { format!("/{name}") };
+    Some(match args {
+        Some(a) => format!("{name} {a}"),
+        None => name,
+    })
+}
+
+/// A user record's slash command ("/name args") when it is a command the person sent (not meta, not
+/// a tool result), else None.
+pub fn sent_command_of(rec: &Value) -> Option<String> {
+    if rec.get("type").and_then(|t| t.as_str()) != Some("user") || js::truthy(rec.get("isMeta")) || !tool_results_of(rec).is_empty() {
+        return None;
+    }
+    let content = if js::truthy(rec.get("message")) { js::get(rec.get("message"), "content") } else { None };
+    let text = text_of(content);
+    let t = js::trim(&text);
+    if t.starts_with('<') { command_of(t) } else { None }
 }
 
 pub fn is_spawn_tool(name: &str) -> bool {

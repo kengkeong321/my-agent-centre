@@ -298,7 +298,53 @@ fn a_new_session_that_opens_with_a_local_command_is_announced() {
         assert_eq!(sess().len(), 1, "{:?}", sess());
         assert_eq!(sess()[0]["project"], CWD);
         assert_eq!(sess()[0]["source"], "sdk");
+        assert_eq!(sess()[0]["firstPrompt"], "/advisor opus", "the command names the chat until a prompt is typed");
         assert!(events(&rec).iter().all(|e| e["kind"] != "agent" || e["sessionId"] != id.as_str()), "a command is not a prompt");
+        w.stop();
+    });
+}
+
+#[test]
+fn a_session_opened_with_a_skill_command_is_named_after_it_until_a_prompt_is_typed() {
+    run(async {
+        let (_d, root) = temp_root();
+        let now = node::now_ms();
+        let cmd = "<command-message>agent-skills:interview-me</command-message>
+<command-name>/agent-skills:interview-me</command-name>
+<command-args>Issues / Before Changes</command-args>";
+        let answer = line(json!({ "type": "user", "cwd": CWD, "entrypoint": "cli", "timestamp": iso(now), "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t8", "content": "Option A" }] } }));
+        let (id, file) = write_session(&root, &(user_line(cmd, now) + &bash_line("t8", now) + &answer), 1000.0);
+        let (w, rec) = make_watcher(&root, json!({}), None);
+        w.scan().await;
+        let live = || events(&rec).into_iter().filter(|e| e["kind"] == "agent" && e["sessionId"] == id.as_str()).collect::<Vec<_>>();
+        until(|| live().iter().any(|e| e["tool"] == "Bash")).await;
+        assert!(live().iter().all(|e| e["firstPrompt"] == "/agent-skills:interview-me Issues / Before Changes"), "{:?}", live());
+        append(&file, &(user_line("fix login", now) + &bash_line("t9", now)));
+        until(|| live().iter().any(|e| e["firstPrompt"] == "fix login")).await;
+        w.stop();
+    });
+}
+
+#[test]
+fn a_dormant_session_named_after_its_command_takes_the_prompt_typed_when_it_resumes() {
+    run(async {
+        let (_d, root) = temp_root();
+        let old = node::now_ms() - 48.0 * HOUR;
+        let cmd = "<command-name>/advisor</command-name>
+<command-args>opus</command-args>";
+        let (id, file) = write_session(&root, &user_line(cmd, old), 48.0 * HOUR);
+        let (w, rec) = make_watcher(&root, json!({ "scanMs": 3600e3, "fullScanMs": 3600e3 }), None);
+        w.start();
+        if let Some(s) = w.scanning() {
+            s.await;
+        }
+        w.idle().await;
+        let named = |p: &str| events(&rec).iter().any(|e| e["sessionId"] == id.as_str() && e["firstPrompt"] == p);
+        until(|| named("/advisor opus")).await;
+        let now = node::now_ms();
+        append(&file, &(user_line("[Request interrupted by user]", now) + &user_line("fix login", now) + &bash_line("d1", now)));
+        until(|| named("fix login")).await;
+        assert!(!named("[Request interrupted by user]"), "an interrupt is not a prompt");
         w.stop();
     });
 }
