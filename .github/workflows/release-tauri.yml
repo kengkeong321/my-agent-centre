@@ -240,10 +240,10 @@ jobs:
           printf '## Changes\n\n%s\n\n<!-- source: %s -->\n' "${log:-- No code changes.}" "$GITHUB_SHA" > "$notes"
           gh release view "$tag" --repo "$repo" > /dev/null 2>&1 \
             || gh release create "$tag" --repo "$repo" --title "$VERSION" --notes-file "$notes" --draft
-          a="$RUNNER_TEMP/assets"
-          gh release upload "$tag" --repo "$repo" --clobber "$a/ClaudeDevTool-Setup.exe" "$a/ClaudeDevTool-Setup.exe.sig" "$a/latest.json"
-          for f in ClaudeDevTool-Setup.exe ClaudeDevTool-Setup.exe.sig latest.json; do
-            gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' | tr -d '\r' | grep -qx "$f" \
-              || { echo "::error::$f missing from $tag; leaving it as a draft"; exit 1; }
+          assets=(ClaudeDevTool-Setup.exe ClaudeDevTool-Setup.exe.sig latest.json)
+          (cd "$RUNNER_TEMP/assets" && gh release upload "$tag" --repo "$repo" --clobber "${assets[@]}")
+          uploaded=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' | tr -d '\r')
+          for f in "${assets[@]}"; do
+            grep -qx "$f" <<< "$uploaded" || { echo "::error::$f missing from $tag; leaving it as a draft"; exit 1; }
           done
           gh release edit "$tag" --repo "$repo" --draft=false --latest

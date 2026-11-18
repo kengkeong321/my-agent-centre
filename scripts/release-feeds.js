@@ -15,14 +15,13 @@ const REPO = 'kengkeong321/my-agent-centre-releases';
 const EXE = 'ClaudeDevTool-Setup.exe';
 const exe = path.join(dir, EXE);
 const url = `https://github.com/${REPO}/releases/download/v${version}/${EXE}`;
-const now = new Date().toISOString();
 
 const signature = fs.readFileSync(`${exe}.sig`, 'utf8').trim();
 const platform = { signature, url };
 fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify({
   version,
   notes: '',
-  pub_date: now,
+  pub_date: new Date().toISOString(),
   platforms: { 'windows-x86_64': platform, 'windows-x86_64-nsis': platform },
 }, null, 2));
 console.log(`latest.json written for ${version}`);
