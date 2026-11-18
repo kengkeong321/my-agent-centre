@@ -1,12 +1,7 @@
 # Every push to main builds the Tauri (Rust) build of Claude Dev Tool and publishes it as a GitHub release
-# in the public kengkeong321/my-agent-centre-releases repo. Installed copies read that repo's update feeds,
-# download the new setup and install it on restart. Every release carries both feeds:
-#   latest.json  read by installed Tauri builds (tauri-plugin-updater, src-tauri/src/selfupdate.rs);
-#   latest.yml   read by installed Electron builds (electron-updater, main/selfupdate.js). It points at the
-#                same Tauri installer, so an Electron copy that updates becomes the Tauri build; the
-#                installer's NSIS hook (src-tauri/nsis/hooks.nsh) removes the Electron install first and
-#                keeps %APPDATA%\ClaudeDevTool.
-# release.yml (the Electron build) runs only by hand now.
+# in the public kengkeong321/my-agent-centre-releases repo. Installed copies read that repo's update feed
+# (latest.json, read by tauri-plugin-updater in src-tauri/src/selfupdate.rs), download the new setup and
+# install it on restart.
 #
 # Jobs: js-test, rust-test and build run side by side; publish waits for all three, so a failing test still
 # stops the release. The whole run sits in one concurrency group, so pushes release one after another and
@@ -16,7 +11,7 @@
 # installer as a workflow artifact.
 #
 # Version: major.minor come from src-tauri/tauri.conf.json (edit by hand for a big release); the patch is
-# the next free one for that major.minor in the releases repo, as in release.yml. Nothing is committed back.
+# the next free one for that major.minor in the releases repo. Nothing is committed back.
 #
 # Secrets:
 #   RELEASES_TOKEN                      fine-grained token, Contents: Read and write on my-agent-centre-releases
@@ -103,7 +98,7 @@ jobs:
       - name: Warm up WMI
         shell: pwsh
         run: Get-CimInstance Win32_Process | Measure-Object | Select-Object -ExpandProperty Count
-      - run: cargo test --workspace --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --workspace --locked --manifest-path src-tauri/Cargo.toml
 
   build:
     runs-on: windows-latest
@@ -179,7 +174,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: cargo tauri build --bundles nsis
 
-      # One installer name for both feeds, plus the two feed files.
+      # A fixed installer name, its signature, and the feed file.
       - name: Collect assets
         shell: bash
         env:
@@ -197,7 +192,7 @@ jobs:
           echo "Installer size: $size bytes"
           if (( size > 15 * 1024 * 1024 )); then echo "::warning::installer is over the 15 MB budget"; fi
 
-      - uses: actions/upload-artifact@v4 # TODO pin to a commit SHA like the other actions
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ClaudeDevTool-${{ steps.version.outputs.version }}
           path: ${{ runner.temp }}/assets
@@ -219,8 +214,9 @@ jobs:
           name: ClaudeDevTool-${{ needs.build.outputs.version }}
           path: ${{ runner.temp }}/assets
 
-      # Created as a draft, filled, then published, as in release.yml: a published release with no assets is
-      # already "latest" and every installed app checking during the upload would fail.
+      # Created as a draft, filled, then published: a published release with no assets is already "latest"
+      # and every installed app checking during the upload would fail. A re-run reuses a draft left by a
+      # failed run, and --clobber replaces assets it already uploaded.
       - name: Publish GitHub release
         shell: bash
         env:
@@ -242,10 +238,11 @@ jobs:
           if [ -n "$from" ]; then log=$(git log --no-merges --format='- %s (%h)' "$from..HEAD")
           else log=$(git log --no-merges --format='- %s (%h)' -n 20); fi
           printf '## Changes\n\n%s\n\n<!-- source: %s -->\n' "${log:-- No code changes.}" "$GITHUB_SHA" > "$notes"
-          gh release create "$tag" --repo "$repo" --title "$VERSION" --notes-file "$notes" --draft
+          gh release view "$tag" --repo "$repo" > /dev/null 2>&1 \
+            || gh release create "$tag" --repo "$repo" --title "$VERSION" --notes-file "$notes" --draft
           a="$RUNNER_TEMP/assets"
-          gh release upload "$tag" --repo "$repo" "$a/ClaudeDevTool-Setup.exe" "$a/ClaudeDevTool-Setup.exe.sig" "$a/latest.json" "$a/latest.yml"
-          for f in ClaudeDevTool-Setup.exe latest.json latest.yml; do
+          gh release upload "$tag" --repo "$repo" --clobber "$a/ClaudeDevTool-Setup.exe" "$a/ClaudeDevTool-Setup.exe.sig" "$a/latest.json"
+          for f in ClaudeDevTool-Setup.exe ClaudeDevTool-Setup.exe.sig latest.json; do
             gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' | tr -d '\r' | grep -qx "$f" \
               || { echo "::error::$f missing from $tag; leaving it as a draft"; exit 1; }
           done
