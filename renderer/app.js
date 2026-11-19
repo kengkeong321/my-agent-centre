@@ -3012,6 +3012,8 @@
 
   function onEnginesChanged(s) {
     EN.status = s;
+    // Lists read while Claude was off or not ready came back empty: the next use loads them again.
+    for (const v of C.lists.values()) if (!v.loading && !v.commands.length) v.at = 0;
     renderEngines();
     updateComposer(); // the engine a new chat uses can change with readiness
     onUsageEngines(s); // an engine's meter rows show only while it is signed in
@@ -3120,7 +3122,9 @@
   function ensureLists(cwd) {
     const k = normPath(cwd);
     const have = C.lists.get(k);
-    if (have && !(have.error && Date.now() - have.at > 30000)) return;
+    // A failed answer, or one with no commands (Claude off or not ready yet), is asked again after 30 s.
+    const retry = have && !have.loading && (have.error || !have.commands.length) && Date.now() - have.at > 30000;
+    if (have && !retry) return;
     C.lists.set(k, { loading: true, models: [], commands: [], at: Date.now() });
     window.stage.chat.lists(cwd).then((r) => {
       C.lists.set(k, { models: r.models || [], commands: r.commands || [], defaults: r.defaults || {}, error: r.ok ? null : r.error, at: Date.now() });
@@ -3129,6 +3133,8 @@
       if (t && normPath(t.cwd) === k) fillPickers(t);
       // A `/word` typed while the list was loading: show the menu now.
       if (C.ui && document.activeElement === C.ui.ta) updateSlash();
+    }).catch((err) => {
+      C.lists.set(k, { models: [], commands: [], defaults: {}, error: String((err && err.message) || err), at: Date.now() });
     });
   }
 
@@ -3140,7 +3146,8 @@
     const k = normPath(cwd);
     const have = C.lists.get(k) || { models: [], defaults: {} };
     C.lists.set(k, { ...have, loading: false, commands: ev.commands, error: null, at: Date.now() });
-    if (C.slash) updateSlash();
+    // Also when a `/word` found nothing in the old list: the menu opens now.
+    if (C.slash || (C.ui && document.activeElement === C.ui.ta)) updateSlash();
   }
   // "Reload commands" in the / menu: Claude re-reads skills and plugins; the menu shows the new list.
   async function reloadCommands() {
@@ -3644,12 +3651,13 @@
     if (!tok) { closeSlash(); return; }
     // Same folder the model menu uses: a new chat has no chatTarget() yet, so fall back to the folder.
     const lt = listsTarget();
-    if (lt && lt.cwd && !C.lists.get(normPath(lt.cwd))) ensureLists(lt.cwd);
+    if (lt && lt.cwd) ensureLists(lt.cwd); // loads a missing list, retries an empty or failed one
     if (!C.slash && lt && lt.cwd) {
       const have = C.lists.get(normPath(lt.cwd));
       if (have && !have.loading && Date.now() - have.at > 300000) {
         have.loading = true;
-        window.stage.chat.lists(lt.cwd).then((r) => { if (r && r.ok) onCommandsEvent({ cwd: lt.cwd, commands: r.commands || [] }); else have.loading = false; });
+        window.stage.chat.lists(lt.cwd).then((r) => { if (r && r.ok) onCommandsEvent({ cwd: lt.cwd, commands: r.commands || [] }); else have.loading = false; })
+          .catch(() => { have.loading = false; });
       }
     }
     const q = tok.query.toLowerCase();
