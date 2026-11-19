@@ -221,7 +221,7 @@ async fn checks_both_endpoints_newest_run_per_name_cached_by_state() {
     let n = || calls.lock().unwrap().len();
     let mut r = g.checks(&json!({ "repo": "o/r", "ref": sha })).await;
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(n(), 2);
+    assert_eq!(n(), 3);
     assert!(calls.lock().unwrap().iter().any(|c| c.0.ends_with(&format!("/repos/o/r/commits/{sha}/status?per_page=100"))));
     assert!(calls.lock().unwrap().iter().any(|c| c.0.contains(&format!("/repos/o/r/commits/{sha}/check-runs"))));
     let names: Vec<String> = r["checks"].as_array().unwrap().iter().map(|c| format!("{}:{}", c["name"].as_str().unwrap(), c["state"].as_str().unwrap())).collect();
@@ -229,15 +229,47 @@ async fn checks_both_endpoints_newest_run_per_name_cached_by_state() {
     assert_eq!(r["state"], "pending");
     g.checks(&json!({ "repo": "o/r", "ref": sha })).await;
     g.checks(&json!({ "repo": "o/r", "ref": sha, "force": true })).await;
-    assert_eq!(n(), 2, "cached: a forced ask within 15 s is served too");
+    assert_eq!(n(), 3, "cached: a forced ask within 15 s is served too");
     g.age_checks(&format!("o/r@{sha}"), 61 * 1000); // a pending result is a minute old
     *pending.lock().unwrap() = false;
     r = g.checks(&json!({ "repo": "o/r", "ref": sha })).await;
-    assert_eq!(n(), 4);
+    assert_eq!(n(), 6);
     assert_eq!((r["state"].clone(), r["title"].clone()), (json!("success"), json!("All checks have passed")));
     g.age_checks(&format!("o/r@{sha}"), 61 * 1000); // a finished one is kept five minutes
     g.checks(&json!({ "repo": "o/r", "ref": sha })).await;
-    assert_eq!(n(), 4);
+    assert_eq!(n(), 6);
     assert_eq!(g.checks(&json!({ "repo": "o/r", "ref": "main; rm" })).await["ok"], false);
+}
+
+#[tokio::test]
+async fn checks_show_one_row_per_workflow_run_in_place_of_actions_jobs() {
+    let gha = json!({ "slug": "github-actions", "name": "GitHub Actions" });
+    let (fetch, calls) = fake(move |url| {
+        if url.contains("/actions/runs") {
+            return res(200, json!({ "workflow_runs": [
+                { "id": 10, "workflow_id": 7, "event": "push", "name": "Release (Tauri)", "display_title": "update fix", "run_number": 21, "status": "completed", "conclusion": "failure", "html_url": "https://x/runs/10" },
+                { "id": 11, "workflow_id": 7, "event": "push", "name": "Release (Tauri)", "display_title": "update fix", "run_number": 22, "status": "in_progress", "conclusion": null, "html_url": "https://x/runs/11" },
+            ] }), &[]);
+        }
+        if url.contains("/check-runs") {
+            return res(200, json!({ "check_runs": [
+                { "id": 1, "name": "build", "status": "in_progress", "conclusion": null, "app": gha },
+                { "id": 2, "name": "js-test", "status": "completed", "conclusion": "success", "app": gha },
+                { "id": 3, "name": "codecov", "status": "completed", "conclusion": "success", "app": { "slug": "codecov", "name": "Codecov" } },
+            ] }), &[]);
+        }
+        res(200, json!({ "state": "pending", "statuses": [] }), &[])
+    });
+    let g = gr(fetch, Some(token(Some("tok"))), Some(accounts(&["me"], None)));
+    let sha = "e".repeat(40);
+    let r = g.checks(&json!({ "repo": "o/r", "ref": sha })).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(calls.lock().unwrap().iter().any(|c| c.0.contains(&format!("/repos/o/r/actions/runs?head_sha={sha}"))));
+    let rows: Vec<String> = r["checks"].as_array().unwrap().iter().map(|c| format!("{}|{}|{}|{}", c["name"].as_str().unwrap(), c["sub"].as_str().unwrap_or("-"), c["state"].as_str().unwrap(), c["url"].as_str().unwrap())).collect();
+    assert_eq!(rows, vec!["update fix|Release (Tauri) #22|pending|https://x/runs/11", "codecov|-|success|"], "Actions jobs replaced by the newest run; other apps kept");
+    assert_eq!(r["summary"], "1 successful and 1 in progress checks", "the header counts runs, not jobs");
+
+    let t = check_from_workflow_run(&json!({ "name": "CI", "head_commit": { "message": "first line\n\nbody" }, "run_number": 3, "status": "queued" }));
+    assert_eq!((t["name"].clone(), t["sub"].clone()), (json!("first line"), json!("CI #3")), "no display_title: the commit's first line");
 }
 // ─────────────────────────────────────────────────────────

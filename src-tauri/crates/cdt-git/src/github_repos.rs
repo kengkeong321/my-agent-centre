@@ -206,6 +206,22 @@ pub fn check_from_run(r: &Value) -> Value {
     let app = r.get("app").filter(|a| truthy(a)).and_then(|a| a.get("name")).filter(|n| truthy(n)).map(string).unwrap_or_default();
     json!({ "name": str_or(r.get("name")), "state": state, "conclusion": if done { conclusion.cloned().unwrap_or(Value::Null) } else { Value::Null }, "description": description, "url": url, "app": app })
 }
+/// One GitHub Actions workflow run → the same shape, as GitHub's runs list shows it: name is the run's
+/// title (the commit message's first line) and sub is "<workflow> #<run number>".
+pub fn check_from_workflow_run(w: &Value) -> Value {
+    let mut c = check_from_run(&json!({
+        "name": "", "status": w.get("status"), "conclusion": w.get("conclusion"),
+        "started_at": w.get("run_started_at"), "completed_at": w.get("updated_at"), "html_url": w.get("html_url"),
+    }));
+    let commit = w.get("head_commit").and_then(|h| h.get("message")).map(string).unwrap_or_default();
+    let title = [str_or(w.get("display_title")), commit.lines().next().unwrap_or("").to_string(), str_or(w.get("name"))].into_iter().map(|s| s.trim().to_string()).find(|s| !s.is_empty()).unwrap_or_default();
+    let n = js::number(w.get("run_number"));
+    let workflow = str_or(w.get("name"));
+    c["name"] = json!(title);
+    c["sub"] = json!(if n > 0.0 { format!("{workflow} #{n}") } else { workflow });
+    c["app"] = json!("GitHub Actions");
+    c
+}
 /// One legacy commit status (the combined status's statuses) → the same shape.
 pub fn check_from_status(s: &Value) -> Value {
     let st = s.get("state").and_then(Value::as_str);
@@ -624,7 +640,8 @@ impl GithubRepos {
     }
 
     /// The combined CI status of one commit: its check runs and its legacy commit statuses together, as
-    /// Desktop's commit status store asks for them. req: { repo, ref (a commit sha), login, force }.
+    /// Desktop's commit status store asks for them, with the commit's Actions workflow runs (one row per run)
+    /// in place of the Actions jobs. req: { repo, ref (a commit sha), login, force }.
     /// → { ok, ref, state (null when there are no checks), title, summary, checks }. A pending result is
     /// asked again after a minute, a finished one after five; force (after a push or fetch) after 15 s.
     pub async fn checks(&self, req: &Value) -> Value {
@@ -646,7 +663,30 @@ impl GithubRepos {
         let key = format!("{}@{}", full.to_lowercase(), rf.to_lowercase());
         let load = async move {
             let (runs_url, st_url) = (format!("{API}/repos/{full}/commits/{rf}/check-runs?per_page=100&filter=latest"), format!("{API}/repos/{full}/commits/{rf}/status?per_page=100"));
-            let (runs, st) = tokio::join!(inner.api(&runs_url, &token), inner.api(&st_url, &token));
+            let wf_url = format!("{API}/repos/{full}/actions/runs?head_sha={rf}&per_page=100");
+            let (runs, st, wf) = tokio::join!(inner.api(&runs_url, &token), inner.api(&st_url, &token), inner.api(&wf_url, &token));
+            // The commit's Actions workflow runs, newest per workflow and event. When there are any, they stand in
+            // for the Actions jobs below; when the list cannot be read, the jobs show as before.
+            let mut wf_rows: Vec<Value> = Vec::new();
+            let wf_body = match &wf {
+                Ok(w) if w.ok() => w.json().ok(),
+                _ => None,
+            };
+            if let Some(b) = wf_body.as_ref() {
+                let mut latest: Vec<(String, &Value)> = Vec::new();
+                for x in js::array(b.get("workflow_runs")) {
+                    let k = format!("{}|{}", js::string_opt(x.get("workflow_id")), js::string_opt(x.get("event")));
+                    match latest.iter_mut().find(|l| l.0 == k) {
+                        Some(cur) => {
+                            if js::number(x.get("id")) > js::number(cur.1.get("id")) {
+                                cur.1 = x;
+                            }
+                        }
+                        None => latest.push((k, x)),
+                    }
+                }
+                wf_rows = latest.into_iter().map(|(_, x)| check_from_workflow_run(x)).collect();
+            }
             let (runs, st) = match (runs, st) {
                 (Ok(a), Ok(b)) => (a, b),
                 (Err(e), _) | (_, Err(e)) => return fail(net_err(e)),
@@ -683,9 +723,13 @@ impl GithubRepos {
                     }
                 }
                 for (_, x) in latest {
-                    list.push(check_from_run(x));
+                    let actions = x.get("app").and_then(|a| a.get("slug")).and_then(Value::as_str) == Some("github-actions");
+                    if !(actions && !wf_rows.is_empty()) {
+                        list.push(check_from_run(x));
+                    }
                 }
             }
+            list.extend(wf_rows);
             spread(json!({ "ok": true, "ref": rf }), combine_checks(&list))
         }
         .boxed();

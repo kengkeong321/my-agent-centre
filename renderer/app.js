@@ -2583,10 +2583,8 @@
     const v = V.status || {};
     const a = AU.status || {};
     const b = $('#btnUpdate');
-    const en = (EN.status) || {};
     const lines = [
       a.ready ? `Dev Tool ${a.ready} downloaded · restart to install` : null,
-      ...['claude', 'codex'].map((k) => { const e = en[k]; return e && e.available ? `${ENGINE_LABEL[k]} ${e.latest} available · installed ${e.version}` : null; }),
       u.available && engineOn('claude') ? `Claude ${u.latest} available · installed ${u.installed}` : null,
       v.staged ? `VS Code ${v.staged.version || 'update'} downloaded · restart VS Code to finish`
         : v.available ? `VS Code ${v.latest.version} available · installed ${v.version}` : null,
@@ -2772,11 +2770,10 @@
     V.card = el('section', { class: 'upd-card' });
     renderVsCard(V.card, V.status);
     const ext = el('section', { class: 'upd-card' }, el('h4', { text: 'Claude extension' }), extCardBody());
-    EN.cards = { claude: el('section', { class: 'upd-card' }), codex: el('section', { class: 'upd-card' }) };
-    for (const k of ENGINES) renderEngineCard(EN.cards[k], k, 'updates');
+    // Claude Code and Codex are not here: their updates, sign-in and switches live in Settings and Get started.
     const sheet = el('div', { class: 'sheet pop upd', role: 'dialog', 'aria-label': 'Updates' },
       el('header', {}, el('b', { text: 'Updates' }), el('span', { class: 'grow' }), el('button', { class: 'btn sm', onclick: closePopup }, 'Close')),
-      el('div', { class: 'pop-body upd-cards' }, AU.card, EN.cards.claude, EN.cards.codex, engineOn('claude') ? ext : null, V.card));
+      el('div', { class: 'pop-body upd-cards' }, AU.card, engineOn('claude') ? ext : null, V.card));
     const ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov && !U.log) closePopup(); } }, sheet);
     document.body.append(ov);
     const first = sheet.querySelector('.btn.primary:not([disabled])');
@@ -2841,7 +2838,7 @@
   // own login in a terminal tab; while a card waits on it the status is re-read every 3 s.
   const ENGINES = ['claude', 'codex'];
   const ENGINE_LABEL = { claude: 'Claude Code', codex: 'Codex' };
-  const EN = { status: null, cards: null, gs: null, poll: null, log: { claude: null, codex: null } };
+  const EN = { status: null, gs: null, poll: null, log: { claude: null, codex: null } };
 
   // An engine switched off (Settings, or its card's switch) is { enabled: false }: never ready, so the pill,
   // the Main engine, the meter and new chats leave it out. Old sessions still route by their source.
@@ -2886,7 +2883,7 @@
     return `Ready · ${e.version || ''}`.trim();
   }
 
-  // One engine's card, in Get started ('start') or in Updates ('updates').
+  // One engine's card, in Get started ('start').
   function renderEngineCard(card, k, where) {
     const e = EN.status && EN.status[k];
     const kids = [el('div', { class: 'eng-head' }, el('h4', { text: ENGINE_LABEL[k] }), e ? engineSwitch(k) : null)];
@@ -2982,7 +2979,6 @@
     if (cx) setText(cx, cliUpdateText(EN.status && EN.status.codex, 'codex'));
     renderEngineSwitches();
     for (const k of ENGINES) {
-      if (EN.cards && EN.cards[k] && EN.cards[k].isConnected) renderEngineCard(EN.cards[k], k, 'updates');
       if (EN.gs && EN.gs.cards[k].isConnected) renderEngineCard(EN.gs.cards[k], k, 'start');
     }
     if (EN.gs && EN.gs.main.isConnected) renderMainPick(EN.gs.main);

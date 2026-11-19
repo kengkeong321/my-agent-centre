@@ -3029,7 +3029,7 @@ window.GitHubTab = function install(app) {
     const list = el('div', { class: 'gh-drop-list' }, ...d.checks.map((c) => el('button', {
       class: 'menu-item gh-ci-row', role: 'menuitem', title: c.url || 'No link for this check', disabled: !c.url,
       onclick: () => { closeCtx(); window.open(c.url); },
-    }, ghCiIcon(c.state, c.conclusion), el('span', { class: 'gh-pr-txt' }, el('span', { class: 'gh-pr-t', text: c.name }), el('span', { class: 'gh-pr-s', text: `${c.description}${c.app ? ` · ${c.app}` : ''}` })))));
+    }, ghCiIcon(c.state, c.conclusion), el('span', { class: 'gh-pr-txt' }, el('span', { class: 'gh-pr-t', text: c.name }), el('span', { class: 'gh-pr-s', text: c.sub || `${c.description}${c.app ? ` · ${c.app}` : ''}` })))));
     const m = el('div', { class: 'menu ctx gh-m gh-drop gh-ci-pop', 'data-for': 'ghCi', role: 'dialog', 'aria-label': 'Checks', style: old ? old.getAttribute('style') : `left:${Math.round(r.left)}px;top:${Math.round(r.bottom + 4)}px` },
       el('div', { class: 'gh-ci-head' }, ghCiIcon(d.state), el('div', { class: 'grow' }, el('div', { class: 'gh-i-sum', text: d.title }), el('div', { class: 'muted small', text: d.summary }))),
       list,
