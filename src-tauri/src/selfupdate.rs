@@ -11,6 +11,8 @@ use tauri_plugin_updater::UpdaterExt;
 
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_secs(4 * 60 * 60);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Default)]
 struct St {
@@ -90,9 +92,14 @@ impl SelfUpdate {
             s.state = "checking";
             s.error = None;
         });
+        // The updater sets no request timeout, so a stalled connection would leave the state on
+        // "checking" for good, and every later check would return early on that state.
         let found = match self.app.updater() {
-            Ok(u) => u.check().await,
-            Err(e) => Err(e),
+            Ok(u) => match tokio::time::timeout(CHECK_TIMEOUT, u.check()).await {
+                Ok(r) => r.map_err(|e| e.to_string()),
+                Err(_) => Err("no reply from the update server".to_string()),
+            },
+            Err(e) => Err(e.to_string()),
         };
         match found {
             Ok(None) => self.set(|s| {
@@ -116,20 +123,22 @@ impl SelfUpdate {
                 });
                 let me = Arc::clone(self);
                 let mut got = 0usize;
-                let r = update
-                    .download(
-                        move |chunk, total| {
-                            got += chunk;
-                            if let Some(t) = total.filter(|t| *t > 0) {
-                                let p = ((got as f64 / t as f64) * 100.0).round() as u32;
-                                if me.st.lock().unwrap().percent != Some(p) {
-                                    me.set(|s| s.percent = Some(p));
-                                }
+                let dl = update.download(
+                    move |chunk, total| {
+                        got += chunk;
+                        if let Some(t) = total.filter(|t| *t > 0) {
+                            let p = ((got as f64 / t as f64) * 100.0).round() as u32;
+                            if me.st.lock().unwrap().percent != Some(p) {
+                                me.set(|s| s.percent = Some(p));
                             }
-                        },
-                        || {},
-                    )
-                    .await;
+                        }
+                    },
+                    || {},
+                );
+                let r = match tokio::time::timeout(DOWNLOAD_TIMEOUT, dl).await {
+                    Ok(r) => r.map_err(|e| e.to_string()),
+                    Err(_) => Err("the download stalled".to_string()),
+                };
                 match r {
                     Ok(bytes) => self.set(|s| {
                         s.state = "ready";
@@ -139,10 +148,10 @@ impl SelfUpdate {
                         s.bytes = Some(bytes);
                         s.update = Some(update);
                     }),
-                    Err(e) => self.fail(e.to_string()),
+                    Err(e) => self.fail(e),
                 }
             }
-            Err(e) => self.fail(e.to_string()),
+            Err(e) => self.fail(e),
         }
         self.status()
     }
