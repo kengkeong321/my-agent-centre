@@ -48,6 +48,8 @@ struct Inner {
     http: reqwest::Client,
     gallery: Mutex<String>,
     vscode_busy: OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Whether VS Code is on this PC (find_code); the tests set their own.
+    has_vscode: Mutex<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 #[derive(Clone)]
@@ -68,12 +70,17 @@ pub fn link(updates: &Updates, vscode: &VsCode) {
 impl Updates {
     pub fn new(emitter: Emitter) -> Updates {
         Updates {
-            inner: Arc::new(Inner { emitter, st: Mutex::new(State::default()), http: crate::vscode::http_client(), gallery: Mutex::new(GALLERY.into()), vscode_busy: OnceLock::new() }),
+            inner: Arc::new(Inner { emitter, st: Mutex::new(State::default()), http: crate::vscode::http_client(), gallery: Mutex::new(GALLERY.into()), vscode_busy: OnceLock::new(), has_vscode: Mutex::new(Arc::new(|| find_code().is_some())) }),
         }
     }
 
     /// Test aid: the Marketplace endpoint.
     #[doc(hidden)]
+    /// Test aid: stands in for find_code() when deciding whether to ask the Marketplace at all.
+    pub fn set_has_vscode(&self, f: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *lock(&self.inner.has_vscode) = f;
+    }
+
     pub fn set_gallery(&self, url: &str) {
         *lock(&self.inner.gallery) = url.into();
     }
@@ -154,7 +161,8 @@ impl Updates {
     pub async fn status(&self, force: bool) -> Value {
         let installed = self.installed();
         // No VS Code and no extension: nothing to upgrade, so the Marketplace is not asked (VS Code is optional).
-        let latest = if installed.is_none() && find_code().is_none() { None } else { self.latest(force).await };
+        let has_vscode = lock(&self.inner.has_vscode).clone();
+        let latest = if installed.is_none() && !has_vscode() { None } else { self.latest(force).await };
         let st = lock(&self.inner.st);
         let available = match (&latest, &installed) {
             (Some(l), Some(i)) => cmp_version(&l.version, i) > 0,
@@ -369,8 +377,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn without_vscode_or_the_extension_the_marketplace_is_not_asked() {
+        let u = Updates::new(Recorder::new());
+        u.set_has_vscode(Arc::new(|| false));
+        // A gallery that would answer 503: never reached, so no error either.
+        u.set_gallery(&serve(503, json!({})).await);
+        if u.installed().is_none() {
+            let s = u.status(true).await;
+            assert_eq!((s["latest"].clone(), s["error"].clone(), s["available"].clone()), (Value::Null, Value::Null, json!(false)));
+        }
+    }
+
+    #[tokio::test]
     async fn latest_takes_the_newest_stable_windows_version() {
         let u = Updates::new(Recorder::new());
+        u.set_has_vscode(Arc::new(|| true));
         let versions = json!([version("2.2.0", Some("win32-x64"), true), version("2.1.10", Some("linux-x64"), false), version("2.1.9", Some("win32-x64"), false), version("2.1.2", None, false)]);
         u.set_gallery(&serve(200, json!({ "results": [{ "extensions": [{ "versions": versions }] }] })).await);
         let s = u.status(true).await;
@@ -384,6 +405,7 @@ mod tests {
     #[tokio::test]
     async fn marketplace_failures_keep_the_last_answer_and_say_why() {
         let u = Updates::new(Recorder::new());
+        u.set_has_vscode(Arc::new(|| true));
         u.set_gallery(&serve(200, json!({ "results": [{ "extensions": [{ "versions": [version("2.1.9", None, false)] }] }] })).await);
         assert_eq!(u.status(true).await["latest"], "2.1.9");
         u.set_gallery(&serve(503, json!({})).await);
