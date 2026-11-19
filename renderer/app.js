@@ -6625,7 +6625,10 @@
     list.replaceChildren(...(rows.length ? rows : [el('div', { class: 'small muted menu-note', text: 'No folders. Paste a path or choose one above.' })]));
   }
 
+  // Also drops any open drop-down (a branch list): the title-bar buttons stop their click, so the
+  // document's close-on-outside-click never sees it.
   function closeMenus() {
+    closeCtx();
     closeProjectMenu();
     $('#settingsMenu').hidden = true;
     $('#sessionsMenu').hidden = true;
