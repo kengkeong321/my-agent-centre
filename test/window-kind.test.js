@@ -70,10 +70,10 @@ test('the description is frozen', () => {
 test('title: main and folder windows name their folder first, with an em dash', () => {
   for (const q of ['', '?project=C%3A%5Crepo']) {
     const k = WindowKind.fromSearch(q);
-    assert.equal(k.title({ project: 'C:\\Users\\bantu\\bantupanduv2' }), 'bantupanduv2 \u2014 Claude Dev Tool');
-    assert.equal(k.title({ project: 'C:/Users/bantu/repo/' }), 'repo \u2014 Claude Dev Tool');
-    assert.equal(k.title({ project: null }), 'Claude Dev Tool');
-    assert.equal(k.title({}), 'Claude Dev Tool');
+    assert.equal(k.title({ project: 'C:\\Users\\bantu\\bantupanduv2' }), 'bantupanduv2 \u2014 Dev Tool');
+    assert.equal(k.title({ project: 'C:/Users/bantu/repo/' }), 'repo \u2014 Dev Tool');
+    assert.equal(k.title({ project: null }), 'Dev Tool');
+    assert.equal(k.title({}), 'Dev Tool');
   }
 });
 

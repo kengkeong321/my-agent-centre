@@ -574,7 +574,7 @@ impl Windows {
             }
         }
         let kind = if project.is_some() { "folder" } else { "main" };
-        let w = self.make(&label, b, (380.0, 520.0), "Claude Dev Tool", true, !primary || b.maximized, &query(&pairs), None)?;
+        let w = self.make(&label, b, (380.0, 520.0), "Dev Tool", true, !primary || b.maximized, &query(&pairs), None)?;
         let sf = w.scale_factor().unwrap_or(1.0);
         {
             let mut i = self.inner.lock().unwrap();
@@ -607,7 +607,7 @@ impl Windows {
         // Off every attached monitor: centred, at the last saved logical size.
         let phys = self.placeable(&e);
         let b = Bounds { x: None, y: None, ..b };
-        let w = self.make(&label, b, (380.0, 520.0), "Claude Dev Tool", true, e.maximized, &query(&pairs), phys)?;
+        let w = self.make(&label, b, (380.0, 520.0), "Dev Tool", true, e.maximized, &query(&pairs), phys)?;
         {
             let mut i = self.inner.lock().unwrap();
             if let Some(p) = e.project.clone().filter(|s| !s.is_empty()) {

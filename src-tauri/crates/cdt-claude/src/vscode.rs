@@ -1116,9 +1116,92 @@ impl VsCode {
     /// IPC: vscode:status, vscode:check, vscode:update (waits for the extension upgrade), vscode:restart,
     /// vscode:prefs. vscode:session and vscode:open need the app's folders.validate and shell.openExternal:
     /// the app calls open_session() / folder_url() for those.
+    // ───── Fresh install ────────────────────────────────────────────────────
+    /// VS Code is optional: on a PC without it the Updates window offers this. The newest stable user setup
+    /// (no admin rights) from the update service, checked like an update (SHA-256 from the service, then
+    /// Microsoft's Authenticode signature), run silently without launching VS Code.
+    pub async fn install_fresh(&self) -> Value {
+        if self.detect().found {
+            return json!({ "ok": false, "error": "VS Code is already installed." });
+        }
+        if lock(&self.inner.st).phase != "idle" {
+            return json!({ "ok": false, "error": "A VS Code install is already running." });
+        }
+        let r = self.install_fresh_inner().await;
+        self.set_phase("idle", None);
+        let s = self.status(true).await;
+        self.inner.emitter.emit("status", s);
+        match r {
+            Ok(v) => json!({ "ok": true, "version": v }),
+            Err(e) => {
+                lock(&self.inner.st).failure = Some(e.clone());
+                json!({ "ok": false, "error": e })
+            }
+        }
+    }
+
+    async fn install_fresh_inner(&self) -> Result<String, String> {
+        self.set_phase("downloading", None);
+        let arch = match std::env::var("PROCESSOR_ARCHITECTURE").as_deref() {
+            Ok("ARM64") => "arm64",
+            _ => "x64",
+        };
+        let url = format!("{DEFAULT_UPDATE_URL}/api/update/win32-{arch}-user/stable/latest");
+        let j: Value = self.inner.http.get(&url).header("Accept", "application/json").timeout(Duration::from_secs(15)).send().await
+            .map_err(|e| format!("The VS Code update service could not be reached: {e}"))?
+            .json().await.map_err(|e| format!("The VS Code update service gave an unexpected answer: {e}"))?;
+        let s = |k: &str| j.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let (setup_url, want, version) = (s("url"), s("sha256hash").to_lowercase(), s("productVersion"));
+        if setup_url.is_empty() || want.is_empty() {
+            return Err("The VS Code update service gave no installer or checksum.".into());
+        }
+        let dir = std::env::temp_dir().join(format!("cdt-vscode-install-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let exe = dir.join(format!("VSCodeUserSetup-{arch}-{version}.exe"));
+        let res = async {
+            let res = self.inner.http.get(&setup_url).send().await.map_err(|e| format!("Download failed: {e}"))?;
+            if !res.status().is_success() {
+                return Err(format!("Download failed: HTTP {}", res.status().as_u16()));
+            }
+            let total = res.content_length().unwrap_or(0);
+            let mut file = std::fs::File::create(&exe).map_err(|e| e.to_string())?;
+            let mut hash = sha2::Sha256::new();
+            let mut got: u64 = 0;
+            let mut stream = res.bytes_stream();
+            while let Some(chunk) = tokio::time::timeout(Duration::from_millis(DOWNLOAD_IDLE_MS), stream.next()).await.map_err(|_| "The download stalled.".to_string())? {
+                let chunk = chunk.map_err(|e| format!("Download failed: {e}"))?;
+                std::io::Write::write_all(&mut file, &chunk).map_err(|e| e.to_string())?;
+                hash.update(&chunk);
+                got += chunk.len() as u64;
+                if total > 0 {
+                    self.set_phase("downloading", Some((got * 100 / total) as u32));
+                }
+            }
+            drop(file);
+            if hex(&hash.finalize()) != want {
+                return Err("The VS Code download did not match its checksum, so it was not run.".to_string());
+            }
+            verify_installer(&exe).await?;
+            self.set_phase("installing", None);
+            let mut c = cdt_core::proc::command(&exe);
+            c.args(["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES", "/MERGETASKS=!runcode"]);
+            match tokio::time::timeout(Duration::from_millis(SETUP_DEADLINE_MS), c.status()).await {
+                Ok(Ok(st)) if st.success() => Ok(version.clone()),
+                Ok(Ok(st)) => Err(format!("The VS Code setup failed (exit code {}).", st.code().unwrap_or(-1))),
+                Ok(Err(e)) => Err(format!("The VS Code setup could not be started: {e}")),
+                Err(_) => Err("The VS Code setup did not finish in 10 minutes.".into()),
+            }
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        res
+    }
+    // ─────────────────────────────────────────────────────────
+
     pub async fn call(&self, name: &str, args: &[Value], _window: &str) -> CallResult {
         Ok(match name {
             "vscode:status" => self.status(false).await,
+            "vscode:install" => self.install_fresh().await,
             "vscode:check" => self.poll(true).await,
             "vscode:update" => {
                 if self.inner.updates_running.get().is_some_and(|f| f()) {

@@ -86,7 +86,7 @@ fn from_winget() -> Option<PathBuf> {
 fn window_title(name: Option<&Value>, device_id: &str) -> String {
     let raw = if js::truthy(name) { js::string(name) } else { device_id.to_string() };
     let clean: String = raw.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '.' | '(' | ')' | '·' | '-')).collect();
-    format!("{clean} · Claude Dev Tool")
+    format!("{clean} · Dev Tool")
 }
 
 /// The last lines that look like an error, or the exit code.
@@ -276,8 +276,8 @@ mod tests {
 
     #[test]
     fn titles_and_exit_errors() {
-        assert_eq!(window_title(Some(&json!("Pixel 7 <Pro>")), "x"), "Pixel 7 Pro · Claude Dev Tool");
-        assert_eq!(window_title(None, "emulator-5554"), "emulator-5554 · Claude Dev Tool");
+        assert_eq!(window_title(Some(&json!("Pixel 7 <Pro>")), "x"), "Pixel 7 Pro · Dev Tool");
+        assert_eq!(window_title(None, "emulator-5554"), "emulator-5554 · Dev Tool");
         assert_eq!(exit_error("INFO: x\r\nERROR: a\r\nb failed\r\nError c\r\nERROR d\n", 1), "b failed\nError c\nERROR d");
         assert_eq!(exit_error("all fine", 2), "scrcpy exited with code 2");
     }

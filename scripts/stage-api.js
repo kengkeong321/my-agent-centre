@@ -153,9 +153,31 @@ window.stage = {
     restart: call('app-update:restart'),
     onStatus: on('app-update:status'),
   },
+  // Codex chats (cdt-codex): the same chat:event stream and permission cards as Claude chats.
+  codex: {
+    send: call('codex:send'),
+    interrupt: call('codex:interrupt'),
+    state: call('codex:state'),
+    close: call('codex:close'),
+    limits: call('codex:limits'),
+    transcript: call('codex:transcript'),
+    // Settings: let Claude and Codex chats call each other (ask_codex / ask_claude).
+    setPeer: call('peer:set'),
+    onRateLimit: on('codex:rate-limit'),
+  },
+  // The Claude and Codex command lines: where they are, signed in or not, install, update, sign-in command.
+  engines: {
+    status: call('engines:status'),
+    install: call('engines:install'),
+    update: call('engines:update'),
+    login: call('engines:login'),
+    onChanged: on('engines:changed'),
+    onProgress: on('engines:progress'),
+  },
   // VS Code itself: detect, check the update service, stage an update, restart VS Code.
   vscode: {
     status: call('vscode:status'),
+    install: call('vscode:install'),
     check: call('vscode:check'),
     update: call('vscode:update'),
     restart: call('vscode:restart'),

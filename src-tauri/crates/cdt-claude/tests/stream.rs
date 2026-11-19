@@ -32,6 +32,7 @@ fn chat_options(exe: std::path::PathBuf, cwd: std::path::PathBuf, env: Vec<(Stri
         settings: Some(json!({ "ultracode": true })),
         resume: None,
         strict_mcp_config: false,
+        mcp_config: None,
     }
 }
 

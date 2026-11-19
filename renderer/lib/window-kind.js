@@ -17,7 +17,7 @@
 })(typeof self !== 'undefined' ? self : this, function (Paths) {
   'use strict';
 
-  const APP = 'Claude Dev Tool';
+  const APP = 'Dev Tool';
 
   // The fixed layout of a single-view window: the one editor tab, nothing else open. A fresh object
   // every call, because the page mutates the layout it is given.
@@ -25,7 +25,7 @@
     side: 'explorer', sideOpen: false, dock: 'activity', docks: [], dockOpen: false, tab, tabs, file: null, preview: null,
   });
 
-  // Main windows name their folder first ("bantupanduv2 — Claude Dev Tool"), like VS Code, so the
+  // Main windows name their folder first ("bantupanduv2 — Dev Tool"), like VS Code, so the
   // taskbar and Alt+Tab tell several open windows apart.
   const mainTitle = ({ project } = {}) => (project ? `${Paths.base(project)} — ${APP}` : APP);
 
@@ -38,7 +38,7 @@
   //   remembersFolder — starts on the folder filter saved with the open windows (?filter=, windows-state.json)
   //   reportsProject — tells main which folder it is on (window.stage.window.setProject)
   //   titleFollows   — the change that (re)sets the title: 'project', 'session' or 'repo'. Until it
-  //                    first happens the window keeps the page's <title> ("Claude Dev Tool").
+  //                    first happens the window keeps the page's <title> ("Dev Tool").
   //   title(o)       — o = { project, sessionTitle, repo }; sessionTitle null/undefined = no session
   const KINDS = {
     main: {

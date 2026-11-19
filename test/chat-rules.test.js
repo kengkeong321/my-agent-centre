@@ -123,3 +123,23 @@ test('slashToken: the / menu opens on a /word at the caret, at the start or mid-
   assert.equal(R.slashToken('', 0), null);
   assert.deepEqual(R.slashToken('hi /'), { start: 3, end: 4, query: '', atStart: false });
 });
+
+test('engine: a session keeps its own engine; a new chat uses the picker, else Main engine', () => {
+  assert.equal(R.engineFor({ s: { source: 'codex' } }, 'claude', 'claude'), 'codex');
+  assert.equal(R.engineFor({ s: { source: 'vscode' } }, 'codex', 'codex'), 'claude');
+  assert.equal(R.engineFor({ s: { source: 'cli' } }, null, 'codex'), 'claude');
+  assert.equal(R.engineFor({ sessionId: null }, null, 'codex'), 'codex');
+  assert.equal(R.engineFor({ sessionId: null }, 'claude', 'codex'), 'claude');
+  assert.equal(R.engineFor({ sessionId: null }, undefined, 'nonsense'), 'claude');
+  assert.equal(R.engineFor(null, null, undefined), 'claude');
+});
+
+test('engine: a choice that is not ready gives way to the ready one', () => {
+  const onlyCodex = { claude: false, codex: true };
+  assert.equal(R.engineFor({ sessionId: null }, null, 'claude', onlyCodex), 'codex');
+  assert.equal(R.engineFor({ sessionId: null }, 'claude', 'claude', onlyCodex), 'codex');
+  assert.equal(R.engineFor({ sessionId: null }, null, 'codex', { claude: true, codex: false }), 'claude');
+  assert.equal(R.engineFor({ sessionId: null }, null, 'codex', { claude: false, codex: false }), 'codex');
+  assert.equal(R.engineFor({ sessionId: null }, null, 'codex', { claude: true, codex: true }), 'codex');
+  assert.equal(R.engineFor({ s: { source: 'cli' } }, null, 'codex', onlyCodex), 'claude');
+});

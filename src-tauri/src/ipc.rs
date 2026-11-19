@@ -118,6 +118,14 @@ pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Valu
         c if c.starts_with("usage:") => app.usage.call(c, &args, &from).await,
         c if c.starts_with("mcplive:") => app.mcp_live.call(c, &args, &from).await,
         c if c.starts_with("update:") => app.updates.call(c, &args, &from).await,
+        c if c.starts_with("engines:") => app.engines.call(c, &args, &from).await,
+        "codex:limits" => Ok(app.codex.rate_limits().await),
+        "peer:set" => {
+            app.peer.set_enabled(a0.get("enabled").and_then(Value::as_bool).unwrap_or(true));
+            Ok(json!({ "ok": true, "enabled": app.peer.enabled() }))
+        }
+        "codex:transcript" => Ok(app.codex_history.transcript(a0.get("sessionId").and_then(Value::as_str).unwrap_or("")).await),
+        c if c.starts_with("codex:") => app.codex.call(c, &args, &from).await,
         // Brings the user to a VS Code session that is waiting on them, with an optional prompt.
         "vscode:session" => {
             let folders = Arc::clone(&app.folders);

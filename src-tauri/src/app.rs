@@ -56,6 +56,10 @@ pub struct App {
     pub usage: cdt_claude::usage::Usage,
     pub updates: cdt_claude::updates::Updates,
     pub vscode: cdt_claude::vscode::VsCode,
+    pub engines: cdt_claude::engines::Engines,
+    pub codex: cdt_codex::CodexChats,
+    pub codex_history: cdt_codex::CodexHistory,
+    pub peer: cdt_codex::Peer,
     pub mcp_live: cdt_proc::mcp_live::McpLive,
     stopped: AtomicBool,
 }
@@ -115,6 +119,20 @@ fn vscode_events(e: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+fn codex_events(e: &str) -> Option<&'static str> {
+    match e {
+        "chat" => Some("chat:event"),
+        "rate-limit" => Some("codex:rate-limit"),
+        _ => None,
+    }
+}
+fn engine_events(e: &str) -> Option<&'static str> {
+    match e {
+        "changed" => Some("engines:changed"),
+        "progress" => Some("engines:progress"),
+        _ => None,
+    }
+}
 fn chat_events(e: &str) -> Option<&'static str> {
     match e {
         "chat" => Some("chat:event"),
@@ -148,6 +166,23 @@ impl cdt_core::Emit for ChatsSink {
 
 // ───── Watcher sink ────────────────────────────────────────────────────
 // The transcript watcher's events go to the app (on_watcher), not straight to the page.
+/// Codex chat events go to the page; a turn starting or ending also polls Codex history at once, so the
+/// new thread's session row does not wait for the next tick.
+struct CodexSink(Weak<App>, cdt_core::Emitter);
+impl cdt_core::Emit for CodexSink {
+    fn emit(&self, event: &str, payload: Value) {
+        if event == "chat" && matches!(payload["type"].as_str(), Some("init" | "result" | "closed")) {
+            if let Some(a) = self.0.upgrade() {
+                a.codex_history.nudge();
+            }
+        }
+        self.1.emit(event, payload);
+    }
+    fn emit_to(&self, label: &str, event: &str, payload: Value) {
+        self.1.emit_to(label, event, payload);
+    }
+}
+
 struct WatcherSink(Weak<App>);
 impl cdt_core::Emit for WatcherSink {
     fn emit(&self, event: &str, payload: Value) {
@@ -203,6 +238,14 @@ impl App {
                 Arc::new(move || w.upgrade().map(|a| a.config.lock().unwrap().config["vscode"].clone()).unwrap_or(Value::Null))
             });
             cdt_claude::updates::link(&updates, &vscode);
+            let engines = cdt_claude::engines::Engines::new(sink(&windows, engine_events));
+            // Codex chats share the Claude chats' Approvals, so one chat:reply answers either engine's cards.
+            let codex = cdt_codex::CodexChats::new(Arc::new(CodexSink(weak.clone(), sink(&windows, codex_events))), get_config.clone());
+            codex.set_approvals(chats.approvals());
+            // Codex threads join the sessions list and the office through the watcher's own event path.
+            let codex_history = cdt_codex::CodexHistory::new(Arc::new(WatcherSink(weak.clone())), codex.clone());
+            // ask_codex / ask_claude: each engine's chats can call the other (served once start() binds).
+            let peer = cdt_codex::Peer::new(chats.clone(), codex.clone());
             let mcp_live = cdt_proc::mcp_live::McpLive::new(
                 Some(cdt_proc::mcp_live::ChatsHandle { state: chats.state_fn(), control: chats.control_fn() }),
                 sink(&windows, mcp_events),
@@ -233,6 +276,10 @@ impl App {
                 usage,
                 updates,
                 vscode,
+                engines,
+                codex,
+                codex_history,
+                peer,
                 mcp_live,
                 stopped: AtomicBool::new(false),
             }
@@ -298,6 +345,16 @@ impl App {
             });
         }
         app.watcher.start();
+        if !crate::devshot::active() {
+            let _rt = tauri::async_runtime::handle().inner().enter();
+            app.codex_history.start();
+            let p = app.peer.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = p.start().await {
+                    eprintln!("startup: peer tools failed: {e}");
+                }
+            });
+        }
         // A screenshot run never starts the bridge: it would take the next free port and a token of its own,
         // rewrite the hook in ~/.claude/settings.json, then exit, and the running app's prompts break.
         if !crate::devshot::active() {
@@ -436,7 +493,7 @@ impl App {
         let me2 = Arc::clone(self);
         let built = TrayIconBuilder::with_id("main")
             .icon(icon)
-            .tooltip("Claude Dev Tool")
+            .tooltip("Dev Tool")
             .menu(&menu)
             .show_menu_on_left_click(false)
             .on_menu_event(move |app, ev| match ev.id().as_ref() {

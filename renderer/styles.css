@@ -964,6 +964,13 @@ body.github-window .editor { grid-column: 1 / -1; }
 .upd-log:empty::before { content: "Running the VS Code command line…"; color: var(--muted); }
 .upd-ok { background: color-mix(in srgb, var(--ok) 14%, var(--surface)); color: var(--ok); border-radius: 8px; padding: 8px 12px; font-weight: 650; }
 .upd-acts { display: flex; gap: 8px; justify-content: flex-end; }
+/* Get started / engine cards: an install with no percentage, and the Main engine choice. */
+.ubar .track i.indet { width: 35%; animation: indet 1.2s ease-in-out infinite alternate; }
+@keyframes indet { from { margin-left: 0; } to { margin-left: 65%; } }
+.upd-log.eng-log:empty::before { content: "Starting…"; }
+.main-engine { justify-content: flex-start; align-items: center; gap: 14px; padding: 2px 4px; }
+.main-engine .radio { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.main-engine .radio:has(input:disabled) { opacity: .5; cursor: default; }
 #btnCheckUpdate .sub:empty { display: none; }
 
 /* ───── Chat attachments ───── */

@@ -490,6 +490,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "cdt-codex"
+version = "3.0.0"
+dependencies = [
+ "bytes",
+ "cdt-claude",
+ "cdt-core",
+ "chrono",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "cdt-core"
 version = "3.0.0"
 dependencies = [
@@ -639,6 +658,7 @@ version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
  "cdt-claude",
+ "cdt-codex",
  "cdt-core",
  "cdt-fs",
  "cdt-git",

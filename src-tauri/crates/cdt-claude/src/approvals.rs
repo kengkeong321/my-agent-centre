@@ -255,7 +255,7 @@ impl Approvals {
                 r();
             }
         } else if d == Some("deny") {
-            let message = req.get("message").filter(|m| truthy(m)).map(|m| js_str(Some(m))).unwrap_or_else(|| "The user declined this in Claude Dev Tool.".into());
+            let message = req.get("message").filter(|m| truthy(m)).map(|m| js_str(Some(m))).unwrap_or_else(|| "The user declined this in Dev Tool.".into());
             resolve(json!({ "behavior": "deny", "message": message }));
         } else if let Some(answers) = answers {
             let mut input = info.input.as_object().cloned().unwrap_or_default();
@@ -283,7 +283,7 @@ impl Approvals {
                 None | Some(Value::Null) => "undefined".to_string(),
                 Some(v) => js_str(Some(v)),
             };
-            resolve(json!({ "behavior": "deny", "message": format!("Unknown decision in Claude Dev Tool: {shown}") }));
+            resolve(json!({ "behavior": "deny", "message": format!("Unknown decision in Dev Tool: {shown}") }));
         }
         json!({ "ok": true })
     }

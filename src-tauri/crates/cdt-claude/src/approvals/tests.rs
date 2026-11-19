@@ -154,7 +154,7 @@ fn deny_resolves_with_the_default_message_or_the_given_one() {
     let (ap, _) = setup();
     let (a, ga) = hold_one(&ap, One::default());
     ap.reply(&json!({ "reqId": a, "decision": "deny" }));
-    assert_eq!(lock(&ga).0, vec![json!({ "behavior": "deny", "message": "The user declined this in Claude Dev Tool." })]);
+    assert_eq!(lock(&ga).0, vec![json!({ "behavior": "deny", "message": "The user declined this in Dev Tool." })]);
     let (b, gb) = hold_one(&ap, One::default());
     ap.reply(&json!({ "reqId": b, "decision": "deny", "message": "no" }));
     assert_eq!(lock(&gb).0, vec![json!({ "behavior": "deny", "message": "no" })]);
@@ -236,7 +236,7 @@ fn an_unknown_or_missing_decision_denies() {
     }
     let (id, got) = hold_one(&ap, One::default());
     ap.reply(&json!({ "reqId": id }));
-    assert_eq!(lock(&got).0[0]["message"], "Unknown decision in Claude Dev Tool: undefined");
+    assert_eq!(lock(&got).0[0]["message"], "Unknown decision in Dev Tool: undefined");
 }
 
 #[test]

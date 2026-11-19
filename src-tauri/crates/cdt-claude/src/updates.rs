@@ -152,8 +152,9 @@ impl Updates {
     }
 
     pub async fn status(&self, force: bool) -> Value {
-        let latest = self.latest(force).await;
         let installed = self.installed();
+        // No VS Code and no extension: nothing to upgrade, so the Marketplace is not asked (VS Code is optional).
+        let latest = if installed.is_none() && find_code().is_none() { None } else { self.latest(force).await };
         let st = lock(&self.inner.st);
         let available = match (&latest, &installed) {
             (Some(l), Some(i)) => cmp_version(&l.version, i) > 0,

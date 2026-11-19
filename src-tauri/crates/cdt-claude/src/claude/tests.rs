@@ -119,6 +119,27 @@ fn from_extensions_takes_the_newest_with_a_binary() {
 }
 
 #[test]
+fn resolve_order_is_extension_then_path_then_local_bin() {
+    let home = tempfile::tempdir().unwrap();
+    let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
+    let on_path = || Some(Runtime { path: r"C:\p\claude.exe".into(), version: String::new(), from: "PATH".into() });
+    assert!(resolve_in(home.path(), || None).is_none());
+    // Native install only, empty PATH: found by absolute path.
+    let local = home.path().join(".local").join("bin");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join(exe), "").unwrap();
+    let r = resolve_in(home.path(), || None).unwrap();
+    assert_eq!((r.from.as_str(), r.path.clone()), ("Claude CLI", local.join(exe)));
+    // PATH wins over the native folder.
+    assert_eq!(resolve_in(home.path(), on_path).unwrap().from, "PATH");
+    // The VS Code extension wins over both.
+    let ext = home.path().join(".vscode").join("extensions").join("anthropic.claude-code-2.1.9-win32-x64").join("resources").join("native-binary");
+    std::fs::create_dir_all(&ext).unwrap();
+    std::fs::write(ext.join(exe), "").unwrap();
+    assert_eq!(resolve_in(home.path(), on_path).unwrap().from, "VS Code extension");
+}
+
+#[test]
 fn defaults_user_then_project_then_local() {
     let home = tempfile::tempdir().unwrap();
     let proj = tempfile::tempdir().unwrap();
@@ -249,7 +270,7 @@ async fn ask_carries_title_description_and_suggestions_and_denies_on_cancel() {
     assert_eq!(p["canAlways"], true);
     assert_eq!(p["chatId"], "c1");
     sig.cancel(); // the CLI cancelled the prompt
-    assert_eq!(f.await.unwrap(), json!({ "behavior": "deny", "message": "The user declined this in Claude Dev Tool." }));
+    assert_eq!(f.await.unwrap(), json!({ "behavior": "deny", "message": "The user declined this in Dev Tool." }));
     assert_eq!(rec.named("permission-done").len(), 1);
 }
 

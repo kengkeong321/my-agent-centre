@@ -1,4 +1,4 @@
-# Claude Dev Tool
+# Dev Tool
 
 A Windows desktop app that shows every Claude Code agent as a person at a desk in a 3D office, so you can
 watch what each one is doing, live, chat with a session from the app, and browse and edit the session's files.
@@ -22,17 +22,29 @@ watch what each one is doing, live, chat with a session from the app, and browse
 - **Answer from the app.** With the approvals bridge on, a plan waiting for approval, a question, or a
   permission prompt from a VS Code or terminal session shows up as a card in the chat panel and on the
   plan page, with the same buttons as a chat started here. VS Code keeps showing its own prompt too;
-  the first answer wins. Click a person that says **Needs you** to show its session in a Claude Dev Tool window: the
+  the first answer wins. Click a person that says **Needs you** to show its session in a Dev Tool window: the
   window already on it comes to the front, otherwise one opens.
 - **Explorer and editor.** The first icon in the activity bar opens the selected session's folder as a
   file tree with git badges (M, U, A…), like VS Code's Explorer. Click a file to open it in an editor tab
   (Monaco, the editor VS Code is built on), edit, and save with Ctrl+S. Right-click for New File, New
   Folder, Rename, Delete (Recycle Bin), Open in VS Code, Reveal in File Explorer and Copy Path. The tree
   and the badges refresh by themselves when files change on disk.
-- **Keeps the tools current.** Checks the Marketplace for the Claude extension and VS Code's update
-  service for VS Code itself; a dot at the bottom of the activity bar means something can be updated. A
-  new VS Code is downloaded into VS Code's own update cache and installed beside the running copy by
-  itself; restart VS Code to switch, or let the app do it from the Updates window.
+- **Claude and Codex.** Chat with Claude Code, OpenAI Codex, or both. **Get started** (it opens by itself
+  when no engine is ready, and from Settings → Claude and Codex) installs each command line with one click
+  and runs its own sign-in in a terminal tab. The **Main engine** choice there is the engine new chats use;
+  the engine pill in the composer switches a new chat to the other one. Codex sessions appear in the
+  sessions list, the activity pane and the office beside Claude's.
+- **Claude and Codex call each other.** A Claude chat has the tool `ask_codex`, a Codex chat `ask_claude`.
+  The engine you chat with decides when to call the other. Only it sees what you type: the other engine
+  sees just the prompt written in the call, plus the files in the same folder. It answers with an id, so
+  the caller can continue that conversation. A helper never gets the tool itself, so the calls cannot
+  loop. Turn it off in Settings → Let Claude and Codex call each other.
+- **VS Code is optional.** Without it the app works the same; its buttons and menu items are hidden and
+  the Updates window offers to install it.
+- **Keeps the tools current.** The Updates window checks the Claude and Codex command lines, the Claude
+  VS Code extension and VS Code itself; a dot at the bottom of the activity bar means something can be
+  updated. A new VS Code is downloaded into VS Code's own update cache and installed beside the running
+  copy by itself; restart VS Code to switch, or let the app do it from the Updates window.
 
 ## Access
 
@@ -70,22 +82,37 @@ To build your own installer: `cargo tauri build --bundles nsis` in `src-tauri` w
 ## Requirements
 
 - Windows. The app is built and tested on Windows only.
-- Claude Code, used on the same computer, in the VS Code extension or the CLI.
+- Claude Code, OpenAI Codex, or both. Get started installs them if they are missing. VS Code is not needed.
 
-The app only reads the session logs Claude Code writes under `%USERPROFILE%\.claude\projects`. It needs no
-login or API key. Sessions from the last 12 hours appear automatically. Its network calls are:
+Sign-in is each command line's own: `claude auth login` (a Claude account) and `codex login` (a ChatGPT
+account). The app stores no login and no API key. It reads the session logs Claude Code writes under
+`%USERPROFILE%\.claude\projects`, and Codex threads through `codex app-server`. Sessions from the last 12
+hours appear automatically; Codex sessions started outside the app refresh every 5 to 30 seconds.
 
+Install never runs an unsigned script. Claude Code: the app reads the newest version from
+`downloads.claude.ai`, downloads `claude.exe`, checks it against the release manifest's SHA-256 and an
+Anthropic Authenticode signature, then runs `claude.exe install`. Codex: OpenAI's `install.ps1` must carry
+OpenAI's signature before it runs. VS Code: the user setup from VS Code's update service, checked against
+its SHA-256 and Microsoft's signature.
+
+The app's network calls are:
+
+- `downloads.claude.ai`, for Claude Code's newest version and its download.
+- `chatgpt.com` / `releases.openai.com` (Codex's installer) and `registry.npmjs.org` (Codex's newest version).
 - VS Code's update service (`update.code.visualstudio.com`), plus the download of a new VS Code setup.
-- The Visual Studio Marketplace, for the Claude extension's latest version.
+- The Visual Studio Marketplace, for the Claude extension's latest version (only when VS Code is installed).
 - The app's own update check, to the releases repository on GitHub (installed copies only; not
   `cargo tauri dev`).
 - The GitHub tab: the GitHub REST API (`api.github.com`, with the token Git Credential Manager already
   holds) for your repositories and publishing, and GitHub avatars (`avatars.githubusercontent.com`).
 - Git fetch, pull, push and clone, when you run them from the GitHub tab.
-- Chats started in this app, through the `claude.exe` the Claude VS Code extension ships (the same `claude`
-  login Claude Code uses), and the plan-usage meter in the title bar, which asks it for `/usage` once a minute.
+- Chats started in this app, through `claude.exe` (the VS Code extension's copy when there is one, else the
+  installed command line) and `codex app-server`, each with its own login, and the plan-usage meter in the
+  title bar (Claude's `/usage` once a minute, Codex's rate limits).
 
-The approvals bridge listens on `127.0.0.1` only and makes no outside calls.
+The approvals bridge and the peer tools (`ask_codex` / `ask_claude`) listen on `127.0.0.1` only and make no
+outside calls. The peer tools need a token the app hands to its own chats; they are added to each chat on
+its command line, so `~/.claude.json` and `~/.codex/config.toml` are never changed.
 
 ## Using it
 

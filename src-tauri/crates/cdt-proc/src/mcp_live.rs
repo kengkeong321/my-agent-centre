@@ -208,7 +208,7 @@ pub fn session_label(parent: Option<&Value>, ppid: Option<&Value>, self_pid: i64
         return "VS Code";
     }
     if re(&CDT, r"(?i)^claude dev tool\.exe$").is_match(&name) {
-        return "Claude Dev Tool";
+        return "Dev Tool";
     }
     if re(&WORKER, r"(?i)worker-service").is_match(&cmd) {
         return "claude-mem worker";
@@ -707,7 +707,7 @@ mod tests {
     fn session_label_names_the_starter() {
         assert_eq!(session_label(None, Some(&json!(SELF)), SELF), "This app");
         assert_eq!(session_label(None, Some(&json!(5)), SELF), "No parent (left behind)");
-        assert_eq!(session_label(Some(&json!({ "name": "Claude Dev Tool.exe", "cmd": "" })), Some(&json!(5)), SELF), "Claude Dev Tool");
+        assert_eq!(session_label(Some(&json!({ "name": "Claude Dev Tool.exe", "cmd": "" })), Some(&json!(5)), SELF), "Dev Tool");
         assert_eq!(session_label(Some(&json!({ "name": "bun.exe", "cmd": "bun worker-service.cjs --daemon" })), Some(&json!(5)), SELF), "claude-mem worker");
         assert_eq!(session_label(Some(&json!({ "name": "powershell.exe", "cmd": "powershell" })), Some(&json!(5)), SELF), "Terminal");
     }

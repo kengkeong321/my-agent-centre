@@ -40,6 +40,19 @@
   // ───── Targets ────────────────────────────────────────────────────
   // The chat this app runs for target t ({ sessionId } of the selected session, or { sessionId: null } for
   // a session being started, whose chat is newChat), or null. chats: chatId -> { sessionId, … }.
+  // Which engine a chat target talks to. An open session keeps the engine that wrote it (source 'codex' is
+  // Codex, every other source Claude); a new chat uses its picker, else the Main engine setting. ready
+  // ({ claude, codex } booleans, optional): a choice that is not ready gives way to the one that is, so a
+  // PC with only Codex set up never sends to Claude.
+  const ENGINES = ['claude', 'codex'];
+  function engineFor(t, picked, main, ready) {
+    if (t && t.s) return t.s.source === 'codex' ? 'codex' : 'claude';
+    let e = ENGINES.includes(picked) ? picked : ENGINES.includes(main) ? main : 'claude';
+    const other = e === 'claude' ? 'codex' : 'claude';
+    if (ready && !ready[e] && ready[other]) e = other;
+    return e;
+  }
+
   function liveChat(chats, newChat, t) {
     if (!t) return null;
     if (!t.sessionId) return (newChat && chats.get(newChat)) || null;
@@ -149,7 +162,7 @@
     MODES, NEW_CHAT_MODE, EFFORTS, CYCLE, PLAN_MODES, PLAN_STOP, PLAN_REVISE, MAX_FILES,
     slashToken,
     capital, effortName, nextMode, modeLabel,
-    liveChat, itemSig,
+    liveChat, itemSig, engineFor, ENGINES,
     streamMsg, applyStream, pruneStream, endStreams,
     fmtBytes, attIcon, typeFromName,
   };

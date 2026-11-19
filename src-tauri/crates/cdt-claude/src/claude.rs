@@ -152,7 +152,7 @@ async fn with_timeout<T>(f: impl std::future::Future<Output = Result<T, String>>
 #[derive(Clone, Debug, PartialEq)]
 pub struct Runtime {
     pub path: PathBuf,
-    /// '' for a PATH binary.
+    /// '' for a PATH or native-install binary.
     pub version: String,
     pub from: String,
 }
@@ -212,11 +212,23 @@ fn from_path() -> Option<Runtime> {
     Some(Runtime { path: PathBuf::from(p), version: String::new(), from: "PATH".into() })
 }
 
-pub fn resolve_claude() -> Option<Runtime> {
-    from_extensions().or_else(from_path)
+/// Where Anthropic's native installer puts the CLI (%USERPROFILE%\.local\bin), checked by absolute path:
+/// the app keeps the PATH it started with, so a CLI installed while it runs is not on it.
+fn from_local_bin_in(home: &Path) -> Option<Runtime> {
+    let bin = home.join(".local").join("bin").join(if cfg!(windows) { "claude.exe" } else { "claude" });
+    bin.is_file().then(|| Runtime { path: bin, version: String::new(), from: "Claude CLI".into() })
 }
 
-const NOT_FOUND: &str = "Claude was not found. Install the Claude Code VS Code extension, or put claude on PATH.";
+/// Extension first (users with VS Code keep today's binary), then PATH, then the native install folder.
+fn resolve_in(home: &Path, path: impl FnOnce() -> Option<Runtime>) -> Option<Runtime> {
+    from_extensions_in(home).or_else(path).or_else(|| from_local_bin_in(home))
+}
+
+pub fn resolve_claude() -> Option<Runtime> {
+    resolve_in(&dirs::home(), from_path)
+}
+
+const NOT_FOUND: &str = "Claude is not installed. Open Get started to install it.";
 
 /// What "Default" means for a folder: model and effort from user, then project, then local settings.
 pub fn defaults(cwd: Option<&str>) -> Value {
@@ -402,7 +414,19 @@ struct Inner {
     st: Mutex<State>,
     resolver: Mutex<Resolver>,
     extra_env: Mutex<Vec<(String, String)>>,
+    /// cwd → `--mcp-config` for chats that may call Codex (the peer tools); helper chats never get it.
+    peer: Mutex<Option<PeerFn>>,
+    /// Headless asks (Chats::ask) waiting on their chat's turn result: chat id → its answer.
+    waiters: Mutex<HashMap<String, tokio::sync::oneshot::Sender<Result<String, String>>>>,
+    /// Helper chat id → the chat (either engine) whose peer call started it; its cards show in that chat.
+    owners: Mutex<HashMap<String, String>>,
 }
+
+/// (cwd, chat id) → the `--mcp-config` value ({ mcpServers }) giving a chat the peer tools, or None.
+pub type PeerFn = Arc<dyn Fn(&str, &str) -> Option<Value> + Send + Sync>;
+/// A peer call can run a whole helper turn; Claude's default MCP tool timeout would cut it off.
+const PEER_TOOL_TIMEOUT_MS: &str = "1800000";
+const ASK_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
 /// Fields of a send/open request (the page's chat:send).
 #[derive(Default, Clone)]
@@ -412,6 +436,10 @@ struct Settings {
     effort: Option<String>,
     mode: Option<String>,
     ultracode: Option<bool>,
+    /// A helper chat started by a peer call: no peer tools of its own (depth 1), no prewarmed process.
+    helper: bool,
+    /// The chat whose peer call started this helper.
+    owner: Option<String>,
 }
 
 impl Settings {
@@ -421,6 +449,8 @@ impl Settings {
             effort: req.get("effort").and_then(Value::as_str).map(String::from),
             mode: req.get("mode").and_then(Value::as_str).map(String::from),
             ultracode: req.get("ultracode").map(truthy),
+            helper: req.get("helper").is_some_and(truthy),
+            owner: req.get("owner").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from),
         }
     }
 }
@@ -459,9 +489,41 @@ impl Chats {
                 st: Mutex::new(State::default()),
                 resolver: Mutex::new(Arc::new(resolve_claude)),
                 extra_env: Mutex::new(vec![]),
+                peer: Mutex::new(None),
+                waiters: Mutex::new(HashMap::new()),
+                owners: Mutex::new(HashMap::new()),
             }
         });
         Chats { inner }
+    }
+
+    /// Gives new chats the peer tools (ask_codex): cwd → `--mcp-config` value. None turns them off.
+    pub fn set_peer(&self, f: Option<PeerFn>) {
+        *lock(&self.inner.peer) = f;
+    }
+
+    /// A headless helper turn for the peer tools: starts (or continues, with session_id) a chat in `cwd`
+    /// with no peer tools of its own, and answers with the turn's final text and the session id. Its
+    /// permission prompts still raise cards in the page.
+    /// owner: the calling chat's id, so this helper's permission cards show in the caller's panel.
+    pub async fn ask(&self, prompt: &str, cwd: &str, session_id: Option<String>, owner: Option<String>) -> Result<(String, String), String> {
+        let req = json!({ "prompt": prompt, "cwd": cwd, "sessionId": session_id, "helper": true, "mode": "default", "owner": owner });
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let r = self.inner.send_with(&req, Some(tx)).await?;
+        if r["ok"] != json!(true) {
+            return Err(js_str(r.get("error")));
+        }
+        let id = js_str(r.get("chatId"));
+        let answer = match tokio::time::timeout(ASK_DEADLINE, rx).await {
+            Ok(Ok(a)) => a,
+            Ok(Err(_)) => Err("Claude stopped before answering.".into()),
+            Err(_) => {
+                lock(&self.inner.waiters).remove(&id);
+                Err("Claude did not answer within 30 minutes.".into())
+            }
+        }?;
+        let sid = self.inner.get(&id).and_then(|c| c.st().session_id.clone()).unwrap_or_default();
+        Ok((answer, sid))
     }
 
     /// The Approvals these chats and the bridge share.
@@ -643,8 +705,29 @@ impl Inner {
         }
     }
 
+    /// A helper's cards name the chat that called it, so the page shows them in that chat's panel.
+    fn helper_meta(&self, chat_id: &str) -> Map<String, Value> {
+        let mut m = Map::new();
+        if let Some(o) = lock(&self.owners).get(chat_id) {
+            m.insert("ownerChatId".into(), json!(o));
+            m.insert("helper".into(), json!("claude"));
+        }
+        m
+    }
+
+    /// The peer tools for a new chat; a helper never gets them (depth 1).
+    fn peer_config(&self, cwd: &str, chat_id: &str, helper: bool) -> Option<Value> {
+        if helper {
+            return None;
+        }
+        lock(&self.peer).clone().and_then(|f| f(cwd, chat_id))
+    }
+
     fn env(&self) -> Vec<(String, String)> {
         let mut e = child_env();
+        if lock(&self.peer).is_some() && !e.iter().any(|(k, _)| k == "MCP_TOOL_TIMEOUT") {
+            e.push(("MCP_TOOL_TIMEOUT".into(), PEER_TOOL_TIMEOUT_MS.into()));
+        }
         for (k, v) in lock(&self.extra_env).iter() {
             e.retain(|(x, _)| x != k);
             e.push((k.clone(), v.clone()));
@@ -899,6 +982,10 @@ impl Inner {
     // ─────────────────────────────────────────────────────────
 
     async fn send(self: &Arc<Self>, req: &Value) -> Result<Value, String> {
+        self.send_with(req, None).await
+    }
+
+    async fn send_with(self: &Arc<Self>, req: &Value, waiter: Option<tokio::sync::oneshot::Sender<Result<String, String>>>) -> Result<Value, String> {
         let mut text = if req.get("prompt").is_some_and(truthy) { js_str(req.get("prompt")) } else { String::new() }.trim().to_string();
         let attachments = req.get("attachments").cloned().unwrap_or(Value::Null);
         if text.is_empty() && attachments.as_array().is_some_and(|a| !a.is_empty()) {
@@ -915,6 +1002,12 @@ impl Inner {
         let session_id = req.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
         if let Some(chat) = self.find(req).filter(|c| !c.closed()) {
             self.configure(&chat, &settings).await;
+            if let Some(w) = waiter {
+                lock(&self.waiters).insert(chat.id.clone(), w);
+            }
+            if let Some(o) = &settings.owner {
+                lock(&self.owners).insert(chat.id.clone(), o.clone());
+            }
             self.push_text(&chat, &text, content);
             self.touch(&chat, true);
             return Ok(json!({ "ok": true, "chatId": chat.id }));
@@ -928,13 +1021,21 @@ impl Inner {
         if room["ok"] != json!(true) {
             return Ok(room);
         }
-        let chat = match self.claim_spare(&v, &rt, session_id.as_deref()) {
+        let spare = if settings.helper { None } else { self.claim_spare(&v, &rt, session_id.as_deref()) };
+        let owner = settings.owner.clone();
+        let chat = match spare {
             Some(c) => {
                 self.configure(&c, &settings).await;
                 c
             }
             None => self.open(session_id, &v, settings, &rt, false),
         };
+        if let Some(w) = waiter {
+            lock(&self.waiters).insert(chat.id.clone(), w);
+        }
+        if let Some(o) = owner {
+            lock(&self.owners).insert(chat.id.clone(), o);
+        }
         self.push_text(&chat, &text, content);
         self.touch(&chat, true);
         let claimed = chat.st().claimed;
@@ -975,6 +1076,7 @@ impl Inner {
         let effort = s.effort.filter(|e| EFFORTS.contains(&e.as_str()));
         let mode = s.mode.filter(|m| MODES.contains(&m.as_str())).unwrap_or_else(|| "default".into());
         let ultracode = s.ultracode.unwrap_or(false);
+        let mcp_config = self.peer_config(cwd, &id, s.helper);
         let chat = Arc::new(Chat {
             id: id.clone(),
             input,
@@ -1022,6 +1124,7 @@ impl Inner {
                 settings: ultracode.then(|| json!({ "ultracode": true })),
                 resume: session_id,
                 strict_mcp_config: false,
+                mcp_config,
             },
         );
         let _ = chat.q.set(q);
@@ -1204,6 +1307,9 @@ impl Inner {
                 Ok(m) => m,
                 Err(e) => {
                     self.end_stream(&chat);
+                    if let Some(w) = lock(&self.waiters).remove(&chat.id) {
+                        let _ = w.send(Err(e.clone()));
+                    }
                     let (id, sid) = ids(&chat);
                     self.out(&chat, json!({ "type": "error", "chatId": id, "sessionId": sid, "error": e }));
                     break;
@@ -1264,6 +1370,10 @@ impl Inner {
                     Value::Null
                 };
                 let (id, sid) = ids(&chat);
+                if let Some(w) = lock(&self.waiters).remove(&id) {
+                    let text = m.get("result").and_then(Value::as_str).unwrap_or("").to_string();
+                    let _ = w.send(if is_error { Err(if error.is_string() { js_str(Some(&error)) } else { "Claude's turn failed.".to_string() }) } else { Ok(text) });
+                }
                 let mut ev = json!({ "type": "result", "chatId": id, "sessionId": sid, "error": error });
                 // A command run by the CLI itself (/context, /cost, …) answers only here.
                 let slash = std::mem::replace(&mut chat.st().slash, false);
@@ -1590,7 +1700,7 @@ impl Inner {
                 let _ = tx.send(v);
             })),
             release: None,
-            meta: Map::new(),
+            meta: self.helper_meta(&chat.id),
         });
         let approvals = self.approvals.clone();
         let signal = ctx.signal.clone();

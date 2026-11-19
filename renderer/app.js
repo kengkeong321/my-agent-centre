@@ -96,6 +96,7 @@
     { id: 'vscode', label: 'VS Code' },
     { id: 'cli', label: 'CLI' },
     { id: 'sdk', label: 'SDK' },
+    { id: 'codex', label: 'Codex' },
   ];
 
   // The window kind (lib/window-kind.js): main, folder, agents or github, with every per-kind fact
@@ -123,7 +124,7 @@
     // never on localStorage: dev runs share that storage and left a temp folder there.
     project: W.project || (K.remembersFolder ? K.filter : null),
     // Sessions this app starts are 'sdk'; they are part of the history too (once added to an older saved filter).
-    sources: new Set((() => { const v = store.get('sources', ['vscode', 'cli', 'sdk']); if (!store.get('sources.sdk', false)) { store.set('sources.sdk', true); if (!v.includes('sdk')) v.push('sdk'); store.set('sources', v); } return v; })()),
+    sources: new Set((() => { const v = store.get('sources', ['vscode', 'cli', 'sdk', 'codex']); if (!store.get('sources.sdk', false)) { store.set('sources.sdk', true); if (!v.includes('sdk')) v.push('sdk'); store.set('sources', v); } if (!store.get('sources.codex', false)) { store.set('sources.codex', true); if (!v.includes('codex')) v.push('codex'); store.set('sources', v); } return v; })()),
     search: '',
     // stick: the chat pane follows the newest item until the user scrolls up.
     activity: { key: null, view: null, timer: null, busy: false, again: false, open: new Set(), plans: [], sql: [], model: null, stick: true, work: null },
@@ -294,11 +295,14 @@
   // Current-folder precedence here: project filter → selected session's folder → pending new-session
   // folder (C.newFor). Same effective order as openAgents; explorerRoot and pickNewCwd differ.
   const vsFolder = () => S.project || ((S.selected && S.sessions.get(S.selected)) || {}).project || C.newFor || null;
+  // VS Code is optional: with none installed its buttons and menu items are hidden (shown until the first status).
+  const hasVs = () => !V.status || !!V.status.found;
   function renderOpenVs() {
     const file = S.ui && editorTab() === 'editor' ? S.ui.file : null;
     const s = S.selected && S.sessions.get(S.selected);
     const sess = !!(s && s.source === 'vscode' && s.project);
     const b = $('#btnOpenVs');
+    if (b.hidden !== !hasVs()) b.hidden = !hasVs();
     if (b.disabled) b.disabled = false;
     const dir = vsFolder();
     b.title = file ? `Open ${baseName(file)} in VS Code` : sess ? `Open this session in VS Code (${baseName(s.project)})` : dir ? `Open ${baseName(dir)} in VS Code` : 'Open VS Code';
@@ -1065,6 +1069,8 @@
   const sessionOf = (id) => (id ? [...S.sessions.values()].find((x) => x.sessionId === id) || null : null);
 
   function hostChip(p) {
+    // A peer call's helper (ask_codex / ask_claude) asks here, in the chat that called it.
+    if (p.helper && p.ownerChatId) return el('span', { class: 'src host', title: 'Asked by the helper this chat called' }, `${p.helper === 'codex' ? 'Codex' : 'Claude'} helper`);
     if (!p.bridge) return null;
     const from = HOST_LABEL[p.host] || 'another host';
     return el('span', {
@@ -1619,7 +1625,9 @@
     if (S.activity.busy) { S.activity.again = true; return; }
     S.activity.busy = true;
     let r;
-    try { r = await window.stage.transcript({ projectKey: s.projectKey, sessionId: s.sessionId }); } finally { S.activity.busy = false; }
+    try {
+      r = s.source === 'codex' ? await window.stage.codex.transcript({ sessionId: s.sessionId }) : await window.stage.transcript({ projectKey: s.projectKey, sessionId: s.sessionId });
+    } finally { S.activity.busy = false; }
     if (S.activity.key !== s.key) return;
     if (S.activity.again) { S.activity.again = false; scheduleActivityReload(); }
     S.activity.plans = r.plans || [];
@@ -1906,6 +1914,9 @@
 
   function liveChat(t) { return ChatRules.liveChat(C.chats, C.newChat, t); }
 
+  // Which engine a target talks to: an open session keeps its own; a new chat uses the picker, else Main engine.
+  function chatEngine(t) { return ChatRules.engineFor(t, C.newEngine, store.get('mainEngine', 'claude'), engineReadiness()); }
+
   function ensureSdkSource() {
     if (S.sources.has('sdk')) return;
     S.sources.add('sdk');
@@ -2054,6 +2065,13 @@
     u.mode = el('select', { hidden: true, 'aria-label': 'Permission mode', title: 'Permission mode' },
       MODES.map((m) => el('option', { value: m.id, text: m.label })));
     u.modelPill = el('button', { class: 'cpill model', title: 'Model and effort', 'aria-haspopup': 'true', onclick: (e) => { e.stopPropagation(); toggleMenu('model', openModelMenu); } }, 'Model');
+    u.enginePill = el('button', { class: 'cpill engine', hidden: true, title: 'Engine for this new chat', onclick: (e) => {
+      e.stopPropagation();
+      const next = chatEngine(chatTarget()) === 'codex' ? 'claude' : 'codex';
+      if (!engineReady(EN.status && EN.status[next], next)) { openGetStarted(); return; }
+      C.newEngine = next;
+      updateComposer();
+    } }, 'Claude Code');
     u.modePill = el('button', { class: 'cpill mode', title: 'Permission mode', 'aria-haspopup': 'true', onclick: (e) => { e.stopPropagation(); toggleMenu('mode', openModeMenu); } }, 'Ask');
     u.slash = el('button', {
       class: 'slash', title: 'Commands and skills', 'aria-label': 'Commands and skills',
@@ -2074,7 +2092,7 @@
       el('span', { class: 'ic-clock', 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>' }),
       el('span', { class: 'n' }));
     u.card = el('div', { class: 'card' }, u.menu, u.files, el('div', { class: 'ta-row' }, u.ta),
-      el('div', { class: 'bar' }, u.attach, u.slash, u.busy, u.clock, u.agents, u.modelPill, el('span', { class: 'grow' }), u.modePill, u.send),
+      el('div', { class: 'bar' }, u.attach, u.slash, u.busy, u.clock, u.agents, u.enginePill, u.modelPill, el('span', { class: 'grow' }), u.modePill, u.send),
       u.model, u.effort, u.mode, u.picker);
     u.root = el('div', { class: 'composer' }, u.asks, u.other, u.queued, u.note, u.flash, u.card,
       el('div', { class: 'foot' }, u.status, u.runtime));
@@ -2370,12 +2388,20 @@
     const held = !!(t && !noCwd && mode !== 'app' && pendingFor(t.sessionId));
     u.work.hidden = !busy;
     u.note.hidden = mode === 'app';
+    // Engine: the pill shows on a new chat (switchable); a Codex chat has no Claude model list.
+    const eng = chatEngine(t);
+    const newChat = !!(t && !t.sessionId);
+    const both = ENGINES.every((k) => engineReady(EN.status && EN.status[k], k));
+    if (u.enginePill.hidden !== !(newChat && both)) u.enginePill.hidden = !(newChat && both);
+    if (u.enginePill.textContent !== ENGINE_LABEL[eng]) u.enginePill.textContent = ENGINE_LABEL[eng];
+    if (u.modelPill.hidden !== (eng === 'codex')) u.modelPill.hidden = eng === 'codex';
     toggle(u.note, 'warn', mode === 'locked' && !held);
-    if (held) setText(u.note, 'Claude is waiting for your answer above.');
+    if (held) setText(u.note, `${eng === 'codex' ? 'Codex' : 'Claude'} is waiting for your answer above.`);
     else if (mode === 'vscode') setText(u.note, 'VS Code is working in this session — sending opens it there with your message.');
     else if (noCwd) setText(u.note, 'This session has no folder, so it can’t be continued here.');
     else if (mode === 'queue') setText(u.note, `${t.s.source === 'cli' ? 'A terminal' : 'Another app'} is working in this session — your message sends when its turn ends.`);
-    u.ta.placeholder = mode === 'vscode' ? 'Message for VS Code…' : 'Message Claude… (Ctrl+L)';
+    const ph = mode === 'vscode' ? 'Message for VS Code…' : `Message ${eng === 'codex' ? 'Codex' : 'Claude'}… (Ctrl+L)`;
+    if (u.ta.placeholder !== ph) { u.ta.placeholder = ph; u.ta.setAttribute('aria-label', ph); }
     if (u.busy.hidden !== !busy) u.busy.hidden = !busy;
     let icon = '↑';
     let label = 'Send (Enter)';
@@ -2555,8 +2581,10 @@
     const v = V.status || {};
     const a = AU.status || {};
     const b = $('#btnUpdate');
+    const en = (EN.status) || {};
     const lines = [
-      a.ready ? `Claude Dev Tool ${a.ready} downloaded · restart to install` : null,
+      a.ready ? `Dev Tool ${a.ready} downloaded · restart to install` : null,
+      ...['claude', 'codex'].map((k) => { const e = en[k]; return e && e.available ? `${ENGINE_LABEL[k]} ${e.latest} available · installed ${e.version}` : null; }),
       u.available ? `Claude ${u.latest} available · installed ${u.installed}` : null,
       v.staged ? `VS Code ${v.staged.version || 'update'} downloaded · restart VS Code to finish`
         : v.available ? `VS Code ${v.latest.version} available · installed ${v.version}` : null,
@@ -2576,7 +2604,7 @@
     if (info && s) {
       setText(info, s.available ? `${s.latest} available · installed ${s.installed}`
         : s.error && !s.latest ? `Couldn't check: ${s.error}`
-          : s.installed ? `Up to date · ${s.installed}` : 'The Claude extension is not installed in VS Code');
+          : s.installed ? `Up to date · ${s.installed}` : V.status && !V.status.found ? 'Needs VS Code (optional)' : 'The Claude extension is not installed in VS Code');
     }
     renderRuntime();
   }
@@ -2594,7 +2622,7 @@
   }
 
   function vsInfoText(s) {
-    if (!s || !s.found) return 'VS Code was not found';
+    if (!s || !s.found) return 'Not installed (optional)';
     if (s.phase === 'downloading') return s.pct == null ? 'Downloading…' : `Downloading ${s.pct}%`;
     if (s.phase === 'installing') return s.pct == null ? 'Installing…' : `Installing ${s.pct}%`;
     if (s.phase === 'restarting') return 'Restarting VS Code…';
@@ -2609,6 +2637,7 @@
     renderUpdateBadge();
     const info = $('#vscodeInfo');
     if (info) setText(info, vsInfoText(s));
+    renderOpenVs();
     if (V.card && V.card.isConnected) renderVsCard(V.card, s);
     const menu = $('#settingsMenu');
     if (menu && !menu.hidden && S.info) renderSettings();
@@ -2643,12 +2672,12 @@
     const info = $('#appUpdateInfo');
     if (info) setText(info, appInfoText(s));
     if (AU.card && AU.card.isConnected) renderAppCard(AU.card, s);
-    if (s && s.ready && s.ready !== wasReady) showBanner(`Claude Dev Tool ${s.ready} is ready. Open Updates (the dot in the activity bar) to restart, or it installs when you quit.`, { key: 'update', severity: 'info' });
+    if (s && s.ready && s.ready !== wasReady) showBanner(`Dev Tool ${s.ready} is ready. Open Updates (the dot in the activity bar) to restart, or it installs when you quit.`, { key: 'update', severity: 'info' });
   }
 
   // The Claude Dev Tool card of the Updates pop-up.
   function renderAppCard(card, s) {
-    const kids = [el('h4', { text: 'Claude Dev Tool' })];
+    const kids = [el('h4', { text: 'Dev Tool' })];
     if (!s || !s.enabled) {
       kids.push(el('p', { class: 'upd-q', text: `Version ${s ? s.current : '?'}.` }),
         el('div', { class: 'muted small', text: 'Updates install only in the installed app, not in a dev run or the portable exe.' }));
@@ -2683,8 +2712,12 @@
     const page = () => el('button', { class: 'btn', onclick: () => window.open(s.downloadPage) }, 'Open download page');
     const notes = (...items) => el('ul', { class: 'upd-notes' }, ...items.map((t) => el('li', { text: t })));
     const latest = s && s.latest ? s.latest.version : '';
-    if (!s || !s.found) {
-      kids.push(el('p', { class: 'upd-q', text: 'VS Code was not found on this computer.' }));
+    if (s && !s.found && s.phase && s.phase !== 'idle') {
+      kids.push(el('p', { class: 'upd-q', text: `${s.phase === 'downloading' ? 'Downloading' : 'Installing'} VS Code…` }),
+        el('div', { class: 'ubar' }, el('div', { class: 'track' }, el('i', { style: `width:${s.pct || 0}%` }))));
+    } else if (!s || !s.found) {
+      kids.push(el('p', { class: 'upd-q', text: 'VS Code not installed (optional).' }),
+        el('div', { class: 'upd-acts' }, act('Install VS Code', () => window.stage.vscode.install())));
     } else if (s.phase !== 'idle') {
       if (s.phase === 'restarting') {
         kids.push(el('p', { class: 'upd-q', text: 'Restarting VS Code…' }),
@@ -2742,9 +2775,11 @@
     V.card = el('section', { class: 'upd-card' });
     renderVsCard(V.card, V.status);
     const ext = el('section', { class: 'upd-card' }, el('h4', { text: 'Claude extension' }), extCardBody());
+    EN.cards = { claude: el('section', { class: 'upd-card' }), codex: el('section', { class: 'upd-card' }) };
+    for (const k of ENGINES) renderEngineCard(EN.cards[k], k, 'updates');
     const sheet = el('div', { class: 'sheet pop upd', role: 'dialog', 'aria-label': 'Updates' },
       el('header', {}, el('b', { text: 'Updates' }), el('span', { class: 'grow' }), el('button', { class: 'btn sm', onclick: closePopup }, 'Close')),
-      el('div', { class: 'pop-body upd-cards' }, AU.card, ext, V.card));
+      el('div', { class: 'pop-body upd-cards' }, AU.card, EN.cards.claude, EN.cards.codex, ext, V.card));
     const ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov && !U.log) closePopup(); } }, sheet);
     document.body.append(ov);
     const first = sheet.querySelector('.btn.primary:not([disabled])');
@@ -2756,8 +2791,9 @@
     const s = U.status || {};
     const body = el('div', { class: 'pop-body' });
     if (!s.available) {
-      body.append(el('p', { class: 'upd-q', text: s.installed ? `Claude extension ${s.installed} is up to date.` : 'The Claude extension is not installed in VS Code.' }));
-      if (s.error && !s.latest) body.append(el('div', { class: 'pop-err', text: `Couldn't check: ${s.error}` }));
+      const noVs = !(V.status && V.status.found);
+      body.append(el('p', { class: 'upd-q', text: s.installed ? `Claude extension ${s.installed} is up to date.` : noVs ? 'Needs VS Code.' : 'The Claude extension is not installed in VS Code.' }));
+      if (s.error && !s.latest && !noVs) body.append(el('div', { class: 'pop-err', text: `Couldn't check: ${s.error}` }));
       return body;
     }
     const log = el('pre', { class: 'upd-log', hidden: true });
@@ -2800,6 +2836,160 @@
       el('div', { class: 'upd-acts' }, go, later),
     ].filter(Boolean));
     return body;
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Engines: Get started, Claude and Codex command lines ────────────────────────────────────────────────────
+  // engines.rs finds each CLI, its version and sign-in, and installs or updates it. Sign-in runs the CLI's
+  // own login in a terminal tab; while a card waits on it the status is re-read every 3 s.
+  const ENGINES = ['claude', 'codex'];
+  const ENGINE_LABEL = { claude: 'Claude Code', codex: 'Codex' };
+  const EN = { status: null, cards: null, gs: null, poll: null, log: { claude: null, codex: null } };
+
+  function engineReady(e, k) {
+    return !!(e && e.installed && e.signedIn && (k !== 'codex' || e.supported));
+  }
+  function engineReadiness() {
+    const s = EN.status;
+    return s ? { claude: engineReady(s.claude, 'claude'), codex: engineReady(s.codex, 'codex') } : null;
+  }
+  // The Main engine as it takes effect: the saved choice, or the other engine when only that one is ready.
+  function mainEngine() { return ChatRules.engineFor(null, null, store.get('mainEngine', 'claude'), engineReadiness()); }
+
+  function engineInfoText(e, k) {
+    if (!e) return 'Checking…';
+    if (e.busy) return 'Installing…';
+    if (!e.installed) return 'Not installed';
+    if (k === 'codex' && !e.supported) return `Codex ${e.version || '?'} is not supported. Update to ${e.minVersion} or newer.`;
+    if (!e.signedIn) return `${e.version || ''} · not signed in`.trim();
+    if (e.available) return `${e.latest} available · installed ${e.version}`;
+    return `Ready · ${e.version || ''}`.trim();
+  }
+
+  // One engine's card, in Get started ('start') or in Updates ('updates').
+  function renderEngineCard(card, k, where) {
+    const e = EN.status && EN.status[k];
+    const kids = [el('h4', { text: ENGINE_LABEL[k] })];
+    const btn = (label, fn, primary = true) => el('button', { class: `btn${primary ? ' primary' : ''}`, onclick: () => fn() }, label);
+    if (!e) {
+      kids.push(el('p', { class: 'upd-q', text: 'Checking…' }));
+    } else if (e.busy) {
+      kids.push(el('p', { class: 'upd-q', text: `Installing ${ENGINE_LABEL[k]}…` }), el('div', { class: 'ubar' }, el('div', { class: 'track' }, el('i', { class: 'indet' }))));
+      const log = el('pre', { class: 'upd-log eng-log' });
+      EN.log[k] = log;
+      kids.push(log);
+    } else if (!e.installed) {
+      kids.push(el('p', { class: 'upd-q', text: 'Not installed.' }), el('div', { class: 'upd-acts' }, btn('Install', () => engineInstall(k, false))));
+    } else if (k === 'codex' && !e.supported) {
+      kids.push(el('p', { class: 'upd-q', text: engineInfoText(e, k) }), el('div', { class: 'upd-acts' }, btn('Update Codex', () => engineInstall(k, true))));
+    } else if (!e.signedIn) {
+      kids.push(el('p', { class: 'upd-q', text: `${ENGINE_LABEL[k]} ${e.version || ''} is installed. Sign in to use it.`.replace(/\s+/g, ' ') }),
+        el('div', { class: 'upd-acts' }, btn('Sign in', () => engineLogin(k))));
+    } else if (e.available && e.canUpdate) {
+      kids.push(el('p', { class: 'upd-q', text: `Update ${ENGINE_LABEL[k]} from ${e.version} to ${e.latest}?` }),
+        el('div', { class: 'upd-acts' }, btn('Update', () => engineInstall(k, true))));
+    } else {
+      kids.push(el('p', { class: 'upd-q', text: where === 'start' ? `✓ Ready · ${e.version || ''}`.trim() : `${ENGINE_LABEL[k]} ${e.version || ''} is up to date.`.replace(/\s+/g, ' ') }));
+    }
+    if (e && e.error && !e.busy) kids.push(el('div', { class: 'pop-err', text: e.error }));
+    if (e && e.installed && e.path) card.title = e.path;
+    card.replaceChildren(...kids);
+  }
+
+  function renderEngines() {
+    renderUpdateBadge();
+    for (const k of ENGINES) {
+      const info = $(`#engineInfo-${k}`);
+      if (info) setText(info, engineInfoText(EN.status && EN.status[k], k));
+      if (EN.cards && EN.cards[k] && EN.cards[k].isConnected) renderEngineCard(EN.cards[k], k, 'updates');
+      if (EN.gs && EN.gs.cards[k].isConnected) renderEngineCard(EN.gs.cards[k], k, 'start');
+    }
+    if (EN.gs && EN.gs.main.isConnected) renderMainPick(EN.gs.main);
+  }
+
+  function onEnginesChanged(s) {
+    EN.status = s;
+    renderEngines();
+    updateComposer(); // the engine a new chat uses can change with readiness
+  }
+
+  function onEnginesProgress({ engine, text }) {
+    const log = EN.log[engine];
+    if (!log || !log.isConnected) return;
+    log.append(String(text) + '\n');
+    log.scrollTop = log.scrollHeight;
+  }
+
+  async function engineInstall(k, update) {
+    const r = await (update ? window.stage.engines.update({ engine: k }) : window.stage.engines.install({ engine: k })).catch((err) => ({ ok: false, error: err.message }));
+    if (r && r.status) onEnginesChanged(r.status);
+    if (r && r.ok) {
+      C.runtimeAt = 0;
+      ensureRuntime();
+      if (!(r.status && r.status[k] && r.status[k].signedIn)) engineLogin(k);
+    }
+  }
+
+  // The CLI's own login in a terminal tab; the cards follow it by re-reading the status.
+  async function engineLogin(k) {
+    const r = await window.stage.engines.login({ engine: k });
+    if (!r || !r.ok) { showBanner(r && r.error ? r.error : 'Sign-in could not start.'); return; }
+    closePopup();
+    await cliOpen(r.command, null);
+    enginePollUntilSignedIn(k);
+  }
+
+  function enginePollUntilSignedIn(k) {
+    clearInterval(EN.poll);
+    const until = Date.now() + 10 * 60 * 1000;
+    EN.poll = setInterval(async () => {
+      const s = await window.stage.engines.status().catch(() => null);
+      if (s) onEnginesChanged(s);
+      if ((s && s[k] && s[k].signedIn) || Date.now() > until) {
+        clearInterval(EN.poll);
+        EN.poll = null;
+        if (s && s[k] && s[k].signedIn) {
+          C.runtimeAt = 0;
+          ensureRuntime();
+          UI.banner(`${ENGINE_LABEL[k]} is signed in.`, { key: 'engines', severity: 'info', clearAfter: 6000 });
+        }
+      }
+    }, 3000);
+  }
+
+  // Main engine: the one new chats use. Only a ready engine can be picked.
+  function renderMainPick(box) {
+    const s = EN.status || {};
+    const cur = mainEngine();
+    box.replaceChildren(el('span', { class: 'muted small', text: 'Main engine' }), ...ENGINES.map((k) => {
+      const ready = engineReady(s[k], k);
+      const input = el('input', { type: 'radio', name: 'mainEngine', value: k, disabled: !ready });
+      input.checked = cur === k;
+      input.onchange = () => { store.set('mainEngine', k); renderEngines(); };
+      return el('label', { class: 'radio' }, input, ` ${ENGINE_LABEL[k]}`);
+    }));
+  }
+
+  function openGetStarted() {
+    closePopup();
+    const cards = { claude: el('section', { class: 'upd-card' }), codex: el('section', { class: 'upd-card' }) };
+    const main = el('div', { class: 'upd-acts main-engine' });
+    EN.gs = { cards, main };
+    renderEngines();
+    const done = el('button', { class: 'btn', onclick: () => { store.set('onboarded', true); closePopup(); } }, 'Done');
+    const sheet = el('div', { class: 'sheet pop upd', role: 'dialog', 'aria-label': 'Get started' },
+      el('header', {}, el('b', { text: 'Get started' }), el('span', { class: 'grow' }), done),
+      el('div', { class: 'pop-body upd-cards' }, cards.claude, cards.codex, main));
+    const ov = el('div', { class: 'overlay popup' }, sheet);
+    document.body.append(ov);
+    window.stage.engines.status({ force: true }).then(onEnginesChanged).catch(() => {});
+  }
+
+  // First run, or no engine ready: Get started opens by itself (never in a single-session window).
+  function maybeGetStarted() {
+    const s = EN.status;
+    if (!s || A.solo || document.querySelector('.overlay.popup')) return;
+    if (!ENGINES.some((k) => engineReady(s[k], k))) openGetStarted();
   }
   // ─────────────────────────────────────────────────────────
 
@@ -3007,9 +3197,12 @@
       r = await window.stage.openVsSession({ project: t.s.project, sessionId: t.sessionId, prompt: `${text || 'See the attached files.'}${paths}` });
       if (r && r.ok) r.handedOff = true;
     } else {
-      setStatus(c ? '' : 'Starting Claude…');
+      const eng = chatEngine(t);
+      setStatus(c ? '' : eng === 'codex' ? 'Starting Codex…' : 'Starting Claude…');
       const attachments = files.map(({ path, name: n, type, size }) => ({ path, name: n, type, size }));
-      r = await window.stage.chat.send({ chatId: c && c.chatId, sessionId: t.sessionId, cwd: t.cwd, prompt: text, attachments, ...chatOpts() });
+      const req = { chatId: c && c.chatId, sessionId: t.sessionId, cwd: t.cwd, prompt: text, attachments, ...chatOpts() };
+      r = eng === 'codex' ? await window.stage.codex.send({ ...req, model: null }) : await window.stage.chat.send(req);
+      if (r && r.ok) r.engine = eng;
     }
     u.sending = false;
     if (!r || !r.ok) { setStatus((r && r.error) || 'Could not send.', true); updateComposer(); return; }
@@ -3023,7 +3216,7 @@
       updateComposer();
       return;
     }
-    if (!C.chats.has(r.chatId)) C.chats.set(r.chatId, { chatId: r.chatId, sessionId: t.sessionId, busy: true, ...chatOpts() });
+    if (!C.chats.has(r.chatId)) C.chats.set(r.chatId, { chatId: r.chatId, sessionId: t.sessionId, busy: true, engine: r.engine || 'claude', ...chatOpts() });
     if (!t.sessionId) {
       C.newChat = r.chatId;
       // Shown at once: the transcript, and so the real message, takes a few seconds to appear.
@@ -3039,7 +3232,7 @@
     const c = liveChat(chatTarget());
     if (!c) return;
     setStatus('Stopping…');
-    window.stage.chat.interrupt({ chatId: c.chatId });
+    if (c.engine === 'codex') window.stage.codex.interrupt({ chatId: c.chatId }); else window.stage.chat.interrupt({ chatId: c.chatId });
   }
 
   function onChatEvent(ev) {
@@ -3164,7 +3357,7 @@
     const mine = [];
     const other = [];
     // A chat's own prompts, and bridge prompts for the selected session.
-    const isMine = (p) => (c && p.chatId === c.chatId) || !!(t && t.sessionId && p.sessionId === t.sessionId);
+    const isMine = (p) => (c && (p.chatId === c.chatId || p.ownerChatId === c.chatId)) || !!(t && t.sessionId && p.sessionId === t.sessionId);
     for (const p of C.asks.values()) (isMine(p) ? mine : other).push(p);
     const nodes = mine.map(askCard);
     if (nodes.length !== u.asks.children.length || nodes.some((n, i) => u.asks.children[i] !== n)) u.asks.replaceChildren(...nodes);
@@ -4573,7 +4766,7 @@
     const parent = node.dir ? node.path : exParent(node.path);
     UI.menu(e, [
       { label: 'New File…', run: () => exBeginCreate(parent, false) }, { label: 'New Folder…', run: () => exBeginCreate(parent, true) }, '-',
-      { label: 'Open in VS Code', run: () => openVsPath(node.path) }, { label: 'Reveal in File Explorer', run: () => window.stage.explorer.reveal(node.path) }, '-',
+      hasVs() ? { label: 'Open in VS Code', run: () => openVsPath(node.path) } : null, { label: 'Reveal in File Explorer', run: () => window.stage.explorer.reveal(node.path) }, '-',
       { label: 'Copy Path', run: () => window.stage.copy(node.path) }, { label: 'Copy Relative Path', run: () => window.stage.copy(node.root ? '.' : exRelDisplay(node.path)) },
       ...(node.root ? [] : ['-', { label: 'Rename…', run: () => exBeginRename(node), key: 'F2' }, { label: 'Delete', run: () => exDelete(node), key: 'Delete' }]),
     ], { keepMenus: true });
@@ -5640,7 +5833,7 @@
   }
   function viewFor(d) {
     const name = baseName(d.path);
-    const open = el('button', { class: 'btn sm', onclick: () => openVsPath(d.path) }, 'Open in VS Code');
+    const open = hasVs() ? el('button', { class: 'btn sm', onclick: () => openVsPath(d.path) }, 'Open in VS Code') : null;
     const reveal = el('button', { class: 'btn sm', onclick: () => window.stage.explorer.reveal(d.path) }, 'Reveal in File Explorer');
     if (d.kind === 'image') return el('div', { class: 'ed-img' }, el('img', { src: d.dataUrl, alt: name }), el('div', { class: 'small muted', text: `${name} · ${fmtBytes(d.size)}` }));
     const why = d.kind === 'binary' ? 'This file is binary, so it cannot be edited here.'
@@ -6421,6 +6614,9 @@
       box.checked = notifyPref(k);
       box.onchange = () => { store.set(`notify.${k}`, box.checked); sendNotifyPrefs(); };
     }
+    const peer = $('#chkPeer');
+    peer.checked = store.get('peer.enabled', true);
+    peer.onchange = () => { store.set('peer.enabled', peer.checked); window.stage.codex.setPeer({ enabled: peer.checked }); };
     const auto = $('#chkVscodeAuto');
     auto.checked = vsPref();
     auto.onchange = () => { store.set('vscode.autoUpdate', auto.checked); sendVsPrefs(); };
@@ -6542,6 +6738,7 @@
     $('#btnSql').addEventListener('click', () => openPagePopup('sql'));
     $('#btnAgents').addEventListener('click', () => openAgents());
     $('#btnUpdate').addEventListener('click', () => openUpdates());
+    $('#btnEngines').addEventListener('click', () => { closeMenus(); openGetStarted(); });
     // Stay open: the result shows on the item itself; the pop-up opens only when there is something to do.
     $('#btnCheckUpdate').addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -6698,6 +6895,8 @@
     window.stage.vscode.onStatus(onVsStatus);
     window.stage.vscode.onProgress(onVsProgress);
     window.stage.vscode.onInstalled(onVsInstalled);
+    window.stage.engines.onChanged(onEnginesChanged);
+    window.stage.engines.onProgress(onEnginesProgress);
     window.stage.bridge.onStatus(onBridgeStatus);
     window.stage.explorer.onChanged(onExplorerChanged);
     wireTerminal(); // before the first renderShell, which may start a shell
@@ -6705,16 +6904,20 @@
     window.stage.update.status().then(onUpdateStatus);
     window.stage.vscode.status().then(onVsStatus);
     window.stage.appUpdate.status().then(onAppUpdateStatus);
+    window.stage.engines.status().then((s) => { onEnginesChanged(s); maybeGetStarted(); }).catch(() => {});
     S.ui = loadShell();
     renderShell();
     wireUi();
     for (const id of await window.stage.mirror.running()) F.mirrors.add(id);
     // Chats keep running in the main process across a page reload.
     for (const c of await window.stage.chat.state()) C.chats.set(c.chatId, c);
+    const codexLive = await window.stage.codex.state().catch(() => []);
+    for (const c of Array.isArray(codexLive) ? codexLive : []) C.chats.set(c.chatId, { ...c, engine: 'codex' });
     const info = await window.stage.init();
     applyInfo(info);
     sendNotifyPrefs();
     sendVsPrefs();
+    window.stage.codex.setPeer({ enabled: store.get('peer.enabled', true) }).catch(() => {});
     // Clicking a toast brings the window up on that session, leaving a project filter that hides it.
     window.stage.onFocusSession(({ key }) => {
       const s = S.sessions.get(key);
@@ -6787,12 +6990,15 @@
 
   // ───── Title-bar usage meter ────────────────────────────────────────────────────
   // Rows come from usage.rs (5H, Week, then each per-model week such as Fable), pushed on every poll.
-  const UM = { state: null };
+  const UM = { state: null, codex: [] };
   function renderUsage(st) {
-    UM.state = st || null;
+    if (st !== undefined) UM.state = st || null;
+    st = UM.state;
     const box = $('#usageMeter');
     if (!box) return;
-    const rows = (st && st.rows) || [];
+    const codex = (UM.codex || []).map((r) => ({ ...r, label: `Codex ${r.label}` }));
+    const rows = [...((st && st.rows) || []), ...codex];
+    if (codex.length && (!st || st.available === false)) st = { ok: true, rows, at: Date.now() };
     if (!st || st.available === false || (!rows.length && !st.loading && !st.error)) { box.hidden = true; return; }
     box.hidden = false;
     toggle(box, 'stale', !!st.error);
@@ -6810,7 +7016,7 @@
   function usageTip() {
     const st = UM.state;
     if (!st) return '';
-    const lines = (st.rows || []).map((r) => `${r.title}: ${Math.round(r.pct)}% used${r.resetsAt ? ` · resets ${new Date(r.resetsAt).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}`);
+    const lines = [...(st.rows || []), ...(UM.codex || [])].map((r) => `${r.title}: ${Math.round(r.pct)}% used${r.resetsAt ? ` · resets ${new Date(r.resetsAt).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}`);
     if (st.at) lines.push(`Updated ${fmtDur(Date.now() - st.at)} ago`);
     if (st.error) lines.push(`Last refresh failed: ${st.error}`);
     lines.push('Click for /usage');
@@ -6824,6 +7030,10 @@
     box.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPopup('usage'); } });
     window.stage.usage.onUpdate(renderUsage);
     window.stage.usage.get().then(renderUsage).catch(() => {});
+    // Codex plan usage: pushed by a live Codex chat, read once at start when Codex is signed in.
+    const codexRows = (rows) => { UM.codex = Array.isArray(rows) ? rows : []; renderUsage(); };
+    window.stage.codex.onRateLimit((ev) => codexRows(ev && ev.rows));
+    window.stage.engines.status().then((s) => { if (s && engineReady(s.codex, 'codex')) window.stage.codex.limits().then(codexRows).catch(() => {}); }).catch(() => {});
   }
   // ─────────────────────────────────────────────────────────
 

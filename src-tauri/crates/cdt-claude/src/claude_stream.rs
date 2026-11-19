@@ -78,6 +78,8 @@ pub struct QueryOptions {
     pub settings: Option<Value>,
     pub resume: Option<String>,
     pub strict_mcp_config: bool,
+    /// options.mcpServers as `--mcp-config` ({ mcpServers: { … } }): the app's peer tools.
+    pub mcp_config: Option<Value>,
 }
 
 /// rA(): `--name value`, or `--name=value` when the value itself looks like a flag.
@@ -107,6 +109,9 @@ pub fn build_args(o: &QueryOptions) -> Vec<String> {
     }
     if let Some(s) = &o.setting_sources {
         a.push(format!("--setting-sources={}", s.join(",")));
+    }
+    if let Some(m) = &o.mcp_config {
+        a.extend(["--mcp-config".into(), m.to_string()]);
     }
     if o.strict_mcp_config {
         a.push("--strict-mcp-config".into());

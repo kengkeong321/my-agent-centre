@@ -48,7 +48,7 @@ const FIELD_CRATE = {
   terminals: 'cdt-proc', flutter: 'cdt-proc', mirror: 'cdt-proc', notify: 'cdt-proc', mcp_live: 'cdt-proc',
   folders: 'cdt-fs', explorer: 'cdt-fs', search: 'cdt-fs', attachments: 'cdt-fs', watcher: 'cdt-fs', send_queue: 'cdt-fs',
   git: 'cdt-git', github: 'cdt-git', avatars: 'cdt-git',
-  chats: 'cdt-claude', bridge: 'cdt-claude', usage: 'cdt-claude', updates: 'cdt-claude', vscode: 'cdt-claude',
+  chats: 'cdt-claude', bridge: 'cdt-claude', usage: 'cdt-claude', updates: 'cdt-claude', vscode: 'cdt-claude', engines: 'cdt-claude', codex: 'cdt-codex', peer: 'cdt-codex',
 };
 
 const haveTauri = fs.existsSync(path.join(TAURI, 'src', 'ipc.rs'));

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'none'; object-src 'none'; base-uri 'none'">
-  <title>Claude Dev Tool</title>
+  <title>Dev Tool</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
      over the right end. The usage meter shows the same numbers as /usage and updates on its own. -->
 <header id="titlebar" class="titlebar">
   <img class="tb-icon" src="assets/app-icon.png" alt="" aria-hidden="true">
-  <span class="tb-title">Claude Dev Tool</span>
+  <span class="tb-title">Dev Tool</span>
   <span class="grow"></span>
   <div id="mcpMeter" class="mcp-meter" role="button" tabindex="0" aria-label="Live MCP servers" hidden></div>
   <div id="usageMeter" class="usage-meter" role="button" tabindex="0" aria-label="Plan usage" hidden></div>
@@ -119,12 +119,14 @@
     <label class="menu-row"><span>Notify when Claude needs you</span><input id="chkNotify-needsYou" type="checkbox"></label>
     <label class="menu-row"><span>Notify when a chat stops with an error</span><input id="chkNotify-errors" type="checkbox"></label>
     <label class="menu-row"><span>Notification sound</span><input id="chkNotify-sound" type="checkbox"></label>
+    <label class="menu-row"><span>Let Claude and Codex call each other</span><input id="chkPeer" type="checkbox"></label>
     <label class="menu-row"><span>Update VS Code automatically</span><input id="chkVscodeAuto" type="checkbox"></label>
     <label class="menu-row" title="Prompts from VS Code and terminal sessions show here as cards; the host keeps showing them too"><span>Answer VS Code / terminal prompts here</span><input id="chkBridge" type="checkbox"></label>
     <div id="bridgeInfo" class="menu-row small muted bridge-info"></div>
     <hr>
     <button id="btnOpenConfig" class="menu-item">Open config.json</button>
     <button id="btnReloadConfig" class="menu-item">Reload config</button>
+    <button id="btnEngines" class="menu-item"><span class="grow"><span>Claude and Codex</span><span class="sub"><span id="engineInfo-claude"></span> · <span id="engineInfo-codex"></span></span></span></button>
     <button id="btnCheckApp" class="menu-item"><span class="grow"><span>Check for app update</span><span id="appUpdateInfo" class="sub"></span></span></button>
     <button id="btnCheckUpdate" class="menu-item"><span class="grow"><span>Check for Claude update</span><span id="updateInfo" class="sub"></span></span></button>
     <button id="btnCheckVscode" class="menu-item"><span class="grow"><span>Check for VS Code update</span><span id="vscodeInfo" class="sub"></span></span></button>

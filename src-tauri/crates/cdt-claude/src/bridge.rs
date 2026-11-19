@@ -39,7 +39,7 @@ const LEGACY_ASK_PATH: &str = "/claude-agent-stage/ask";
 const BODY_MAX: usize = 4 * 1024 * 1024;
 const DEFAULT_PORT: u16 = 47811;
 const DEFAULT_HOOK_TIMEOUT: u64 = 3600;
-const STATUS_MESSAGE: &str = "Waiting for your answer in Claude Dev Tool";
+const STATUS_MESSAGE: &str = "Waiting for your answer in Dev Tool";
 /// Prompts held at once. Past this a prompt goes back to its host, so a flood of posts cannot pile up cards.
 pub const MAX_HOLDS: usize = 200;
 /// How long a client may take to send its headers / its whole request. A held response is never cut.

@@ -194,6 +194,11 @@ window.GitHubTab = function install(app) {
     }
     return out;
   }
+  // VS Code is optional: its items are left out when it is not installed.
+  let ghVs = true;
+  const ghVsFound = (s) => { ghVs = !s || !!s.found; };
+  window.stage.vscode.status().then(ghVsFound).catch(() => {});
+  window.stage.vscode.onStatus(ghVsFound);
   const ghOpenVs = (p) => window.stage.explorer.openVs(p).then((r) => { if (!r || !r.ok) ghSay((r && r.error) || 'Could not open VS Code.', true); });
   const ghBytes = GitRules.bytes;
 
@@ -466,7 +471,7 @@ window.GitHubTab = function install(app) {
     else if (i.remote && i.branch && !i.upstream && i.oid) acts.push({ label: `Publish ${i.branch}`, primary: true, run: () => ghNet('push') });
     else if (i.ahead) acts.push({ label: `Push ${i.ahead} commit${i.ahead === 1 ? '' : 's'} to ${i.remote}`, primary: true, run: () => ghNet('push') });
     else if (i.behind) acts.push({ label: `Pull ${i.behind} commit${i.behind === 1 ? '' : 's'} from ${i.remote}`, primary: true, run: () => ghNet('pull') });
-    acts.push({ label: 'Open in Visual Studio Code', run: () => ghOpenVs(G.cur) });
+    if (ghVs) acts.push({ label: 'Open in Visual Studio Code', run: () => ghOpenVs(G.cur) });
     acts.push({ label: 'Show in Explorer', run: () => window.stage.folders.open(G.cur) });
     if (!A.gh) acts.push({ label: 'Open in terminal', run: () => termOpen(null, G.cur) }); // the GitHub window has no terminal
     ghDiffMsg('No local changes', acts, lone
@@ -1155,7 +1160,7 @@ window.GitHubTab = function install(app) {
       { label: 'Copy relative file path', run: () => window.stage.copy(f.path) },
       { label: 'Show in Explorer', disabled: f.status === 'D', run: () => window.stage.explorer.reveal(abs) },
       A.gh ? null : { label: 'Open in editor', disabled: f.status === 'D', run: () => openFile(abs, { pin: true, focus: true }) },
-      { label: 'Open in Visual Studio Code', disabled: f.status === 'D', run: () => ghOpenVs(abs) },
+      ghVs ? { label: 'Open in Visual Studio Code', disabled: f.status === 'D', run: () => ghOpenVs(abs) } : null,
       G.fileView ? { label: 'Show the changes', run: () => ghSetFileView(false) } : { label: f.status === 'D' ? 'View file (its last version)' : 'View file', run: () => ghSetFileView(true) },
     ]);
   }
@@ -1184,7 +1189,7 @@ window.GitHubTab = function install(app) {
       { label: 'Copy relative file path', run: () => window.stage.copy(f.path) },
       { label: 'Show in Explorer', run: () => window.stage.explorer.reveal(abs) },
       A.gh ? null : { label: 'Open in editor', run: () => openFile(abs, { pin: true, focus: true }) },
-      { label: 'Open in Visual Studio Code', run: () => ghOpenVs(abs) },
+      ghVs ? { label: 'Open in Visual Studio Code', run: () => ghOpenVs(abs) } : null,
       ...(f.path.includes('/') ? ['-', ...ghFolderIgnoreItems(f.path)] : []),
     ]);
   }
@@ -1252,7 +1257,7 @@ window.GitHubTab = function install(app) {
       i && !i.remote ? { label: 'Publish repository…', disabled: !!G.busy, run: () => ghPublish() } : null,
       { label: 'Repository settings…', disabled: !G.cur, run: () => ghSettings() },
       '-',
-      { label: 'Open in Visual Studio Code', run: () => ghOpenVs(G.cur) },
+      ghVs ? { label: 'Open in Visual Studio Code', run: () => ghOpenVs(G.cur) } : null,
       { label: 'Show in Explorer', run: () => window.stage.folders.open(G.cur) },
       A.gh ? null : { label: 'Open in terminal', run: () => termOpen(null, G.cur) },
       { label: 'Copy repository path', run: () => window.stage.copy(G.cur) },
