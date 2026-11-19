@@ -12,7 +12,7 @@ use futures_util::FutureExt;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::task::AbortHandle;
@@ -420,6 +420,8 @@ struct Inner {
     waiters: Mutex<HashMap<String, tokio::sync::oneshot::Sender<Result<String, String>>>>,
     /// Helper chat id → the chat (either engine) whose peer call started it; its cards show in that chat.
     owners: Mutex<HashMap<String, String>>,
+    /// The Claude engine switch: off, no folder gets a prewarmed process.
+    prewarm_on: AtomicBool,
 }
 
 /// (cwd, chat id) → the `--mcp-config` value ({ mcpServers }) giving a chat the peer tools, or None.
@@ -492,6 +494,7 @@ impl Chats {
                 peer: Mutex::new(None),
                 waiters: Mutex::new(HashMap::new()),
                 owners: Mutex::new(HashMap::new()),
+                prewarm_on: AtomicBool::new(true),
             }
         });
         Chats { inner }
@@ -639,6 +642,24 @@ impl Chats {
         self.inner.close_all();
     }
 
+    /// The Claude engine switch. Off: no prewarmed process, and the kept probes (the usage meter's) are
+    /// closed. Live chats are left alone, so a session opened while Claude is off still runs.
+    pub fn set_enabled(&self, on: bool) {
+        self.inner.prewarm_on.store(on, Ordering::SeqCst);
+        if !on {
+            self.inner.drop_spare();
+            let kept: Vec<String> = lock(&self.inner.st).probes.iter().filter(|(_, p)| p.keep).map(|(k, _)| k.clone()).collect();
+            for k in kept {
+                self.inner.drop_probe(&k);
+            }
+        }
+    }
+
+    /// Closes the waiting prewarmed process, so the next chat starts with the tools in effect now.
+    pub fn drop_prewarmed(&self) {
+        self.inner.drop_spare();
+    }
+
     /// IPC: the chat:* channels the app routes to this module (the send queue's chat:queue*
     /// channels belong to the send queue, which calls send()).
     pub async fn call(&self, name: &str, args: &[Value], _window: &str) -> CallResult {
@@ -772,15 +793,21 @@ impl Inner {
         let v = cwd.filter(|c| !c.is_empty() && Path::new(c).exists());
         let live = v.and_then(|v| self.live_in(v));
         let cached = lock(&self.st).catalog.get(&k).map(|c| (c.models.clone(), c.commands.clone()));
+        let warm = self.prewarm_on.load(Ordering::SeqCst);
         if let Some((models, commands)) = cached {
-            if let (Some(v), None) = (v, &live) {
+            if let (Some(v), None, true) = (v, &live, warm) {
                 self.prewarm(v, &rt); // the first send just starts cold if this fails
             }
             return Ok(json!({ "models": models, "commands": commands, "defaults": defaults(cwd) }));
         }
+        // Claude switched off: no process starts for the lists. A session that runs anyway answers through
+        // its live chat once it is open.
+        if !warm && live.is_none() {
+            return Ok(json!({ "models": [], "commands": [], "defaults": defaults(cwd) }));
+        }
         let q = match (&live, v) {
             (Some(l), _) => l.q(),
-            (None, Some(v)) => self.prewarm(v, &rt).q(),
+            (None, Some(v)) if warm => self.prewarm(v, &rt).q(),
             _ => None,
         };
         let Some(q) = q else { return self.lists_from(cwd, &rt, k).await };

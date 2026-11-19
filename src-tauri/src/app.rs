@@ -284,6 +284,9 @@ impl App {
                 stopped: AtomicBool::new(false),
             }
         });
+        // The engine switch, read before any poller starts: a switched-off engine starts nothing at boot.
+        app.engines.load(&user_dir);
+        app.apply_engines();
 
         // Window hooks: what a window takes with it, and the folder rules windows.rs needs.
         {
@@ -369,6 +372,30 @@ impl App {
         app.attachments.prune();
         Ok(app)
     }
+
+    // ───── Engine switch ────────────────────────────────────────────────────
+    /// Hands the engine switch to every module it stops. Claude off: no usage poller (and its kept process
+    /// closes), no extension update check, no prewarmed process. Either engine off: no peer tools. History
+    /// polling and the chats themselves are left alone, so an old session of either engine still runs.
+    fn apply_engines(&self) {
+        let (claude, codex) = (self.engines.on("claude"), self.engines.on("codex"));
+        self.usage.set_enabled(claude);
+        self.updates.set_enabled(claude);
+        self.chats.set_enabled(claude);
+        self.peer.set_engines_on(claude && codex);
+        // A waiting prewarmed process was started with the peer tools of before.
+        self.chats.drop_prewarmed();
+    }
+
+    /// IPC engines:setEnabled { engine, on }: saves the switch, applies it, and broadcasts the new status.
+    pub async fn set_engine(&self, engine: &str, on: bool) -> Value {
+        if let Err(e) = self.engines.set_on(engine, on) {
+            return json!({ "ok": false, "error": e, "status": self.engines.status(false).await });
+        }
+        self.apply_engines();
+        json!({ "ok": true, "status": self.engines.status(false).await })
+    }
+    // ─────────────────────────────────────────────────────────
 
     // ───── Watcher events ────────────────────────────────────────────────────
     fn on_watcher(&self, event: &str, ev: &Value) {

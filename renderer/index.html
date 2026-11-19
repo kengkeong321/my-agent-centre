@@ -119,6 +119,8 @@
     <label class="menu-row"><span>Notify when Claude needs you</span><input id="chkNotify-needsYou" type="checkbox"></label>
     <label class="menu-row"><span>Notify when a chat stops with an error</span><input id="chkNotify-errors" type="checkbox"></label>
     <label class="menu-row"><span>Notification sound</span><input id="chkNotify-sound" type="checkbox"></label>
+    <label class="menu-row"><span>Use Claude Code</span><input id="chkEngine-claude" type="checkbox"></label>
+    <label class="menu-row"><span>Use Codex</span><input id="chkEngine-codex" type="checkbox"></label>
     <label class="menu-row"><span>Let Claude and Codex call each other</span><input id="chkPeer" type="checkbox"></label>
     <label class="menu-row"><span>Update VS Code automatically</span><input id="chkVscodeAuto" type="checkbox"></label>
     <label class="menu-row" title="Prompts from VS Code and terminal sessions show here as cards; the host keeps showing them too"><span>Answer VS Code / terminal prompts here</span><input id="chkBridge" type="checkbox"></label>
@@ -126,9 +128,10 @@
     <hr>
     <button id="btnOpenConfig" class="menu-item">Open config.json</button>
     <button id="btnReloadConfig" class="menu-item">Reload config</button>
-    <button id="btnEngines" class="menu-item"><span class="grow"><span>Claude and Codex</span><span class="sub"><span id="engineInfo-claude"></span> · <span id="engineInfo-codex"></span></span></span></button>
+    <button id="btnEngines" class="menu-item"><span class="grow"><span>Claude and Codex</span><span id="engineInfo" class="sub"></span></span></button>
     <button id="btnCheckApp" class="menu-item"><span class="grow"><span>Check for app update</span><span id="appUpdateInfo" class="sub"></span></span></button>
     <button id="btnCheckUpdate" class="menu-item"><span class="grow"><span>Check for Claude update</span><span id="updateInfo" class="sub"></span></span></button>
+    <button id="btnCheckCodex" class="menu-item"><span class="grow"><span>Check for Codex update</span><span id="codexUpdateInfo" class="sub"></span></span></button>
     <button id="btnCheckVscode" class="menu-item"><span class="grow"><span>Check for VS Code update</span><span id="vscodeInfo" class="sub"></span></span></button>
     <hr>
     <div id="aboutInfo" class="menu-row small muted menu-note"></div>
@@ -310,7 +313,7 @@
             </div>
             <div id="ghFiles" class="gh-files" role="listbox" tabindex="0" aria-label="Changed files"></div>
             <div class="gh-commitbox">
-              <div class="gh-sumrow"><span id="ghMeSmall" class="gh-me-small" hidden></span><input id="ghSummary" type="text" placeholder="Summary (required)" aria-label="Commit summary" spellcheck="true"></div>
+              <div class="gh-sumrow"><span id="ghMeSmall" class="gh-me-small" hidden></span><input id="ghSummary" type="text" placeholder="Summary (required)" aria-label="Commit summary" spellcheck="true" autocomplete="off"></div>
               <textarea id="ghDesc" placeholder="Description" aria-label="Commit description" rows="4" spellcheck="true"></textarea>
               <input id="ghCoAuthors" type="text" class="gh-coauthors" placeholder="@username or Name &lt;email&gt;, comma-separated" aria-label="Co-authors" spellcheck="false" hidden>
               <div class="gh-cbrow">

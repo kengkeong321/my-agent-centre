@@ -1,10 +1,15 @@
 //! The two chat engines' command lines, Claude Code and OpenAI Codex, on a PC that may have no VS Code:
 //! where each CLI is, its version, whether it is signed in, the newest release, and a one-click install or
-//! update. Sign-in runs the CLI's own login in a terminal tab (the page opens it with `login`'s command).
+//! update. Sign-in runs the CLI's own login in a terminal tab (the page opens it with `login`'s command);
+//! sign-out runs its logout quietly. The status names the signed-in account (email and plan).
 //!
 //! Install never runs an unsigned script. Claude: the steps of claude.ai/install.ps1 done here (latest
 //! version, manifest checksum, download claude.exe, SHA-256 and an Anthropic Authenticode signature, then
 //! `claude.exe install`). Codex: its install.ps1 is downloaded, must carry OpenAI's signature, then runs.
+//!
+//! Each engine can be switched off (Settings → Claude, Codex; saved in engines.json in the user folder).
+//! A switched-off engine is not probed and its newest release is not looked up; its entry in the status is
+//! { enabled: false }. One engine always stays on.
 //!
 //! Events: 'changed' (the status), 'progress' ({ engine, text }).
 use crate::claude::{cmp_version, resolve_claude, Runtime};
@@ -86,6 +91,51 @@ pub fn signed_by(sig: &str, org: &str) -> bool {
     sig.starts_with("Valid|") && (sig.contains(&format!("O=\"{org}\"")) || sig.contains(&format!("O={org},")))
 }
 
+/// "max" → "Max", "plus" → "Plus"; empty → None.
+fn plan_label(raw: Option<&str>) -> Option<String> {
+    let r = raw?.trim();
+    let mut c = r.chars();
+    let first = c.next()?;
+    Some(first.to_uppercase().chain(c).collect())
+}
+
+/// `claude auth status` stdout (JSON) → (signed in, account). None when the text is not that JSON.
+/// The account is { email, plan } when signed in, else null.
+pub fn claude_account(text: &str) -> Option<(bool, Value)> {
+    let (a, b) = (text.find('{')?, text.rfind('}')?);
+    let v: Value = serde_json::from_str(text.get(a..=b)?).ok()?;
+    let signed = v.get("loggedIn")?.as_bool()?;
+    if !signed {
+        return Some((false, Value::Null));
+    }
+    let email = v["email"].as_str().filter(|s| !s.is_empty());
+    let plan = plan_label(v["subscriptionType"].as_str()).or_else(|| v["authMethod"].as_str().is_some_and(|m| m.to_lowercase().contains("key")).then(|| "API key".to_string()));
+    Some((true, json!({ "email": email, "plan": plan })))
+}
+
+/// Codex's auth.json → { email, plan }, read from the id_token's payload claims (no signature check, no
+/// network; no token leaves this function). API-key sign-in → { email: null, plan: "API key" }.
+/// None when the file holds neither (the caller then shows signed in with no account).
+pub fn codex_account(auth_json: &str) -> Option<Value> {
+    use base64::Engine as _;
+    let v: Value = serde_json::from_str(auth_json).ok()?;
+    let id_token = v["tokens"]["id_token"].as_str().filter(|s| !s.is_empty());
+    let Some(t) = id_token else {
+        let key = v["OPENAI_API_KEY"].as_str().is_some_and(|k| !k.is_empty());
+        return (key || v["auth_mode"].as_str().is_some_and(|m| m.eq_ignore_ascii_case("apikey"))).then(|| json!({ "email": null, "plan": "API key" }));
+    };
+    let payload = t.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let c: Value = serde_json::from_slice(&bytes).ok()?;
+    let email = c["email"].as_str().filter(|s| !s.is_empty());
+    let plan = plan_label(c["https://api.openai.com/auth"]["chatgpt_plan_type"].as_str());
+    (email.is_some() || plan.is_some()).then(|| json!({ "email": email, "plan": plan }))
+}
+
+fn codex_home() -> PathBuf {
+    std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| dirs::home().join(".codex"))
+}
+
 /// PATH with Windows' own folder first. The Codex installer runs `tar`; Git's GNU tar (Git\usr\bin, on
 /// PATH in a Git Bash session) reads "C:" in a path as a remote host and fails. Windows' bsdtar does not.
 fn system_first_path() -> std::ffi::OsString {
@@ -114,13 +164,45 @@ fn windows_build() -> (u32, u32) {
 }
 // ─────────────────────────────────────────────────────────
 
+// ───── Engine switch ────────────────────────────────────────────────────
+/// engines.json → which engines are on: [claude, codex]. Missing, unreadable, or both off → both on.
+pub fn parse_switch(text: &str) -> [bool; 2] {
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let on = [v["claude"].as_bool().unwrap_or(true), v["codex"].as_bool().unwrap_or(true)];
+    if on.iter().any(|b| *b) {
+        on
+    } else {
+        [true, true]
+    }
+}
+
+/// Switching `engine` (0 Claude, 1 Codex) to `on`: the new pair, or an error when it would leave no engine on.
+pub fn switch_to(cur: [bool; 2], engine: usize, on: bool) -> Result<[bool; 2], String> {
+    let mut next = cur;
+    next[engine] = on;
+    if next.iter().any(|b| *b) {
+        Ok(next)
+    } else {
+        Err("One engine must stay on.".to_string())
+    }
+}
+// ─────────────────────────────────────────────────────────
+
 // ───── Status ────────────────────────────────────────────────────
-#[derive(Default)]
 struct State {
     busy: Option<String>, // the engine being installed or updated
     latest: [Option<String>; 2],
-    latest_at: u64,
+    latest_at: [u64; 2],
     errors: [Option<String>; 2],
+    on: [bool; 2],
+    /// engines.json; None until load() (the tests keep it in memory).
+    file: Option<PathBuf>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State { busy: None, latest: [None, None], latest_at: [0, 0], errors: [None, None], on: [true, true], file: None }
+    }
 }
 
 struct Inner {
@@ -156,28 +238,68 @@ impl Engines {
         Engines { inner: Arc::new(Inner { emitter, st: Mutex::new(State::default()), http: http_client() }) }
     }
 
-    async fn latest(&self, force: bool) -> [Option<String>; 2] {
-        {
-            let st = self.inner.st.lock().unwrap();
-            if !force && st.latest_at + 30 * 60 * 1000 > crate::approvals::now_ms() && st.latest.iter().any(Option::is_some) {
-                return st.latest.clone();
-            }
+    /// Reads engines.json in `dir` and keeps saving there. Called once at startup, before any poller starts.
+    pub fn load(&self, dir: &Path) {
+        let file = dir.join("engines.json");
+        let on = parse_switch(&std::fs::read_to_string(&file).unwrap_or_default());
+        let mut st = self.inner.st.lock().unwrap();
+        st.on = on;
+        st.file = Some(file);
+    }
+
+    /// Whether this engine is switched on ("claude" / "codex"; any other name is off).
+    pub fn on(&self, engine: &str) -> bool {
+        idx(engine).is_some_and(|i| self.inner.st.lock().unwrap().on[i])
+    }
+
+    /// Switches an engine on or off and saves it. Refuses to switch off the last engine that is on.
+    pub fn set_on(&self, engine: &str, on: bool) -> Result<(), String> {
+        let i = idx(engine).ok_or(format!("Unknown engine: {engine}"))?;
+        let mut st = self.inner.st.lock().unwrap();
+        let next = switch_to(st.on, i, on)?;
+        if let Some(f) = &st.file {
+            let text = serde_json::to_string_pretty(&json!({ "claude": next[0], "codex": next[1] })).unwrap_or_default();
+            std::fs::write(f, text).map_err(|e| format!("Could not save the engine switch: {e}"))?;
         }
+        st.on = next;
+        Ok(())
+    }
+
+    /// The newest release of each engine that is on, cached 30 minutes per engine. An engine that is off
+    /// gives None and is not looked up.
+    async fn latest(&self, force: bool) -> [Option<String>; 2] {
+        let want = {
+            let st = self.inner.st.lock().unwrap();
+            let now = crate::approvals::now_ms();
+            let fresh = |i: usize| !force && st.latest[i].is_some() && st.latest_at[i] + 30 * 60 * 1000 > now;
+            [st.on[0] && !fresh(0), st.on[1] && !fresh(1)]
+        };
         let http = &self.inner.http;
         let claude = async {
+            if !want[0] {
+                return None;
+            }
             let r = http.get(format!("{CLAUDE_RELEASES}/latest")).timeout(Duration::from_secs(15)).send().await.ok()?;
             parse_version(r.text().await.ok()?.trim())
         };
         let codex = async {
+            if !want[1] {
+                return None;
+            }
             let r = http.get(CODEX_DIST_TAGS).timeout(Duration::from_secs(15)).send().await.ok()?;
             let v: Value = r.json().await.ok()?;
             v["latest"].as_str().map(str::to_string)
         };
         let (a, b) = tokio::join!(claude, codex);
         let mut st = self.inner.st.lock().unwrap();
-        st.latest = [a, b];
-        st.latest_at = crate::approvals::now_ms();
-        st.latest.clone()
+        let now = crate::approvals::now_ms();
+        for (i, got) in [a, b].into_iter().enumerate() {
+            if want[i] {
+                st.latest[i] = got;
+                st.latest_at[i] = now;
+            }
+        }
+        [0, 1].map(|i| if st.on[i] { st.latest[i].clone() } else { None })
     }
 
     async fn one(&self, engine: &str, rt: Option<Runtime>, latest: Option<String>) -> Value {
@@ -194,16 +316,23 @@ impl Engines {
                 rt.version = parse_version(&t).unwrap_or_default();
             }
         }
-        let signed = match engine {
-            "claude" => run(&rt.path, &["auth", "status"], PROBE_MS).await.is_some_and(|(ok, _)| ok),
-            _ => run(&rt.path, &["login", "status"], PROBE_MS).await.is_some_and(|(ok, _)| ok),
+        let (signed, account) = match engine {
+            "claude" => match run(&rt.path, &["auth", "status"], PROBE_MS).await {
+                Some((ok, text)) => claude_account(&text).unwrap_or((ok, Value::Null)),
+                None => (false, Value::Null),
+            },
+            _ => {
+                let ok = run(&rt.path, &["login", "status"], PROBE_MS).await.is_some_and(|(ok, _)| ok);
+                let acct = if ok { std::fs::read_to_string(codex_home().join("auth.json")).ok().and_then(|t| codex_account(&t)) } else { None };
+                (ok, acct.unwrap_or(Value::Null))
+            }
         };
         // The extension's copy is updated by VS Code (the Updates window's extension card), not here.
         let can_update = rt.from != "VS Code extension";
         let available = can_update && latest.as_deref().is_some_and(|l| !rt.version.is_empty() && cmp_version(l, &rt.version) > 0);
         let mut v = json!({
             "installed": true, "path": rt.path.display().to_string(), "version": rt.version, "from": rt.from,
-            "signedIn": signed, "latest": latest, "available": available, "canUpdate": can_update, "busy": busy, "error": error,
+            "signedIn": signed, "account": account, "latest": latest, "available": available, "canUpdate": can_update, "busy": busy, "error": error,
         });
         if engine == "codex" {
             let supported = !rt.version.is_empty() && codex_supported(&rt.version);
@@ -215,9 +344,20 @@ impl Engines {
         v
     }
 
+    /// An engine switched on is probed; one switched off is { enabled: false } and runs nothing.
+    async fn entry(&self, engine: &str, latest: Option<String>) -> Value {
+        if !self.on(engine) {
+            return json!({ "enabled": false, "installed": false, "signedIn": false, "available": false, "busy": false });
+        }
+        let rt = if engine == "claude" { resolve_claude() } else { resolve_codex() };
+        let mut v = self.one(engine, rt, latest).await;
+        v["enabled"] = json!(true);
+        v
+    }
+
     pub async fn status(&self, force: bool) -> Value {
         let [lc, lx] = self.latest(force).await;
-        let (claude, codex) = tokio::join!(self.one("claude", resolve_claude(), lc), self.one("codex", resolve_codex(), lx));
+        let (claude, codex) = tokio::join!(self.entry("claude", lc), self.entry("codex", lx));
         let s = json!({ "claude": claude, "codex": codex });
         self.inner.emitter.emit("changed", s.clone());
         s
@@ -349,6 +489,29 @@ impl Engines {
         json!({ "ok": true, "command": format!("& '{path}' {args}") })
     }
 
+    /// The CLI's own logout, run quietly. The page asks first; the app closes that engine's chats after.
+    async fn logout(&self, engine: &str) -> Value {
+        let (rt, args): (Option<Runtime>, &[&str]) = match engine {
+            "claude" => (resolve_claude(), &["auth", "logout"]),
+            "codex" => (resolve_codex(), &["logout"]),
+            _ => return json!({ "ok": false, "error": format!("Unknown engine: {engine}") }),
+        };
+        let Some(rt) = rt else { return json!({ "ok": false, "error": "It is not installed." }) };
+        let res = match run(&rt.path, args, PROBE_MS).await {
+            Some((true, _)) => Ok(()),
+            Some((false, t)) => Err(format!("Sign out failed: {}", t.trim())),
+            None => Err("Sign out did not finish in 20 seconds.".to_string()),
+        };
+        if let Some(i) = idx(engine) {
+            self.inner.st.lock().unwrap().errors[i] = res.clone().err();
+        }
+        let s = self.status(false).await;
+        match res {
+            Ok(()) => json!({ "ok": true, "status": s }),
+            Err(e) => json!({ "ok": false, "error": e, "status": s }),
+        }
+    }
+
     pub async fn call(&self, name: &str, args: &[Value], _window: &str) -> CallResult {
         let engine = args.first().and_then(|a| a.get("engine").and_then(Value::as_str).or(a.as_str())).unwrap_or("");
         Ok(match name {
@@ -356,6 +519,7 @@ impl Engines {
             "engines:install" => self.install(engine, false).await,
             "engines:update" => self.install(engine, true).await,
             "engines:login" => self.login(engine),
+            "engines:logout" => self.logout(engine).await,
             _ => return Err(format!("No handler registered for '{name}'")),
         })
     }
@@ -387,6 +551,40 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         std::fs::write(app.join(exe), "").unwrap();
         assert_ne!(resolve_codex_in(home.path(), Some(lad.path()), || None).unwrap().path, app.join(exe));
+    }
+
+    #[test]
+    fn the_switch_file_defaults_to_both_on_and_never_both_off() {
+        assert_eq!(parse_switch(""), [true, true]);
+        assert_eq!(parse_switch("{ broken"), [true, true]);
+        assert_eq!(parse_switch(r#"{ "codex": false }"#), [true, false]);
+        assert_eq!(parse_switch(r#"{ "claude": false, "codex": true }"#), [false, true]);
+        assert_eq!(parse_switch(r#"{ "claude": false, "codex": false }"#), [true, true]);
+        assert_eq!(switch_to([true, true], 1, false), Ok([true, false]));
+        assert_eq!(switch_to([true, false], 1, true), Ok([true, true]));
+        assert!(switch_to([true, false], 0, false).is_err(), "the last engine on stays on");
+    }
+
+    #[tokio::test]
+    async fn a_switched_off_engine_is_saved_and_not_probed() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engines::new(cdt_core::Recorder::new());
+        e.load(dir.path());
+        assert!(e.on("claude") && e.on("codex"));
+        e.set_on("codex", false).unwrap();
+        assert_eq!(e.set_on("claude", false), Err("One engine must stay on.".to_string()));
+        assert!(e.on("claude") && !e.on("codex"));
+        assert_eq!(parse_switch(&std::fs::read_to_string(dir.path().join("engines.json")).unwrap()), [true, false]);
+        let again = Engines::new(cdt_core::Recorder::new());
+        again.load(dir.path());
+        assert!(!again.on("codex"), "the switch survives a restart");
+        // Codex off: its entry runs nothing (no binary lookup, no version check).
+        let x = e.entry("codex", Some("9.9.9".into())).await;
+        assert_eq!(x, json!({ "enabled": false, "installed": false, "signedIn": false, "available": false, "busy": false }));
+        // An engine that is off is not looked up: with both forced off, latest() asks nothing and gives None.
+        e.inner.st.lock().unwrap().on = [false, false];
+        assert_eq!(e.latest(true).await, [None, None]);
+        assert_eq!(e.inner.st.lock().unwrap().latest_at, [0, 0]);
     }
 
     #[test]
@@ -425,6 +623,33 @@ mod tests {
         assert!(!signed_by("NotSigned|", "Anthropic, PBC"));
         assert!(!signed_by(&ant.replace("Valid", "HashMismatch"), "Anthropic, PBC"));
         assert!(!signed_by(r#"Valid|CN="Anthropic, PBC Evil", O="Evil", L=X"#, "Anthropic, PBC"));
+    }
+
+    #[test]
+    fn claude_account_reads_auth_status_json() {
+        let on = r#"{ "loggedIn": true, "authMethod": "claude.ai", "email": "a@b.com", "subscriptionType": "max" }"#;
+        assert_eq!(claude_account(on), Some((true, json!({ "email": "a@b.com", "plan": "Max" }))));
+        assert_eq!(claude_account(r#"{ "loggedIn": false }"#), Some((false, Value::Null)));
+        let key = r#"{ "loggedIn": true, "authMethod": "api_key", "email": null }"#;
+        assert_eq!(claude_account(key), Some((true, json!({ "email": null, "plan": "API key" }))));
+        assert_eq!(claude_account("Not logged in"), None);
+        assert_eq!(claude_account("{ broken"), None);
+    }
+
+    #[test]
+    fn codex_account_reads_only_id_token_claims() {
+        use base64::Engine as _;
+        let b64 = |v: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
+        let claims = json!({ "email": "x@y.com", "https://api.openai.com/auth": { "chatgpt_plan_type": "plus" } });
+        let tok = format!("{}.{}.sig", b64(json!({ "alg": "RS256" })), b64(claims));
+        let auth = json!({ "auth_mode": "chatgpt", "OPENAI_API_KEY": null, "tokens": { "id_token": tok, "access_token": "SECRET", "refresh_token": "SECRET" } });
+        let a = codex_account(&auth.to_string()).unwrap();
+        assert_eq!(a, json!({ "email": "x@y.com", "plan": "Plus" }));
+        assert!(!a.to_string().contains("SECRET"));
+        assert_eq!(codex_account(&json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-1" }).to_string()), Some(json!({ "email": null, "plan": "API key" })));
+        assert_eq!(codex_account(&json!({ "auth_mode": "chatgpt", "tokens": {} }).to_string()), None);
+        assert_eq!(codex_account(&json!({ "tokens": { "id_token": "not-a-jwt" } }).to_string()), None);
+        assert_eq!(codex_account("garbage"), None);
     }
 }
 

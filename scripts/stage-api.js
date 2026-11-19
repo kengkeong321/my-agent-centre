@@ -165,12 +165,14 @@ window.stage = {
     setPeer: call('peer:set'),
     onRateLimit: on('codex:rate-limit'),
   },
-  // The Claude and Codex command lines: where they are, signed in or not, install, update, sign-in command.
+  // The Claude and Codex command lines: where they are, the signed-in account, install, update, sign in, sign out.
   engines: {
     status: call('engines:status'),
     install: call('engines:install'),
     update: call('engines:update'),
     login: call('engines:login'),
+    logout: call('engines:logout'),
+    setEnabled: call('engines:setEnabled'),
     onChanged: on('engines:changed'),
     onProgress: on('engines:progress'),
   },

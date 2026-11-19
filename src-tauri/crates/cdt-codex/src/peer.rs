@@ -103,7 +103,11 @@ fn tool_result(r: Result<(String, String), String>, id_key: &str) -> Value {
 struct Inner {
     token: String,
     port: Mutex<Option<u16>>,
+    /// The user's Settings choice.
     enabled: AtomicBool,
+    /// Both engines switched on (Settings → Claude, Codex). Kept apart from `enabled`, so switching an
+    /// engine back on restores the user's own choice.
+    engines_on: AtomicBool,
     /// Ids of conversations the peer tools started. Only these can be continued, so a call can never
     /// steer the user's own chat (which has the peer tool) and so start a loop.
     helpers: Mutex<std::collections::HashSet<String>>,
@@ -146,7 +150,7 @@ impl Peer {
 
     /// Test aid: any answer functions.
     pub fn with(token: String, ask_codex: Ask, ask_claude: Ask) -> Peer {
-        Peer { inner: Arc::new(Inner { token, port: Mutex::new(None), enabled: AtomicBool::new(true), helpers: Mutex::new(Default::default()), ask_codex, ask_claude }) }
+        Peer { inner: Arc::new(Inner { token, port: Mutex::new(None), enabled: AtomicBool::new(true), engines_on: AtomicBool::new(true), helpers: Mutex::new(Default::default()), ask_codex, ask_claude }) }
     }
 
     pub fn port(&self) -> Option<u16> {
@@ -157,13 +161,20 @@ impl Peer {
         self.inner.token.clone()
     }
 
+    /// The peer tools are in effect: the user's Settings choice, and both engines switched on.
     pub fn enabled(&self) -> bool {
-        self.inner.enabled.load(Ordering::SeqCst)
+        self.inner.enabled.load(Ordering::SeqCst) && self.inner.engines_on.load(Ordering::SeqCst)
     }
 
     /// Settings → "Let Claude and Codex call each other". Off: new chats get no peer tool, calls are refused.
     pub fn set_enabled(&self, on: bool) {
         self.inner.enabled.store(on, Ordering::SeqCst);
+    }
+
+    /// The engine switches: false while either engine is switched off. New chats then get no peer tool
+    /// and calls are refused; chats already running keep the tool listed.
+    pub fn set_engines_on(&self, on: bool) {
+        self.inner.engines_on.store(on, Ordering::SeqCst);
     }
 
     /// Binds 127.0.0.1 on a free port and serves until the app ends.
@@ -250,7 +261,9 @@ impl Peer {
                 let args = &msg["params"]["arguments"];
                 let prompt = args["prompt"].as_str().unwrap_or("").trim().to_string();
                 let (id_key, ask) = if caller == "claude" { ("threadId", self.inner.ask_codex.clone()) } else { ("sessionId", self.inner.ask_claude.clone()) };
-                let r = if !self.enabled() {
+                let r = if !self.inner.engines_on.load(Ordering::SeqCst) {
+                    Err("Claude or Codex is switched off in Settings, so they cannot call each other.".to_string())
+                } else if !self.enabled() {
                     Err("Claude and Codex calling each other is turned off in Settings.".to_string())
                 } else if prompt.is_empty() {
                     Err("Write a prompt for the other engine.".to_string())
@@ -338,6 +351,13 @@ mod tests {
         // Wrong tool for the caller, missing folder, switched off.
         assert_eq!(p.rpc("claude", &cwd, &call("ask_claude", json!({ "prompt": "x" }))).await.unwrap()["error"]["code"], -32602);
         assert_eq!(p.rpc("claude", "C:\\nope\\none", &call("ask_codex", json!({ "prompt": "x" }))).await.unwrap()["result"]["isError"], true);
+        // An engine switched off refuses calls but keeps the user's own choice.
+        p.set_engines_on(false);
+        assert!(!p.enabled());
+        let eng = p.rpc("claude", &cwd, &call("ask_codex", json!({ "prompt": "x" }))).await.unwrap();
+        assert!(eng["result"]["content"][0]["text"].as_str().unwrap().contains("switched off"));
+        p.set_engines_on(true);
+        assert!(p.enabled(), "switching the engine back on restores the user's choice");
         p.set_enabled(false);
         let off = p.rpc("claude", &cwd, &call("ask_codex", json!({ "prompt": "x" }))).await.unwrap();
         assert!(off["result"]["content"][0]["text"].as_str().unwrap().contains("turned off"));

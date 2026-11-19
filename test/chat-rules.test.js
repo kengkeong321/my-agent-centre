@@ -143,3 +143,49 @@ test('engine: a choice that is not ready gives way to the ready one', () => {
   assert.equal(R.engineFor({ sessionId: null }, null, 'codex', { claude: true, codex: true }), 'codex');
   assert.equal(R.engineFor({ s: { source: 'cli' } }, null, 'codex', onlyCodex), 'claude');
 });
+
+test('engine switch: an engine switched off is never ready, so new chats and the meter leave it out', () => {
+  const on = { enabled: true, installed: true, signedIn: true, supported: true };
+  const off = { enabled: false, installed: false, signedIn: false, available: false, busy: false };
+  assert.equal(R.engineReady(on, 'codex'), true);
+  assert.equal(R.engineReady({ ...on, enabled: undefined }, 'claude'), true, 'a status without the field counts as on');
+  assert.equal(R.engineReady(off, 'codex'), false);
+  assert.equal(R.engineReady({ ...on, enabled: false }, 'claude'), false);
+  assert.equal(R.engineReady({ ...on, supported: false }, 'codex'), false);
+  const ready = { claude: R.engineReady(on, 'claude'), codex: R.engineReady(off, 'codex') };
+  // Codex off: a new chat goes to Claude even with Codex as Main or picked; an old Codex session stays Codex.
+  assert.equal(R.engineFor({ sessionId: null }, 'codex', 'codex', ready), 'claude');
+  assert.equal(R.engineFor({ s: { source: 'codex' } }, null, 'claude', ready), 'codex');
+  const codexRows = [{ key: 'codex:primary', label: 'Month', pct: 100 }];
+  const claude = { ok: true, loading: false, rows: [{ key: 'seven_day', label: 'Week', pct: 42 }] };
+  assert.deepEqual(R.meterRows(claude, codexRows, ready).rows.map((r) => r.label), ['Week']);
+  // Claude off: its rows go, Codex's stay.
+  const flipped = { claude: R.engineReady({ ...on, enabled: false }, 'claude'), codex: true };
+  assert.deepEqual(R.meterRows(claude, codexRows, flipped).rows.map((r) => r.label), ['Codex Month']);
+  assert.equal(R.engineFor({ s: { source: 'vscode' } }, null, 'codex', flipped), 'claude');
+});
+
+test('usage meter: each engine shows only while signed in; neither signed in hides the meter', () => {
+  const claude = { ok: true, loading: false, rows: [{ key: 'seven_day', label: 'Week', pct: 42 }, { key: 'model:Fable', label: 'Fable', pct: 0 }] };
+  const codex = [{ key: 'codex:codex:primary', label: 'Month', pct: 100 }];
+  const labels = (m) => m.rows.map((r) => r.label);
+  assert.deepEqual(labels(R.meterRows(claude, codex, { claude: true, codex: true })), ['Week', 'Fable', 'Codex Month']);
+  const codexOnly = R.meterRows({ ok: false, loading: false, rows: [], error: 'Not logged in' }, codex, { claude: false, codex: true });
+  assert.deepEqual([labels(codexOnly), codexOnly.placeholder, codexOnly.stale], [['Codex Month'], null, false]);
+  assert.deepEqual(labels(R.meterRows(claude, codex, { claude: true, codex: false })), ['Week', 'Fable']);
+  assert.equal(R.meterRows(claude, codex, { claude: false, codex: false }).hidden, true);
+  assert.equal(R.meterRows(claude, codex, null).hidden, true);
+  assert.equal(R.meterRows({ loading: false, rows: [], error: 'x' }, [], { claude: false, codex: true }).hidden, true);
+  // The input rows keep their own labels.
+  assert.equal(codex[0].label, 'Month');
+});
+
+test('usage meter: signed-in Claude with no rows yet shows a placeholder; Plus Codex windows keep their order', () => {
+  const loading = R.meterRows({ loading: true, rows: [] }, [], { claude: true, codex: false });
+  assert.deepEqual([loading.hidden, loading.placeholder], [false, 'Usage …']);
+  const failed = R.meterRows({ loading: false, rows: [], error: 'boom' }, [], { claude: true, codex: true });
+  assert.deepEqual([failed.hidden, failed.placeholder, failed.stale], [false, 'Usage unavailable', true]);
+  assert.equal(R.meterRows({ available: false, rows: [] }, [], { claude: true, codex: false }).hidden, true);
+  const plus = [{ label: '5H', pct: 12.5 }, { label: 'Week', pct: 30 }, { label: 'Month', pct: 5 }];
+  assert.deepEqual(R.meterRows(null, plus, { claude: false, codex: true }).rows.map((r) => r.label), ['Codex 5H', 'Codex Week', 'Codex Month']);
+});

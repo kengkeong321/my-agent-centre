@@ -3,12 +3,15 @@
 //! highest installed version on their next start (resolve_claude), so an upgrade needs no restart.
 //!
 //! Events: 'status', 'progress' (CLI output text), 'installed' ({ from, to }).
+//!
+//! With Claude switched off (set_enabled(false)) the Marketplace is never asked: no timer, no focus check.
 use crate::approvals::{now_ms, truthy};
 use crate::claude::{cmp_version, from_extensions};
 use crate::claude_stream::lock;
 use crate::vscode::{find_code, VsCode};
 use cdt_core::{CallResult, Emitter};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -50,6 +53,8 @@ struct Inner {
     vscode_busy: OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Whether VS Code is on this PC (find_code); the tests set their own.
     has_vscode: Mutex<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// The Claude engine switch.
+    enabled: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -70,7 +75,7 @@ pub fn link(updates: &Updates, vscode: &VsCode) {
 impl Updates {
     pub fn new(emitter: Emitter) -> Updates {
         Updates {
-            inner: Arc::new(Inner { emitter, st: Mutex::new(State::default()), http: crate::vscode::http_client(), gallery: Mutex::new(GALLERY.into()), vscode_busy: OnceLock::new(), has_vscode: Mutex::new(Arc::new(|| find_code().is_some())) }),
+            inner: Arc::new(Inner { emitter, st: Mutex::new(State::default()), http: crate::vscode::http_client(), gallery: Mutex::new(GALLERY.into()), vscode_busy: OnceLock::new(), has_vscode: Mutex::new(Arc::new(|| find_code().is_some())), enabled: AtomicBool::new(true) }),
         }
     }
 
@@ -87,6 +92,23 @@ impl Updates {
 
     pub fn running(&self) -> bool {
         lock(&self.inner.st).running
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.inner.enabled.load(Ordering::SeqCst)
+    }
+
+    /// The Claude engine switch. Off stops the timed check (a running upgrade is left to finish); on
+    /// starts it again.
+    pub fn set_enabled(&self, on: bool) {
+        if self.inner.enabled.swap(on, Ordering::SeqCst) == on {
+            return;
+        }
+        if on {
+            self.start();
+        } else if let Some(t) = lock(&self.inner.st).timer.take() {
+            t.abort();
+        }
     }
 
     /// CAS_FAKE_INSTALLED (dev aid) pretends an older version is installed, to show the update UI.
@@ -162,7 +184,8 @@ impl Updates {
         let installed = self.installed();
         // No VS Code and no extension: nothing to upgrade, so the Marketplace is not asked (VS Code is optional).
         let has_vscode = lock(&self.inner.has_vscode).clone();
-        let latest = if installed.is_none() && !has_vscode() { None } else { self.latest(force).await };
+        // Claude switched off: the Marketplace is not asked either.
+        let latest = if !self.enabled() || (installed.is_none() && !has_vscode()) { None } else { self.latest(force).await };
         let st = lock(&self.inner.st);
         let available = match (&latest, &installed) {
             (Some(l), Some(i)) => cmp_version(&l.version, i) > 0,
@@ -177,6 +200,7 @@ impl Updates {
             "error": st.error,
             "canUpgrade": find_code().is_some(),
             "running": st.running,
+            "enabled": self.enabled(),
         })
     }
 
@@ -201,6 +225,12 @@ impl Updates {
     }
 
     pub fn start(&self) {
+        if !self.enabled() {
+            return;
+        }
+        if let Some(t) = lock(&self.inner.st).timer.take() {
+            t.abort();
+        }
         let me = self.clone();
         tokio::spawn(async move { me.poll(false).await });
         let me = self.clone();
@@ -217,6 +247,9 @@ impl Updates {
     }
 
     pub fn on_focus(&self) {
+        if !self.enabled() {
+            return;
+        }
         let (checked, last) = {
             let st = lock(&self.inner.st);
             (st.checked_at, st.last_installed.clone())
@@ -386,6 +419,22 @@ mod tests {
             let s = u.status(true).await;
             assert_eq!((s["latest"].clone(), s["error"].clone(), s["available"].clone()), (Value::Null, Value::Null, json!(false)));
         }
+    }
+
+    #[tokio::test]
+    async fn with_claude_off_the_marketplace_is_not_asked() {
+        let u = Updates::new(Recorder::new());
+        u.set_has_vscode(Arc::new(|| true));
+        u.set_gallery(&serve(200, json!({ "results": [{ "extensions": [{ "versions": [version("2.1.9", None, false)] }] }] })).await);
+        u.set_enabled(false);
+        let s = u.status(true).await;
+        assert_eq!((s["latest"].clone(), s["error"].clone(), s["enabled"].clone()), (Value::Null, Value::Null, json!(false)));
+        assert_eq!(lock(&u.inner.st).checked_at, 0, "nothing was asked");
+        u.start();
+        assert!(lock(&u.inner.st).timer.is_none(), "no timed check while off");
+        u.set_enabled(true);
+        assert_eq!(u.status(true).await["latest"], "2.1.9");
+        u.stop();
     }
 
     #[tokio::test]

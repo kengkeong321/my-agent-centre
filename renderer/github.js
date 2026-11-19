@@ -2393,7 +2393,7 @@ window.GitHubTab = function install(app) {
   // Resolves { summary, description, coAuthors: [Name <email>] } or null on Cancel.
   function ghMessageSheet({ title, ok, summary = '', description = '', coAuthors = '' }) {
     return UI.sheet({ title, cls: 'gh-sheet', build: (finish) => {
-      const sum = el('input', { type: 'text', class: 'gh-ask', value: summary, placeholder: 'Summary (required)', 'aria-label': 'Summary', spellcheck: 'true' });
+      const sum = el('input', { type: 'text', class: 'gh-ask', value: summary, placeholder: 'Summary (required)', 'aria-label': 'Summary', spellcheck: 'true', autocomplete: 'off' });
       const desc = el('textarea', { class: 'gh-ask', placeholder: 'Description', 'aria-label': 'Description', rows: '7', spellcheck: 'true' });
       desc.value = description;
       const co = el('input', { type: 'text', class: 'gh-ask', value: coAuthors, placeholder: '@username or Name <email>, comma-separated', 'aria-label': 'Co-authors', spellcheck: 'false' });

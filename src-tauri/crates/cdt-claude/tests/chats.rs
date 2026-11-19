@@ -197,3 +197,21 @@ async fn call_maps_the_chat_channels_like_main_js() {
     assert_eq!(l["models"].as_array().unwrap().len(), 6);
     assert!(t.chats.call("chat:nope", &[], "main").await.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_claude_off_the_lists_start_no_process() {
+    let t = T::new(&fixtures().join("probe.jsonl"));
+    t.chats.set_enabled(false);
+    let folder = t.dir.path().display().to_string();
+    for cwd in [Value::Null, json!(folder)] {
+        let l = t.chats.call("chat:lists", &[cwd], "main").await.unwrap();
+        assert_eq!((l["ok"].clone(), l["models"].clone(), l["commands"].clone()), (json!(true), json!([]), json!([])), "{l}");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(t.headers().is_empty(), "no Claude process was started: {:?}", t.headers());
+    // Switched back on, the lists come from a process again.
+    t.chats.set_enabled(true);
+    let l = t.chats.call("chat:lists", &[Value::Null], "main").await.unwrap();
+    assert_eq!(l["models"].as_array().unwrap().len(), 6);
+    assert!(!t.headers().is_empty(), "the spawn header is recorded, so the empty check above means something");
+}

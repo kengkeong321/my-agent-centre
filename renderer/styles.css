@@ -956,9 +956,16 @@ body.github-window .editor { grid-column: 1 / -1; }
 .upd-cards { gap: 12px; }
 .upd-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
 .upd-card > h4 { margin: 0; }
+.eng-head { display: flex; align-items: center; gap: 8px; }
+.eng-head h4 { margin: 0; flex: 1; }
+.eng-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.eng-switch:has(input:disabled) { opacity: .6; cursor: default; }
+.upd-card.off { opacity: .8; }
 .upd-card .ubar .track { margin: 2px 0; }
 #btnCheckVscode .sub:empty { display: none; }
 .upd-q { margin: 0; font-size: 14px; font-weight: 600; }
+.eng-acct { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.eng-acct b { color: var(--text); font-weight: 600; }
 .upd-notes { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; display: flex; flex-direction: column; gap: 2px; }
 .upd-log { margin: 0; max-height: 180px; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; }
 .upd-log:empty::before { content: "Running the VS Code command line…"; color: var(--muted); }

@@ -1,9 +1,9 @@
 // Chat rules: the composer's permission modes and efforts, which live chat a target sends through, how a
-// streamed reply is kept until the transcript has it, when the chat list must redraw an item, and how an
-// attachment is labelled. Pure: every input is passed in, so the same file serves the page (a classic
-// <script> that sets window.ChatRules) and the tests (require). It never touches the DOM, window.stage,
-// localStorage or app.js state; app.js keeps thin adapters with the old names. Needs lib/file-types.js
-// loaded first (window.FileTypes) for sizes and file types.
+// streamed reply is kept until the transcript has it, when the chat list must redraw an item, which usage
+// meter rows show, and how an attachment is labelled. Pure: every input is passed in, so the same file
+// serves the page (a classic <script> that sets window.ChatRules) and the tests (require). It never touches the DOM,
+// window.stage, localStorage or app.js state; app.js keeps thin adapters with the old names. Needs
+// lib/file-types.js loaded first (window.FileTypes) for sizes and file types.
 (function (root, factory) {
   if (typeof module === 'object' && module && module.exports) module.exports = factory(require('./file-types'));
   else root.ChatRules = factory(root.FileTypes);
@@ -45,12 +45,37 @@
   // ({ claude, codex } booleans, optional): a choice that is not ready gives way to the one that is, so a
   // PC with only Codex set up never sends to Claude.
   const ENGINES = ['claude', 'codex'];
+  // One engine's entry of the engines status (engines.rs) → ready to chat: switched on, installed, signed
+  // in, and for Codex a supported version. A switched-off engine is { enabled: false }.
+  function engineReady(e, k) {
+    return !!(e && e.enabled !== false && e.installed && e.signedIn && (k !== 'codex' || e.supported));
+  }
   function engineFor(t, picked, main, ready) {
     if (t && t.s) return t.s.source === 'codex' ? 'codex' : 'claude';
     let e = ENGINES.includes(picked) ? picked : ENGINES.includes(main) ? main : 'claude';
     const other = e === 'claude' ? 'codex' : 'claude';
     if (ready && !ready[e] && ready[other]) e = other;
     return e;
+  }
+
+  // The title-bar usage meter's rows: Claude's (usage.rs) then Codex's (limits.rs, labelled "Codex …"),
+  // each only while its engine is signed in. ready: { claude, codex }, or null while not yet known (shows
+  // nothing). → { hidden, rows, placeholder, stale }: a placeholder only while signed-in Claude has no rows
+  // yet; stale when signed-in Claude's last refresh failed.
+  function meterRows(claudeState, codexRows, ready) {
+    const st = claudeState || null;
+    const claude = !!(ready && ready.claude);
+    const codex = !!(ready && ready.codex);
+    const rows = [
+      ...(claude && st && st.available !== false && Array.isArray(st.rows) ? st.rows : []),
+      ...(codex && Array.isArray(codexRows) ? codexRows.map((r) => ({ ...r, label: `Codex ${r.label}` })) : []),
+    ];
+    const stale = !!(claude && st && st.error);
+    if (rows.length) return { hidden: false, rows, placeholder: null, stale };
+    if (claude && st && st.available !== false && (st.loading || st.error)) {
+      return { hidden: false, rows, placeholder: st.error ? 'Usage unavailable' : 'Usage …', stale };
+    }
+    return { hidden: true, rows, placeholder: null, stale: false };
   }
 
   function liveChat(chats, newChat, t) {
@@ -162,7 +187,7 @@
     MODES, NEW_CHAT_MODE, EFFORTS, CYCLE, PLAN_MODES, PLAN_STOP, PLAN_REVISE, MAX_FILES,
     slashToken,
     capital, effortName, nextMode, modeLabel,
-    liveChat, itemSig, engineFor, ENGINES,
+    liveChat, itemSig, engineFor, engineReady, meterRows, ENGINES,
     streamMsg, applyStream, pruneStream, endStreams,
     fmtBytes, attIcon, typeFromName,
   };

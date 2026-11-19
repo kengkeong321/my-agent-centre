@@ -118,8 +118,26 @@ pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Valu
         c if c.starts_with("usage:") => app.usage.call(c, &args, &from).await,
         c if c.starts_with("mcplive:") => app.mcp_live.call(c, &args, &from).await,
         c if c.starts_with("update:") => app.updates.call(c, &args, &from).await,
+        // Signed out: that engine's chats here stop too (Claude's close_all also ends probes and the
+        // prewarmed process, so no spare runs on signed out).
+        "engines:logout" => {
+            let r = app.engines.call(&ch, &args, &from).await?;
+            if r["ok"] == json!(true) {
+                match a0.get("engine").and_then(Value::as_str) {
+                    Some("claude") => app.chats.close_all(),
+                    Some("codex") => app.codex.close_all(),
+                    _ => {}
+                }
+            }
+            Ok(r)
+        }
+        "engines:setEnabled" => {
+            let engine = a0.get("engine").and_then(Value::as_str).unwrap_or("");
+            Ok(app.set_engine(engine, a0.get("on").and_then(Value::as_bool).unwrap_or(true)).await)
+        }
         c if c.starts_with("engines:") => app.engines.call(c, &args, &from).await,
-        "codex:limits" => Ok(app.codex.rate_limits().await),
+        // Codex switched off: no rows, and no short-lived app-server is started to read them.
+        "codex:limits" => Ok(if app.engines.on("codex") { app.codex.rate_limits().await } else { json!([]) }),
         "peer:set" => {
             app.peer.set_enabled(a0.get("enabled").and_then(Value::as_bool).unwrap_or(true));
             Ok(json!({ "ok": true, "enabled": app.peer.enabled() }))

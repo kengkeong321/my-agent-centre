@@ -2548,7 +2548,7 @@
   }
 
   function ensureRuntime() {
-    if (Date.now() - C.runtimeAt < 60000) { renderRuntime(); return; }
+    if (!engineOn('claude') || Date.now() - C.runtimeAt < 60000) { renderRuntime(); return; }
     C.runtimeAt = Date.now();
     window.stage.chat.runtime().then((r) => { C.runtime = r; renderRuntime(); });
   }
@@ -2556,11 +2556,13 @@
   function renderRuntime() {
     const u = C.ui;
     const r = C.runtime;
-    if (!u || !r) return;
+    if (!u) return;
+    if (u.runtime.hidden !== !engineOn('claude')) u.runtime.hidden = !engineOn('claude');
+    if (!r) return;
     setText(u.runtime, r.ok ? `Claude ${r.version || ''} · ${r.from}` : r.error);
     u.runtime.title = r.ok ? r.path : '';
     toggle(u.runtime, 'err', !r.ok);
-    if (U.status && U.status.available) {
+    if (U.status && U.status.available && engineOn('claude')) {
       u.runtime.append(' ', el('button', { class: 'link upd', title: `Upgrade to ${U.status.latest}`, onclick: () => openUpdates() }, `⬆ ${U.status.latest}`));
     }
   }
@@ -2585,7 +2587,7 @@
     const lines = [
       a.ready ? `Dev Tool ${a.ready} downloaded · restart to install` : null,
       ...['claude', 'codex'].map((k) => { const e = en[k]; return e && e.available ? `${ENGINE_LABEL[k]} ${e.latest} available · installed ${e.version}` : null; }),
-      u.available ? `Claude ${u.latest} available · installed ${u.installed}` : null,
+      u.available && engineOn('claude') ? `Claude ${u.latest} available · installed ${u.installed}` : null,
       v.staged ? `VS Code ${v.staged.version || 'update'} downloaded · restart VS Code to finish`
         : v.available ? `VS Code ${v.latest.version} available · installed ${v.version}` : null,
     ].filter(Boolean);
@@ -2600,12 +2602,7 @@
   function onUpdateStatus(s) {
     U.status = s;
     renderUpdateBadge();
-    const info = $('#updateInfo');
-    if (info && s) {
-      setText(info, s.available ? `${s.latest} available · installed ${s.installed}`
-        : s.error && !s.latest ? `Couldn't check: ${s.error}`
-          : s.installed ? `Up to date · ${s.installed}` : V.status && !V.status.found ? 'Needs VS Code (optional)' : 'The Claude extension is not installed in VS Code');
-    }
+    renderClaudeUpdateInfo();
     renderRuntime();
   }
 
@@ -2779,7 +2776,7 @@
     for (const k of ENGINES) renderEngineCard(EN.cards[k], k, 'updates');
     const sheet = el('div', { class: 'sheet pop upd', role: 'dialog', 'aria-label': 'Updates' },
       el('header', {}, el('b', { text: 'Updates' }), el('span', { class: 'grow' }), el('button', { class: 'btn sm', onclick: closePopup }, 'Close')),
-      el('div', { class: 'pop-body upd-cards' }, AU.card, EN.cards.claude, EN.cards.codex, ext, V.card));
+      el('div', { class: 'pop-body upd-cards' }, AU.card, EN.cards.claude, EN.cards.codex, engineOn('claude') ? ext : null, V.card));
     const ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov && !U.log) closePopup(); } }, sheet);
     document.body.append(ov);
     const first = sheet.querySelector('.btn.primary:not([disabled])');
@@ -2846,8 +2843,30 @@
   const ENGINE_LABEL = { claude: 'Claude Code', codex: 'Codex' };
   const EN = { status: null, cards: null, gs: null, poll: null, log: { claude: null, codex: null } };
 
-  function engineReady(e, k) {
-    return !!(e && e.installed && e.signedIn && (k !== 'codex' || e.supported));
+  // An engine switched off (Settings, or its card's switch) is { enabled: false }: never ready, so the pill,
+  // the Main engine, the meter and new chats leave it out. Old sessions still route by their source.
+  const engineReady = (e, k) => ChatRules.engineReady(e, k);
+  function engineOn(k) { return !(EN.status && EN.status[k] && EN.status[k].enabled === false); }
+  const otherEngine = (k) => (k === 'claude' ? 'codex' : 'claude');
+  // The last engine that is on cannot be switched off.
+  function engineLocked(k) { return engineOn(k) && !engineOn(otherEngine(k)); }
+
+  // Switches an engine on or off (saved by the app). Switching off the Main engine moves Main to the other.
+  async function setEngineOn(k, on) {
+    const r = await window.stage.engines.setEnabled({ engine: k, on }).catch((err) => ({ ok: false, error: err.message }));
+    if (r && r.ok && !on) {
+      if (store.get('mainEngine', 'claude') === k) store.set('mainEngine', otherEngine(k));
+      if (C.newEngine === k) C.newEngine = null;
+    }
+    if (r && r.status) onEnginesChanged(r.status);
+    else renderEngines();
+    if (!r || !r.ok) showBanner(r && r.error ? r.error : 'The engine switch could not be saved.');
+  }
+  function engineSwitch(k) {
+    const input = el('input', { type: 'checkbox', disabled: engineLocked(k) });
+    input.checked = engineOn(k);
+    input.onchange = () => setEngineOn(k, input.checked);
+    return el('label', { class: 'eng-switch', title: engineLocked(k) ? 'One engine must stay on' : '' }, input, engineOn(k) ? 'On' : 'Off');
   }
   function engineReadiness() {
     const s = EN.status;
@@ -2858,6 +2877,7 @@
 
   function engineInfoText(e, k) {
     if (!e) return 'Checking…';
+    if (e.enabled === false) return 'Off';
     if (e.busy) return 'Installing…';
     if (!e.installed) return 'Not installed';
     if (k === 'codex' && !e.supported) return `Codex ${e.version || '?'} is not supported. Update to ${e.minVersion} or newer.`;
@@ -2869,8 +2889,14 @@
   // One engine's card, in Get started ('start') or in Updates ('updates').
   function renderEngineCard(card, k, where) {
     const e = EN.status && EN.status[k];
-    const kids = [el('h4', { text: ENGINE_LABEL[k] })];
+    const kids = [el('div', { class: 'eng-head' }, el('h4', { text: ENGINE_LABEL[k] }), e ? engineSwitch(k) : null)];
     const btn = (label, fn, primary = true) => el('button', { class: `btn${primary ? ' primary' : ''}`, onclick: () => fn() }, label);
+    toggle(card, 'off', !!(e && e.enabled === false));
+    card.title = '';
+    if (e && e.enabled === false) {
+      card.replaceChildren(...kids);
+      return;
+    }
     if (!e) {
       kids.push(el('p', { class: 'upd-q', text: 'Checking…' }));
     } else if (e.busy) {
@@ -2891,26 +2917,104 @@
     } else {
       kids.push(el('p', { class: 'upd-q', text: where === 'start' ? `✓ Ready · ${e.version || ''}`.trim() : `${ENGINE_LABEL[k]} ${e.version || ''} is up to date.`.replace(/\s+/g, ' ') }));
     }
+    // Every signed-in state (unsupported, update available, up to date) names the account and can sign out.
+    if (e && e.installed && e.signedIn && !e.busy) {
+      const a = e.account;
+      kids.push(a && a.email
+        ? el('p', { class: 'eng-acct' }, 'Signed in as ', el('b', { text: a.email }), a.plan ? ` · ${a.plan}` : '')
+        : el('p', { class: 'eng-acct', text: a && a.plan ? `Signed in · ${a.plan}` : 'Signed in' }),
+      el('div', { class: 'upd-acts' }, btn('Sign out', () => engineLogout(k), false)));
+    }
     if (e && e.error && !e.busy) kids.push(el('div', { class: 'pop-err', text: e.error }));
     if (e && e.installed && e.path) card.title = e.path;
     card.replaceChildren(...kids);
   }
 
+  // Settings rows. "Check for Claude update" follows the claude.exe chats run: the VS Code extension's when
+  // there is one, else the Claude CLI. "Check for Codex update" is the Codex CLI (manual updates only).
+  function claudeUsesExtension() {
+    const c = EN.status && EN.status.claude;
+    return c ? c.from === 'VS Code extension' : !!(U.status && U.status.installed);
+  }
+  function cliUpdateText(e, k) {
+    if (!e) return '';
+    if (e.busy) return 'Updating…';
+    if (!e.installed) return 'Not installed';
+    if (k === 'codex' && !e.supported) return `${e.version || '?'} is not supported · update to ${e.minVersion} or newer`;
+    if (e.available) return `${e.latest} available · installed ${e.version}`;
+    if (e.error) return `Couldn't update: ${e.error}`;
+    return e.version ? `Up to date · ${e.version}` : 'Installed';
+  }
+  function renderClaudeUpdateInfo() {
+    const info = $('#updateInfo');
+    if (!info) return;
+    const s = U.status;
+    if (!claudeUsesExtension()) { setText(info, cliUpdateText(EN.status && EN.status.claude, 'claude')); return; }
+    if (!s) return;
+    setText(info, s.available ? `${s.latest} available · installed ${s.installed}`
+      : s.error && !s.latest ? `Couldn't check: ${s.error}`
+        : s.installed ? `Up to date · ${s.installed}` : 'The Claude extension is not installed in VS Code');
+  }
+  // "Claude and Codex": sign-in state and the Main engine (versions live in the update rows).
+  function engineSummary() {
+    const s = EN.status;
+    if (!s) return '';
+    const short = { claude: 'Claude', codex: 'Codex' };
+    const one = (k) => {
+      const e = s[k];
+      if (e && e.enabled === false) return null;
+      if (!e || !e.installed) return `${short[k]} not installed`;
+      if (!e.signedIn) return `${short[k]} not signed in`;
+      if (k === 'codex' && !e.supported) return 'Codex needs an update';
+      return e.account && e.account.email ? `${short[k]} ${e.account.email}` : `${short[k]} signed in`;
+    };
+    const ready = ENGINES.some((k) => engineReady(s[k], k));
+    const both = ENGINES.every(engineOn);
+    return [...ENGINES.map(one), ready && both ? `Main: ${short[mainEngine()]}` : null].filter(Boolean).join(' · ');
+  }
+
   function renderEngines() {
     renderUpdateBadge();
+    const sum = $('#engineInfo');
+    if (sum) { setText(sum, engineSummary()); sum.title = sum.textContent; } // full emails when the row clips
+    renderClaudeUpdateInfo();
+    const cx = $('#codexUpdateInfo');
+    if (cx) setText(cx, cliUpdateText(EN.status && EN.status.codex, 'codex'));
+    renderEngineSwitches();
     for (const k of ENGINES) {
-      const info = $(`#engineInfo-${k}`);
-      if (info) setText(info, engineInfoText(EN.status && EN.status[k], k));
       if (EN.cards && EN.cards[k] && EN.cards[k].isConnected) renderEngineCard(EN.cards[k], k, 'updates');
       if (EN.gs && EN.gs.cards[k].isConnected) renderEngineCard(EN.gs.cards[k], k, 'start');
     }
     if (EN.gs && EN.gs.main.isConnected) renderMainPick(EN.gs.main);
   }
 
+  // Settings: the two engine switches, the update row of each engine that is on, and the peer row (it needs both).
+  function renderEngineSwitches() {
+    const known = !!EN.status;
+    for (const k of ENGINES) {
+      const box = $(`#chkEngine-${k}`);
+      if (box) {
+        box.checked = engineOn(k);
+        box.disabled = !known || engineLocked(k);
+        box.closest('label').title = engineLocked(k) ? 'One engine must stay on' : '';
+        box.onchange = () => setEngineOn(k, box.checked);
+      }
+    }
+    const rows = { claude: $('#btnCheckUpdate'), codex: $('#btnCheckCodex') };
+    for (const k of ENGINES) if (rows[k] && rows[k].hidden !== !engineOn(k)) rows[k].hidden = !engineOn(k);
+    const peer = $('#chkPeer');
+    if (peer) {
+      const both = ENGINES.every(engineOn);
+      peer.disabled = !both;
+      peer.closest('label').title = both ? '' : 'Needs both Claude Code and Codex switched on';
+    }
+  }
+
   function onEnginesChanged(s) {
     EN.status = s;
     renderEngines();
     updateComposer(); // the engine a new chat uses can change with readiness
+    onUsageEngines(s); // an engine's meter rows show only while it is signed in
   }
 
   function onEnginesProgress({ engine, text }) {
@@ -2939,6 +3043,25 @@
     enginePollUntilSignedIn(k);
   }
 
+  // The CLI's own logout, after a confirm. The app closes this engine's open chats when it succeeds.
+  async function engineLogout(k) {
+    const e = EN.status && EN.status[k];
+    const name = ENGINE_LABEL[k];
+    const who = e && e.account && e.account.email ? ` ${e.account.email}` : '';
+    const answer = await UI.confirm({
+      title: `Sign out of ${name}?`,
+      text: `Sign out${who}? Open ${name} chats here stop, and every ${name} session on this PC (VS Code and terminals) is signed out.`,
+      buttons: [{ label: 'Cancel', value: null }, { label: 'Sign out', value: 'out', cls: 'danger' }],
+    });
+    if (answer !== 'out') return;
+    const r = await window.stage.engines.logout({ engine: k }).catch((err) => ({ ok: false, error: err.message }));
+    if (r && r.status) onEnginesChanged(r.status);
+    C.runtimeAt = 0;
+    ensureRuntime();
+    if (!r || !r.ok) showBanner(r && r.error ? r.error : 'Sign out failed.');
+    else UI.banner(`${name} is signed out.`, { key: 'engines', severity: 'info', clearAfter: 6000 });
+  }
+
   function enginePollUntilSignedIn(k) {
     clearInterval(EN.poll);
     const until = Date.now() + 10 * 60 * 1000;
@@ -2961,7 +3084,8 @@
   function renderMainPick(box) {
     const s = EN.status || {};
     const cur = mainEngine();
-    box.replaceChildren(el('span', { class: 'muted small', text: 'Main engine' }), ...ENGINES.map((k) => {
+    box.hidden = !ENGINES.every(engineOn);
+    box.replaceChildren(el('span', { class: 'muted small', text: 'Main engine' }), ...ENGINES.filter(engineOn).map((k) => {
       const ready = engineReady(s[k], k);
       const input = el('input', { type: 'radio', name: 'mainEngine', value: k, disabled: !ready });
       input.checked = cur === k;
@@ -6617,6 +6741,7 @@
     const peer = $('#chkPeer');
     peer.checked = store.get('peer.enabled', true);
     peer.onchange = () => { store.set('peer.enabled', peer.checked); window.stage.codex.setPeer({ enabled: peer.checked }); };
+    renderEngineSwitches();
     const auto = $('#chkVscodeAuto');
     auto.checked = vsPref();
     auto.onchange = () => { store.set('vscode.autoUpdate', auto.checked); sendVsPrefs(); };
@@ -6740,13 +6865,23 @@
     $('#btnUpdate').addEventListener('click', () => openUpdates());
     $('#btnEngines').addEventListener('click', () => { closeMenus(); openGetStarted(); });
     // Stay open: the result shows on the item itself; the pop-up opens only when there is something to do.
+    // A CLI check: re-read the engines (newest versions included); Updates opens when there is something to do.
+    const checkCli = async (k, info) => {
+      setText($(info), 'Checking…');
+      const s = await window.stage.engines.status({ force: true }).catch(() => null);
+      if (s) onEnginesChanged(s); else renderEngines();
+      const e = s && s[k];
+      if (e && e.installed && (e.available || (k === 'codex' && !e.supported))) { closeMenus(); openUpdates(); }
+    };
     $('#btnCheckUpdate').addEventListener('click', async (e) => {
       e.stopPropagation();
+      if (!claudeUsesExtension()) { checkCli('claude', '#updateInfo'); return; }
       setText($('#updateInfo'), 'Checking…');
       const s = await window.stage.update.check();
       onUpdateStatus(s);
       if (s.available) { closeMenus(); openUpdates(); }
     });
+    $('#btnCheckCodex').addEventListener('click', (e) => { e.stopPropagation(); checkCli('codex', '#codexUpdateInfo'); });
     $('#btnCheckApp').addEventListener('click', async (e) => {
       e.stopPropagation();
       setText($('#appUpdateInfo'), 'Checking…');
@@ -6989,21 +7124,21 @@
   }
 
   // ───── Title-bar usage meter ────────────────────────────────────────────────────
-  // Rows come from usage.rs (5H, Week, then each per-model week such as Fable), pushed on every poll.
-  const UM = { state: null, codex: [] };
+  // Rows come from usage.rs (5H, Week, then each per-model week such as Fable), pushed on every poll, then
+  // Codex's from limits.rs (each window the plan has: 5H, Week, Month). An engine that is not signed in
+  // shows nothing; with neither signed in the meter is hidden.
+  const UM = { state: null, codex: [], codexAt: 0, codexReady: false, wantLimits: false, on: false };
+  const CODEX_USAGE_GAP_MS = 45 * 1000;
   function renderUsage(st) {
     if (st !== undefined) UM.state = st || null;
-    st = UM.state;
     const box = $('#usageMeter');
     if (!box) return;
-    const codex = (UM.codex || []).map((r) => ({ ...r, label: `Codex ${r.label}` }));
-    const rows = [...((st && st.rows) || []), ...codex];
-    if (codex.length && (!st || st.available === false)) st = { ok: true, rows, at: Date.now() };
-    if (!st || st.available === false || (!rows.length && !st.loading && !st.error)) { box.hidden = true; return; }
+    const m = ChatRules.meterRows(UM.state, UM.codex, engineReadiness());
+    if (m.hidden) { box.hidden = true; return; }
     box.hidden = false;
-    toggle(box, 'stale', !!st.error);
-    if (!rows.length) { box.replaceChildren(el('span', { class: 'muted', text: st.error ? 'Usage unavailable' : 'Usage …' })); return; }
-    box.replaceChildren(...rows.map((r) => {
+    toggle(box, 'stale', m.stale);
+    if (!m.rows.length) { box.replaceChildren(el('span', { class: 'muted', text: m.placeholder })); return; }
+    box.replaceChildren(...m.rows.map((r) => {
       const p = Math.round(r.pct);
       return el('div', { class: `um${p >= 90 ? ' hot' : p >= 70 ? ' warm' : ''}` },
         el('b', { text: r.label }),
@@ -7015,12 +7150,37 @@
   // Tooltip is built on hover so "updated … ago" is current.
   function usageTip() {
     const st = UM.state;
-    if (!st) return '';
-    const lines = [...(st.rows || []), ...(UM.codex || [])].map((r) => `${r.title}: ${Math.round(r.pct)}% used${r.resetsAt ? ` · resets ${new Date(r.resetsAt).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}`);
-    if (st.at) lines.push(`Updated ${fmtDur(Date.now() - st.at)} ago`);
-    if (st.error) lines.push(`Last refresh failed: ${st.error}`);
+    const ready = engineReadiness();
+    const m = ChatRules.meterRows(st, UM.codex, ready);
+    if (m.hidden) return '';
+    const lines = m.rows.map((r) => `${r.title}: ${Math.round(r.pct)}% used${r.resetsAt ? ` · resets ${new Date(r.resetsAt).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}`);
+    if (ready && ready.claude && st) {
+      if (st.at) lines.push(`Updated ${fmtDur(Date.now() - st.at)} ago`);
+      if (st.error) lines.push(`Last refresh failed: ${st.error}`);
+    }
     lines.push('Click for /usage');
     return lines.join('\n');
+  }
+  // Codex sign-in and plan usage, on the Claude poll's beat (every minute and on focus): a status read, whose
+  // answer (and engines' changed event) lands in onUsageEngines, which reads the rows once per refresh.
+  function codexRows(rows) { UM.codex = Array.isArray(rows) ? rows : []; renderUsage(); }
+  function refreshCodexUsage(force) {
+    if (!engineOn('codex')) return; // switched off: no status read, no limits read
+    if (!force && Date.now() - UM.codexAt < CODEX_USAGE_GAP_MS) return;
+    UM.codexAt = Date.now();
+    UM.wantLimits = true;
+    window.stage.engines.status().then(onUsageEngines).catch(() => {});
+  }
+  // Engine status known (a refresh, or Get started sign-in/out): rows only while Codex is signed in, read
+  // when a refresh asked for them or Codex has just become signed in.
+  function onUsageEngines(s) {
+    if (!UM.on || !s) return;
+    const codex = engineReady(s.codex, 'codex');
+    if (!codex) UM.codex = [];
+    else if (UM.wantLimits || !UM.codexReady) window.stage.codex.limits().then(codexRows).catch(() => {});
+    UM.wantLimits = false;
+    UM.codexReady = codex;
+    renderUsage();
   }
   function initUsage() {
     const box = $('#usageMeter');
@@ -7028,12 +7188,14 @@
     box.addEventListener('mouseenter', () => { box.title = usageTip(); });
     box.addEventListener('click', () => openPopup('usage'));
     box.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPopup('usage'); } });
-    window.stage.usage.onUpdate(renderUsage);
+    window.stage.usage.onUpdate((st) => { renderUsage(st); refreshCodexUsage(); });
     window.stage.usage.get().then(renderUsage).catch(() => {});
-    // Codex plan usage: pushed by a live Codex chat, read once at start when Codex is signed in.
-    const codexRows = (rows) => { UM.codex = Array.isArray(rows) ? rows : []; renderUsage(); };
+    // A live Codex chat also pushes fresh rows as it runs.
     window.stage.codex.onRateLimit((ev) => codexRows(ev && ev.rows));
-    window.stage.engines.status().then((s) => { if (s && engineReady(s.codex, 'codex')) window.stage.codex.limits().then(codexRows).catch(() => {}); }).catch(() => {});
+    UM.on = true;
+    refreshCodexUsage(true);
+    // Its own minute beat too, for when Claude's poll is slow or never answers (Claude signed out).
+    setInterval(() => refreshCodexUsage(), 60 * 1000);
   }
   // ─────────────────────────────────────────────────────────
 

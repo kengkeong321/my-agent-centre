@@ -6,6 +6,9 @@
 //!
 //! Events: 'update' (the state). The app calls nudge() on the chats' 'rate-limit' event, on their
 //! 'result' chat events and on live watcher 'agent' events, as the app wires it.
+//!
+//! With Claude switched off (set_enabled(false)) nothing polls: no timer, no focus or nudge poll, and no
+//! kept Claude process is started. Switching it back on starts the poller again.
 use crate::approvals::now_ms;
 use crate::claude::Chats;
 use crate::claude_stream::lock;
@@ -13,6 +16,7 @@ use cdt_core::{CallResult, Emitter};
 use futures_util::future::{BoxFuture, Shared};
 use futures_util::FutureExt;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::AbortHandle;
@@ -86,6 +90,7 @@ struct Inner {
     checked_at: Mutex<u64>,
     timer: Mutex<Option<AbortHandle>>,
     nudge_timer: Mutex<Option<AbortHandle>>,
+    enabled: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -115,6 +120,7 @@ impl Usage {
                 checked_at: Mutex::new(0),
                 timer: Mutex::new(None),
                 nudge_timer: Mutex::new(None),
+                enabled: AtomicBool::new(true),
             }),
         }
     }
@@ -123,8 +129,27 @@ impl Usage {
         lock(&self.inner.state).clone()
     }
 
-    /// Overlapping polls share one request.
+    pub fn enabled(&self) -> bool {
+        self.inner.enabled.load(Ordering::SeqCst)
+    }
+
+    /// The Claude engine switch. Off stops the timers and every later poll; on starts the poller again.
+    pub fn set_enabled(&self, on: bool) {
+        if self.inner.enabled.swap(on, Ordering::SeqCst) == on {
+            return;
+        }
+        if on {
+            self.start();
+        } else {
+            self.stop();
+        }
+    }
+
+    /// Overlapping polls share one request. With Claude off it returns the last state and asks nothing.
     pub async fn poll(&self) -> Value {
+        if !self.enabled() {
+            return self.get();
+        }
         let fut = {
             let mut busy = lock(&self.inner.busy);
             if let Some(b) = busy.as_ref() {
@@ -161,6 +186,10 @@ impl Usage {
     }
 
     pub fn start(&self) {
+        if !self.enabled() {
+            return;
+        }
+        self.stop();
         let me = self.clone();
         tokio::spawn(async move { me.poll().await });
         let me = self.clone();
@@ -176,7 +205,7 @@ impl Usage {
     }
 
     pub fn on_focus(&self) {
-        if now_ms().saturating_sub(*lock(&self.inner.checked_at)) > FOCUS_RECHECK_MS {
+        if self.enabled() && now_ms().saturating_sub(*lock(&self.inner.checked_at)) > FOCUS_RECHECK_MS {
             let me = self.clone();
             tokio::spawn(async move { me.poll().await });
         }
@@ -185,6 +214,9 @@ impl Usage {
     /// Something used the plan (a turn ended, limits moved, a session wrote a transcript line). Triggers
     /// in a row make one poll, and polls stay at least MIN_GAP_MS apart while sessions are busy.
     pub fn nudge(&self) {
+        if !self.enabled() {
+            return;
+        }
         let mut nt = lock(&self.inner.nudge_timer);
         if nt.is_some() {
             return;
@@ -313,5 +345,32 @@ mod tests {
         assert_eq!(b, c);
         u.poll().await;
         assert_eq!(*lock(&n), 2, "a poll after the shared one finished asks again");
+    }
+
+    #[tokio::test]
+    async fn with_claude_off_nothing_polls() {
+        let n = Arc::new(Mutex::new(0));
+        let n2 = n.clone();
+        let u = Usage::with_control(
+            Recorder::new(),
+            Arc::new(move |_| {
+                *lock(&n2) += 1;
+                async { json!({ "ok": true, "data": {} }) }.boxed()
+            }),
+        );
+        u.set_enabled(false);
+        u.poll().await;
+        u.nudge();
+        u.on_focus();
+        u.start();
+        assert!(lock(&u.inner.nudge_timer).is_none(), "no nudge is queued");
+        assert!(lock(&u.inner.timer).is_none(), "no poll timer runs");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(*lock(&n), 0);
+        u.set_enabled(true);
+        assert!(lock(&u.inner.timer).is_some(), "switching on starts the poller");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(*lock(&n), 1, "and polls at once");
+        u.stop();
     }
 }

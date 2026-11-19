@@ -34,6 +34,11 @@ watch what each one is doing, live, chat with a session from the app, and browse
   and runs its own sign-in in a terminal tab. The **Main engine** choice there is the engine new chats use;
   the engine pill in the composer switches a new chat to the other one. Codex sessions appear in the
   sessions list, the activity pane and the office beside Claude's.
+- **Switch an engine off.** Settings → Use Claude Code / Use Codex, or the switch on each engine card. An
+  engine that is off leaves the composer, the usage meter, the update rows and cards, and the Main engine
+  choice. The app stops checking its status and updates, and stops polling its usage. New chats use the
+  other engine, and the two engines cannot call each other. Its old sessions stay in the list and still
+  continue. One engine always stays on. The choice is saved in `engines.json` in the app's data folder.
 - **Claude and Codex call each other.** A Claude chat has the tool `ask_codex`, a Codex chat `ask_claude`.
   The engine you chat with decides when to call the other. Only it sees what you type: the other engine
   sees just the prompt written in the call, plus the files in the same folder. It answers with an id, so
@@ -85,7 +90,10 @@ To build your own installer: `cargo tauri build --bundles nsis` in `src-tauri` w
 - Claude Code, OpenAI Codex, or both. Get started installs them if they are missing. VS Code is not needed.
 
 Sign-in is each command line's own: `claude auth login` (a Claude account) and `codex login` (a ChatGPT
-account). The app stores no login and no API key. It reads the session logs Claude Code writes under
+account). The app stores no login and no API key. Each engine card shows the signed-in email and plan,
+read from `claude auth status` and from the claims in Codex's `auth.json` (no token leaves the file).
+**Sign out** asks first, runs `claude auth logout` or `codex logout`, and closes that engine's open
+chats. It signs out every session of that engine on the PC. It reads the session logs Claude Code writes under
 `%USERPROFILE%\.claude\projects`, and Codex threads through `codex app-server`. Sessions from the last 12
 hours appear automatically; Codex sessions started outside the app refresh every 5 to 30 seconds.
 
