@@ -1,14 +1,14 @@
-# A manual run (Actions -> Release (Tauri) -> Run workflow, or `gh workflow run release-tauri.yml`) builds the
-# Tauri (Rust) build of Claude Dev Tool and publishes it as a GitHub release in the public
-# kengkeong321/my-agent-centre-releases repo. Installed copies read that repo's update feed (latest.json, read
-# by tauri-plugin-updater in src-tauri/src/selfupdate.rs), download the new setup and install it on restart.
-# A push to main does not release: try the build first, then run this workflow by hand.
+# Every push to main builds the Tauri (Rust) build of Claude Dev Tool and publishes it as a GitHub release
+# in the public kengkeong321/my-agent-centre-releases repo. Installed copies read that repo's update feed
+# (latest.json, read by tauri-plugin-updater in src-tauri/src/selfupdate.rs), download the new setup and
+# install it on restart.
 #
 # Jobs: js-test, rust-test and build run side by side; publish waits for all three, so a failing test still
-# stops the release. The whole run sits in one concurrency group, so runs release one after another and
-# every run gets its own version.
+# stops the release. The whole run sits in one concurrency group, so pushes release one after another and
+# every push gets its own version.
 #
-# With publish switched off, a run only uploads the installer as a workflow artifact.
+# A manual run (workflow_dispatch) publishes too, unless publish is switched off: then it only uploads the
+# installer as a workflow artifact.
 #
 # Version: major.minor come from src-tauri/tauri.conf.json (edit by hand for a big release); the patch is
 # the next free one for that major.minor in the releases repo. Nothing is committed back.
@@ -21,6 +21,9 @@
 name: Release (Tauri)
 
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
     inputs:
       publish:
@@ -196,7 +199,7 @@ jobs:
 
   publish:
     needs: [js-test, rust-test, build]
-    if: ${{ inputs.publish }}
+    if: ${{ github.event_name == 'push' || inputs.publish }}
     runs-on: ubuntu-latest
     environment: release
     steps:
