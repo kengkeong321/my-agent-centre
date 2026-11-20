@@ -1,5 +1,5 @@
 # The app crate (windows, IPC table, event hub) plus one library crate per group of main-process
-# modules. Each library builds and tests on its own: `cargo test -p cdt-git`.
+# modules. Each library builds and tests on its own: `cargo test -p dt-git`.
 [workspace]
 members = ["crates/*"]
 resolver = "2"
@@ -10,13 +10,13 @@ edition = "2021"
 publish = false
 
 [workspace.dependencies]
-cdt-core = { path = "crates/cdt-core" }
-cdt-logic = { path = "crates/cdt-logic" }
-cdt-git = { path = "crates/cdt-git" }
-cdt-fs = { path = "crates/cdt-fs" }
-cdt-proc = { path = "crates/cdt-proc" }
-cdt-claude = { path = "crates/cdt-claude" }
-cdt-codex = { path = "crates/cdt-codex" }
+dt-core = { path = "crates/dt-core" }
+dt-logic = { path = "crates/dt-logic" }
+dt-git = { path = "crates/dt-git" }
+dt-fs = { path = "crates/dt-fs" }
+dt-proc = { path = "crates/dt-proc" }
+dt-claude = { path = "crates/dt-claude" }
+dt-codex = { path = "crates/dt-codex" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["process", "io-util", "rt-multi-thread", "macros", "sync", "time", "fs", "net"] }
@@ -43,7 +43,7 @@ futures-util = "0.3"
 uuid = { version = "1", features = ["v4"] }
 
 [package]
-name = "claude-dev-tool"
+name = "dev-tool"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -51,7 +51,7 @@ description = "Watch Claude agents as animated characters and follow what each o
 authors = ["kengkeong321"]
 
 [[bin]]
-name = "claude-dev-tool"
+name = "dev-tool"
 path = "src/main.rs"
 
 [build-dependencies]
@@ -65,13 +65,13 @@ tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
-cdt-core.workspace = true
-cdt-logic.workspace = true
-cdt-git.workspace = true
-cdt-fs.workspace = true
-cdt-proc.workspace = true
-cdt-claude.workspace = true
-cdt-codex.workspace = true
+dt-core.workspace = true
+dt-logic.workspace = true
+dt-git.workspace = true
+dt-fs.workspace = true
+dt-proc.workspace = true
+dt-claude.workspace = true
+dt-codex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

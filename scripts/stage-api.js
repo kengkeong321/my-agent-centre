@@ -153,7 +153,7 @@ window.stage = {
     restart: call('app-update:restart'),
     onStatus: on('app-update:status'),
   },
-  // Codex chats (cdt-codex): the same chat:event stream and permission cards as Claude chats.
+  // Codex chats (dt-codex): the same chat:event stream and permission cards as Claude chats.
   codex: {
     send: call('codex:send'),
     interrupt: call('codex:interrupt'),

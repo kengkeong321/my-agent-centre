@@ -467,124 +467,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cdt-claude"
-version = "3.0.0"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "cdt-core",
- "cdt-logic",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rand 0.9.5",
- "regex",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "cdt-codex"
-version = "3.0.0"
-dependencies = [
- "bytes",
- "cdt-claude",
- "cdt-core",
- "chrono",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rand 0.9.5",
- "reqwest 0.12.28",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "cdt-core"
-version = "3.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "cdt-fs"
-version = "3.0.0"
-dependencies = [
- "base64 0.22.1",
- "cdt-core",
- "cdt-git",
- "cdt-logic",
- "chrono",
- "dunce",
- "futures-util",
- "notify",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "trash",
- "uuid",
-]
-
-[[package]]
-name = "cdt-git"
-version = "3.0.0"
-dependencies = [
- "base64 0.22.1",
- "cdt-core",
- "chrono",
- "dunce",
- "futures-util",
- "regex",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha1",
- "tempfile",
- "tokio",
- "trash",
-]
-
-[[package]]
-name = "cdt-logic"
-version = "3.0.0"
-dependencies = [
- "cdt-core",
- "chrono",
- "fancy-regex",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "cdt-proc"
-version = "3.0.0"
-dependencies = [
- "base64 0.22.1",
- "cdt-core",
- "portable-pty",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "cesu8"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -650,34 +532,6 @@ dependencies = [
  "num-traits",
  "serde",
  "windows-link",
-]
-
-[[package]]
-name = "claude-dev-tool"
-version = "3.0.0"
-dependencies = [
- "base64 0.22.1",
- "cdt-claude",
- "cdt-codex",
- "cdt-core",
- "cdt-fs",
- "cdt-git",
- "cdt-logic",
- "cdt-proc",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-dialog",
- "tauri-plugin-notification",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
- "tauri-winrt-notification",
- "tokio",
- "webview2-com",
- "windows",
 ]
 
 [[package]]
@@ -957,6 +811,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "dev-tool"
+version = "3.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "dt-claude",
+ "dt-codex",
+ "dt-core",
+ "dt-fs",
+ "dt-git",
+ "dt-logic",
+ "dt-proc",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-dialog",
+ "tauri-plugin-notification",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "tauri-winrt-notification",
+ "tokio",
+ "webview2-com",
+ "windows",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1061,6 +943,124 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "dt-claude"
+version = "3.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "dt-core",
+ "dt-logic",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rand 0.9.5",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "dt-codex"
+version = "3.0.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "dt-claude",
+ "dt-core",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "dt-core"
+version = "3.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "dt-fs"
+version = "3.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "dt-core",
+ "dt-git",
+ "dt-logic",
+ "dunce",
+ "futures-util",
+ "notify",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "trash",
+ "uuid",
+]
+
+[[package]]
+name = "dt-git"
+version = "3.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "dt-core",
+ "dunce",
+ "futures-util",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "tokio",
+ "trash",
+]
+
+[[package]]
+name = "dt-logic"
+version = "3.0.0"
+dependencies = [
+ "chrono",
+ "dt-core",
+ "fancy-regex",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "dt-proc"
+version = "3.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "dt-core",
+ "portable-pty",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -9,7 +9,7 @@
 //   cfg   — config.json as the page has it (cfg.ui, cfg.states)
 //   asks  — the prompts this app holds: a Map reqId -> ask (C.asks) or an array of asks; chat prompts
 //           and bridged ones (p.bridge) count alike
-//   marks — inactive marks, session key -> lastTs when marked (localStorage cas.inactiveSessions); may
+//   marks — inactive marks, session key -> lastTs when marked (localStorage dt.inactiveSessions); may
 //           be a getter, it is read only when a session would otherwise draw as live
 //   now   — the timestamp the rules measure quiet time against
 (function (root, factory) {

@@ -103,7 +103,7 @@
 
   // ───── Streamed replies ────────────────────────────────────────────────────
   // st: sessionId -> [{ id, final, at, blocks: Map(index -> block) }], one entry per message being streamed
-  // (claude.rs with includePartialMessages, cdt-codex chats.rs). block: { kind: 'text' | 'thinking' | 'tool',
+  // (claude.rs with includePartialMessages, dt-codex chats.rs). block: { kind: 'text' | 'thinking' | 'tool',
   // text, at: when it started, end: when the next block or the message end stopped it, toolName, toolId }.
   // A streamed block shows until the transcript has the finished block.
   const STREAM_KINDS = new Set(['text', 'thinking', 'tool']);

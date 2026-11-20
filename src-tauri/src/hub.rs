@@ -35,9 +35,9 @@ impl Hub {
         let mut out = ev.clone();
         let Some(project) = ev["project"].as_str().filter(|p| !p.is_empty()) else { return out };
         let root = {
-            let key = cdt_core::paths::norm(project);
+            let key = dt_core::paths::norm(project);
             let mut i = self.inner.lock().unwrap();
-            i.roots.entry(key).or_insert_with(|| cdt_core::paths::git_root(project)).clone()
+            i.roots.entry(key).or_insert_with(|| dt_core::paths::git_root(project)).clone()
         };
         if let (Some(r), Some(o)) = (root, out.as_object_mut()) {
             o.insert("root".into(), Value::String(r));
@@ -50,8 +50,8 @@ impl Hub {
         let kind = ev["kind"].as_str().unwrap_or("");
         if kind == "agent" || kind == "session" {
             // Merged by the page's own rules (SessionModel.mergeSessionFacts); the hub's dormant rule is in hubSession.
-            let sk = cdt_logic::session_model::session_key(ev);
-            let merged = cdt_logic::session_model::hub_session(i.sessions.get(&sk), ev);
+            let sk = dt_logic::session_model::session_key(ev);
+            let merged = dt_logic::session_model::hub_session(i.sessions.get(&sk), ev);
             i.sessions.insert(sk.clone(), merged);
             if kind == "agent" {
                 // Only the latest event per agent is kept, so its prompt (sent once) rides along for a reloaded window.

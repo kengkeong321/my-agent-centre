@@ -2,7 +2,7 @@
 
 ## Status (2026-11-20, branch live-running-row)
 Tasks 1-6 are done. Verified with npm test, cargo test --workspace and a headless mocked-event check
-(Temp/cdt-pw2/liverow_smoke.py; 6 phases, 0 page errors). Not done yet: a live app run, which waits for "build".
+(Temp/dt-pw2/liverow_smoke.py; 6 phases, 0 page errors). Not done yet: a live app run, which waits for "build".
 Task 1 answers:
 - The execution phase already showed: a running transcript row with a spinner. The gaps were the input phase
   and an empty thinking start.
@@ -12,7 +12,7 @@ Task 1 answers:
 
 ## Task 1: Confirm the gaps
 **Description:** Confirm each silent phase before building. Use a headless page check with mocked
-events (CAS_SCREENSHOT / CAS_SCRIPT). For Codex, read the app-server protocol schema first
+events (DT_SCREENSHOT / DT_SCRIPT). For Codex, read the app-server protocol schema first
 (`codex app-server generate-json-schema` or the bundled types). A live Codex turn is a fallback only,
 because it spends the account's limited quota.
 
@@ -58,10 +58,10 @@ thinking block on `content_block_start` even when its text is empty.
 - [ ] An empty thinking start emits a `thinking` delta with empty text.
 
 **Verification:**
-- [ ] Tests pass: `cargo test -p cdt-claude`
+- [ ] Tests pass: `cargo test -p dt-claude`
 
 **Dependencies:** None (parallel with Task 2)
-**Files likely touched:** `src-tauri/crates/cdt-claude/src/claude.rs`
+**Files likely touched:** `src-tauri/crates/dt-claude/src/claude.rs`
 **Estimated scope:** XS
 
 ## Task 4: Live tool row and elapsed timer
@@ -86,7 +86,7 @@ it cannot keep counting while a tool runs below it. The existing 1 s `tick` upda
 **Estimated scope:** M
 
 ## Checkpoint: After Tasks 1-4
-- [ ] `npm test` and `cargo test -p cdt-claude` pass
+- [ ] `npm test` and `cargo test -p dt-claude` pass
 - [ ] `cargo check` passes
 - [ ] Review with the user before Tasks 5-6
 
@@ -120,15 +120,15 @@ and `transcript_view` uses that time for items it knows. Separately, if Task 1 s
 - [ ] The row becomes the normal tool card when the item completes.
 
 **Verification:**
-- [ ] Tests pass: `cargo test -p cdt-codex`
+- [ ] Tests pass: `cargo test -p dt-codex`
 - [ ] Manual check: headless screenshot with mocked Codex events
 
 **Dependencies:** Task 1, Task 2
-**Files likely touched:** `src-tauri/crates/cdt-codex/src/chats.rs`, `src-tauri/crates/cdt-codex/src/history.rs`
+**Files likely touched:** `src-tauri/crates/dt-codex/src/chats.rs`, `src-tauri/crates/dt-codex/src/history.rs`
 **Estimated scope:** S
 
 ## Checkpoint: Complete
-- [ ] `npm test`, `cargo test -p cdt-claude -p cdt-codex`, `cargo check` pass
+- [ ] `npm test`, `cargo test -p dt-claude -p dt-codex`, `cargo check` pass
 - [ ] Headless smoke: all window kinds, 0 page errors
 - [ ] Live app run only after the user says "build"
 - [ ] No commit until the user asks

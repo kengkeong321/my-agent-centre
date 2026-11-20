@@ -72,7 +72,7 @@
   // ───── File paths (pathOf) ────────────────────────────────────────────────────
   // pathOf is synchronous, and only the native side knows a File's disk path. So a drop, a paste
   // or a file picker's change is held back in the capture phase, its files go to Rust
-  // (postMessageWithAdditionalObjects; src-tauri/src/filepaths.rs answers with "cdt:file-paths"), and the
+  // (postMessageWithAdditionalObjects; src-tauri/src/filepaths.rs answers with "dt:file-paths"), and the
   // event is dispatched again once the paths are known. '' for data with no file (a clipboard screenshot).
   const filePath = new WeakMap();
   const fileKey = (f) => `${f.name}|${f.size}|${f.lastModified}|${f.type}`;
@@ -80,7 +80,7 @@
   const replaying = new WeakSet();
   let seq = 0;
   const waiting = new Map();
-  ipc.on('cdt:file-paths', (_e, p) => {
+  ipc.on('dt:file-paths', (_e, p) => {
     const done = waiting.get(p.id);
     if (done) { waiting.delete(p.id); done(p.paths || []); }
   });
@@ -91,7 +91,7 @@
     return new Promise((resolve) => {
       const timer = setTimeout(() => { waiting.delete(id); resolve([]); }, 3000);
       waiting.set(id, (paths) => { clearTimeout(timer); resolve(paths); });
-      try { wv.postMessageWithAdditionalObjects(`cdt-file-paths:${id}`, files); } catch (_) { clearTimeout(timer); waiting.delete(id); resolve([]); }
+      try { wv.postMessageWithAdditionalObjects(`dt-file-paths:${id}`, files); } catch (_) { clearTimeout(timer); waiting.delete(id); resolve([]); }
     }).then((paths) => {
       files.forEach((f, i) => { const p = paths[i] || ''; filePath.set(f, p); pathByKey.set(fileKey(f), p); });
     });
@@ -146,12 +146,12 @@
   if (KIND === 'main') {
     const CAPTION_W = 138;
     const css = `
-      .cdt-caption { position: fixed; top: 0; right: 0; height: 32px; display: flex; z-index: 2147483647; background: #181818; -webkit-app-region: no-drag; }
-      .cdt-caption button { width: 46px; height: 32px; border: 0; margin: 0; padding: 0; background: transparent; color: #cccccc; display: grid; place-items: center; cursor: default; outline: none; }
-      .cdt-caption button:hover { background: rgba(255,255,255,0.08); }
-      .cdt-caption button:active { background: rgba(255,255,255,0.14); }
-      .cdt-caption button.close:hover { background: #c42b1c; color: #fff; }
-      .cdt-caption svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; shape-rendering: crispEdges; }
+      .dt-caption { position: fixed; top: 0; right: 0; height: 32px; display: flex; z-index: 2147483647; background: #181818; -webkit-app-region: no-drag; }
+      .dt-caption button { width: 46px; height: 32px; border: 0; margin: 0; padding: 0; background: transparent; color: #cccccc; display: grid; place-items: center; cursor: default; outline: none; }
+      .dt-caption button:hover { background: rgba(255,255,255,0.08); }
+      .dt-caption button:active { background: rgba(255,255,255,0.14); }
+      .dt-caption button.close:hover { background: #c42b1c; color: #fff; }
+      .dt-caption svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; shape-rendering: crispEdges; }
       .titlebar { padding-right: ${CAPTION_W + 8}px !important; }`;
     const ICON = {
       min: '<svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg>',
@@ -164,7 +164,7 @@
       style.textContent = css;
       document.head.append(style);
       const bar = document.createElement('div');
-      bar.className = 'cdt-caption';
+      bar.className = 'dt-caption';
       const btn = (cls, title, html, fn) => {
         const b = document.createElement('button');
         b.className = cls; b.title = title; b.tabIndex = -1; b.innerHTML = html;

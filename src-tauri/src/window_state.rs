@@ -147,13 +147,13 @@ mod tests {
         assert!(parse("{not json").is_empty());
         assert!(parse(r#"{"v":99,"windows":[{"kind":"main","width":1,"height":1}]}"#).is_empty());
         assert!(parse(r#"{"v":1,"windows":[{"kind":"agents","width":1,"height":1}]}"#).is_empty());
-        let dir = std::env::temp_dir().join(format!("cdt-ws-missing-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dt-ws-missing-{}", std::process::id()));
         assert!(read(&dir).is_empty());
     }
 
     #[test]
     fn writes_atomically_and_never_empties_the_file() {
-        let dir = std::env::temp_dir().join(format!("cdt-ws-write-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dt-ws-write-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let list = vec![entry("main", Some("C:\\a")), entry("folder", Some("C:\\b"))];
         write(&dir, &list).unwrap();

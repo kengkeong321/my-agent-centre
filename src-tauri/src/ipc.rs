@@ -94,24 +94,24 @@ pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Valu
         }
         // ─────────────────────────────────────────────────────────
 
-        // ───── Files and folders (cdt-fs) ────────────────────────────────────────────────────
+        // ───── Files and folders (dt-fs) ────────────────────────────────────────────────────
         "transcript" => app.watcher.call(&ch, &args, &from).await,
         c if c.starts_with("folders:") => app.folders.call(c, &args, &from).await,
         c if c.starts_with("explorer:") => app.explorer.call(c, &args, &from).await,
         c if c.starts_with("search:") => app.search.call(c, &args, &from).await,
         "attach:image" => app.attachments.call(&ch, &args, &from).await.map(bytes_out),
         c if c.starts_with("attach:") => app.attachments.call(c, &args, &from).await,
-        "agents:defined" => cdt_fs::defined_agents::call(&ch, &args, &from).await,
+        "agents:defined" => dt_fs::defined_agents::call(&ch, &args, &from).await,
         "notify:prefs" => app.notify.call(&ch, &args, &from).await,
         // ─────────────────────────────────────────────────────────
 
-        // ───── GitHub tab (cdt-git) ────────────────────────────────────────────────────
+        // ───── GitHub tab (dt-git) ────────────────────────────────────────────────────
         "git:avatars" => app.avatars.call(&ch, &args, &from).await,
         c if c.starts_with("git:") => app.git.call(c, &args, &from).await,
         c if c.starts_with("github:") => app.github.call(c, &args, &from).await,
         // ─────────────────────────────────────────────────────────
 
-        // ───── Chats, approvals, meters, updaters (cdt-claude) ────────────────────────────────────────────────────
+        // ───── Chats, approvals, meters, updaters (dt-claude) ────────────────────────────────────────────────────
         c if c.starts_with("chat:queue") => app.send_queue.call(c, &args, &from).await,
         c if c.starts_with("chat:") => app.chats.call(c, &args, &from).await,
         c if c.starts_with("bridge:") => app.bridge.call(c, &args, &from).await,
@@ -148,17 +148,17 @@ pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Valu
         "vscode:session" => {
             let folders = Arc::clone(&app.folders);
             let shell = crate::host::Shell(window.app_handle().clone());
-            let open: cdt_claude::vscode::OpenExternal = Arc::new(move |url: String| {
-                let r = cdt_fs::Shell::open_external(&shell, &url);
+            let open: dt_claude::vscode::OpenExternal = Arc::new(move |url: String| {
+                let r = dt_fs::Shell::open_external(&shell, &url);
                 Box::pin(async move { r })
             });
-            Ok(cdt_claude::vscode::open_session(&a0, |p| folders.validate(p), open, 1500).await)
+            Ok(dt_claude::vscode::open_session(&a0, |p| folders.validate(p), open, 1500).await)
         }
         // Tab-strip button with no file or VS Code session: open the folder in VS Code, or just VS Code.
         "vscode:open" => {
             let v = if truthy(&a0) { Some(app.folders.validate(&a0)) } else { None };
-            let url = cdt_claude::vscode::folder_url(v.as_ref());
-            Ok(match cdt_fs::Shell::open_external(&crate::host::Shell(window.app_handle().clone()), &url) {
+            let url = dt_claude::vscode::folder_url(v.as_ref());
+            Ok(match dt_fs::Shell::open_external(&crate::host::Shell(window.app_handle().clone()), &url) {
                 Ok(()) => json!({ "ok": true }),
                 Err(e) => json!({ "ok": false, "error": format!("Could not open VS Code: {e}") }),
             })
@@ -166,7 +166,7 @@ pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Valu
         c if c.starts_with("vscode:") => app.vscode.call(c, &args, &from).await,
         // ─────────────────────────────────────────────────────────
 
-        // ───── Processes (cdt-proc) ────────────────────────────────────────────────────
+        // ───── Processes (dt-proc) ────────────────────────────────────────────────────
         // A focused terminal's shell gets Ctrl+W / Ctrl+T / Ctrl+1…9: the page's shim keeps that state.
         "term:focus" => Ok(Value::Null),
         c if c.starts_with("term:") => app.terminals.call(c, &args, &from).await,

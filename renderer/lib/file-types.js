@@ -2,7 +2,7 @@
 // format. Pure strings (no fs, no path module), so the same file serves the page (a classic <script> that
 // sets window.FileTypes) and the tests (require, module.exports).
 //
-// The Rust claude module (cdt-claude) keeps INLINE_IMAGE apart on purpose: it is the set the Claude API accepts inline, not a
+// The Rust claude module (dt-claude) keeps INLINE_IMAGE apart on purpose: it is the set the Claude API accepts inline, not a
 // file-type rule.
 (function (root, factory) {
   const api = factory();

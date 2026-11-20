@@ -8,7 +8,7 @@ use tauri::AppHandle;
 // ───── shell ────────────────────────────────────────────────────
 pub struct Shell(pub AppHandle);
 
-impl cdt_fs::Shell for Shell {
+impl dt_fs::Shell for Shell {
     fn open_path(&self, path: &str) {
         use tauri_plugin_opener::OpenerExt;
         let _ = self.0.opener().open_path(path, None::<&str>);
@@ -26,7 +26,7 @@ impl cdt_fs::Shell for Shell {
 
 // ───── Folder dialog ────────────────────────────────────────────────────
 // The folder picker: 'Choose a project folder to watch', openDirectory, parented to the asking window.
-pub fn picker(app: AppHandle) -> cdt_fs::PickFn {
+pub fn picker(app: AppHandle) -> dt_fs::PickFn {
     Arc::new(move |label: String, default: Option<String>| {
         let app = app.clone();
         Box::pin(async move {
@@ -58,9 +58,9 @@ pub struct Toasts {
     pub app: Weak<crate::app::App>,
 }
 
-const APP_ID: &str = "com.bantu2u.claude-dev-tool";
+const APP_ID: &str = "com.bantu2u.dev-tool";
 
-impl cdt_proc::notify::Notifier for Toasts {
+impl dt_proc::notify::Notifier for Toasts {
     fn config(&self) -> Value {
         self.app.upgrade().map(|a| a.config.lock().unwrap().config["notify"].clone()).unwrap_or(Value::Null)
     }
@@ -73,13 +73,13 @@ impl cdt_proc::notify::Notifier for Toasts {
     fn is_visible_and_focused(&self, label: &str) -> bool {
         self.windows.get(label).map_or(false, |w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
     }
-    fn show_toast(&self, toast: cdt_proc::notify::Toast) {
+    fn show_toast(&self, toast: dt_proc::notify::Toast) {
         let id = if cfg!(debug_assertions) { tauri_winrt_notification::Toast::POWERSHELL_APP_ID } else { APP_ID };
         let host = Toasts { windows: Arc::clone(&self.windows), app: self.app.clone() };
         let handle = self.windows.app_handle().clone();
         let mut lines = toast.body.splitn(2, '\n');
         let (l1, l2) = (lines.next().unwrap_or("").to_string(), lines.next().unwrap_or("").to_string());
-        let icon = std::env::temp_dir().join("cdt-toast-icon.png");
+        let icon = std::env::temp_dir().join("dt-toast-icon.png");
         if !icon.exists() {
             let _ = std::fs::write(&icon, include_bytes!("../icons/128x128.png"));
         }

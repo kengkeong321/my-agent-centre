@@ -9,14 +9,14 @@ What protects this app, what is known to be open, and which audit findings were 
 1. Add required reviewers to the `release` environment in the repository settings. Until then the environment approves nothing.
 2. Buy a code-signing certificate and sign the installer (`bundle.windows.certificateThumbprint` or `signCommand` in `src-tauri/tauri.conf.json`), so Windows SmartScreen shows a publisher.
 
-**A hostile repository can still run code through git in two ways.** The git module (`src-tauri/crates/cdt-git/src/git.rs`) overrides `core.fsmonitor`, `diff.external` and textconv, because those run on their own when a folder opens. These are not overridden:
+**A hostile repository can still run code through git in two ways.** The git module (`src-tauri/crates/dt-git/src/git.rs`) overrides `core.fsmonitor`, `diff.external` and textconv, because those run on their own when a folder opens. These are not overridden:
 
 - `filter.<name>.clean` runs on `git status` when `.gitattributes` names the filter. git has no setting that turns off every filter.
 - `core.sshCommand`, `core.gitProxy` and hooks run on fetch, push, commit and similar actions. These start from a user action, and users rely on their own hooks.
 
 Treat a downloaded folder with a `.git` directory as untrusted until you read its `.git/config`.
 
-**Plan-mode reads are a judgment call.** The read-only rule (`src-tauri/crates/cdt-logic/src/readonly.rs`) allows some calls with no permission card:
+**Plan-mode reads are a judgment call.** The read-only rule (`src-tauri/crates/dt-logic/src/readonly.rs`) allows some calls with no permission card:
 
 - It trusts an MCP tool's name, which its server chooses.
 - `WebFetch` is allowed, so an injected agent can send what it has read to a URL.

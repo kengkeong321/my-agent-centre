@@ -57,7 +57,7 @@ pub struct Windows {
     pub on_focus: OnceLock<Hook>,
     /// config.ui.minimizeToTray, read on close.
     pub minimize_to_tray: OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
-    /// CAS_SCREENSHOT: which window kind is captured (devshot.rs).
+    /// DT_SCREENSHOT: which window kind is captured (devshot.rs).
     shot_kind: Option<String>,
     /// A window closed (label): its terminals and Flutter tracking go with it.
     pub on_closed: OnceLock<Arc<dyn Fn(&str) + Send + Sync>>,
@@ -157,7 +157,7 @@ impl Windows {
             }
             match (folder, proj.get(w.label())) {
                 (None, p) => p.map_or(true, |s| s.is_empty()),
-                (Some(f), Some(p)) => cdt_core::paths::same(p, f),
+                (Some(f), Some(p)) => dt_core::paths::same(p, f),
                 (Some(_), None) => false,
             }
         })
@@ -167,7 +167,7 @@ impl Windows {
         let project = project.filter(|p| !p.is_empty());
         project
             .and_then(|p| self.window_on(Some(p), None))
-            .or_else(|| project.and_then(cdt_core::paths::git_root).and_then(|r| self.window_on(Some(&r), None)))
+            .or_else(|| project.and_then(dt_core::paths::git_root).and_then(|r| self.window_on(Some(&r), None)))
             .or_else(|| self.window_on(None, None))
     }
     pub fn bring_up(w: &WebviewWindow) {
@@ -626,7 +626,7 @@ impl Windows {
         let ok = v["ok"].as_bool().unwrap_or(false);
         // A session in a subfolder of a git repo belongs to the repo root's window (SessionModel.inProject).
         let path = v["path"].as_str().map(str::to_string);
-        let root = path.as_deref().and_then(cdt_core::paths::git_root);
+        let root = path.as_deref().and_then(dt_core::paths::git_root);
         let w = (if ok { self.window_on(path.as_deref(), None) } else { None })
             .or_else(|| if ok { root.as_deref().and_then(|r| self.window_on(Some(r), None)) } else { None })
             .or_else(|| self.window_on(None, None))

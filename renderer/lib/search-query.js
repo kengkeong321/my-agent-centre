@@ -1,7 +1,7 @@
 // Search query logic for the Search side view (Ctrl+Shift+F): the regular expression a query builds,
 // the include / exclude glob filters, finding matches in a file's text and replacing them. Pure logic,
 // so the same file serves the page (a classic <script> that sets window.SearchQuery) and the tests
-// (require, module.exports). The Rust side ports the same logic (cdt-logic search_query.rs).
+// (require, module.exports). The Rust side ports the same logic (dt-logic search_query.rs).
 (function (root, factory) {
   if (typeof module === 'object' && module && module.exports) module.exports = factory();
   else root.SearchQuery = factory();

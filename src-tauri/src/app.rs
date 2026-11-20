@@ -14,7 +14,7 @@ pub struct PageSink {
     windows: Arc<Windows>,
     map: fn(&str) -> Option<&'static str>,
 }
-impl cdt_core::Emit for PageSink {
+impl dt_core::Emit for PageSink {
     fn emit(&self, event: &str, payload: Value) {
         if let Some(ch) = (self.map)(event) {
             self.windows.broadcast(ch, payload);
@@ -26,7 +26,7 @@ impl cdt_core::Emit for PageSink {
         }
     }
 }
-pub fn sink(windows: &Arc<Windows>, map: fn(&str) -> Option<&'static str>) -> cdt_core::Emitter {
+pub fn sink(windows: &Arc<Windows>, map: fn(&str) -> Option<&'static str>) -> dt_core::Emitter {
     Arc::new(PageSink { windows: Arc::clone(windows), map })
 }
 // ─────────────────────────────────────────────────────────
@@ -38,29 +38,29 @@ pub struct App {
     pub config: Mutex<crate::config::Loaded>,
     pub hub: crate::hub::Hub,
     pub self_update: Arc<crate::selfupdate::SelfUpdate>,
-    pub terminals: cdt_proc::terminal::Terminals,
-    pub flutter: cdt_proc::flutter::Flutter,
-    pub mirror: cdt_proc::mirror::Mirror,
-    pub notify: cdt_proc::notify::Notifications,
-    pub watcher: Arc<cdt_fs::watcher::Watcher>,
-    pub folders: Arc<cdt_fs::folders::Folders>,
-    pub explorer: cdt_fs::explorer::ExplorerHub,
-    pub search: cdt_fs::search::SearchHub,
-    pub attachments: cdt_fs::attachments::Attachments,
-    pub git: Arc<cdt_git::Git>,
-    pub avatars: cdt_git::Avatars,
-    pub github: cdt_git::GithubRepos,
-    pub chats: cdt_claude::claude::Chats,
-    pub send_queue: cdt_fs::send_queue::SendQueue,
-    pub bridge: cdt_claude::bridge::Bridge,
-    pub usage: cdt_claude::usage::Usage,
-    pub updates: cdt_claude::updates::Updates,
-    pub vscode: cdt_claude::vscode::VsCode,
-    pub engines: cdt_claude::engines::Engines,
-    pub codex: cdt_codex::CodexChats,
-    pub codex_history: cdt_codex::CodexHistory,
-    pub peer: cdt_codex::Peer,
-    pub mcp_live: cdt_proc::mcp_live::McpLive,
+    pub terminals: dt_proc::terminal::Terminals,
+    pub flutter: dt_proc::flutter::Flutter,
+    pub mirror: dt_proc::mirror::Mirror,
+    pub notify: dt_proc::notify::Notifications,
+    pub watcher: Arc<dt_fs::watcher::Watcher>,
+    pub folders: Arc<dt_fs::folders::Folders>,
+    pub explorer: dt_fs::explorer::ExplorerHub,
+    pub search: dt_fs::search::SearchHub,
+    pub attachments: dt_fs::attachments::Attachments,
+    pub git: Arc<dt_git::Git>,
+    pub avatars: dt_git::Avatars,
+    pub github: dt_git::GithubRepos,
+    pub chats: dt_claude::claude::Chats,
+    pub send_queue: dt_fs::send_queue::SendQueue,
+    pub bridge: dt_claude::bridge::Bridge,
+    pub usage: dt_claude::usage::Usage,
+    pub updates: dt_claude::updates::Updates,
+    pub vscode: dt_claude::vscode::VsCode,
+    pub engines: dt_claude::engines::Engines,
+    pub codex: dt_codex::CodexChats,
+    pub codex_history: dt_codex::CodexHistory,
+    pub peer: dt_codex::Peer,
+    pub mcp_live: dt_proc::mcp_live::McpLive,
     stopped: AtomicBool,
 }
 
@@ -147,8 +147,8 @@ fn chat_events(e: &str) -> Option<&'static str> {
 // Chat events go to the page (lifecycle 'chats' entry) and to the app's own listeners:
 // the watcher follows a new chat's transcript, the notifier, the usage meter, and a bridge prompt for a
 // session the watcher has not listed yet.
-struct ChatsSink(Weak<App>, cdt_core::Emitter);
-impl cdt_core::Emit for ChatsSink {
+struct ChatsSink(Weak<App>, dt_core::Emitter);
+impl dt_core::Emit for ChatsSink {
     fn emit(&self, event: &str, payload: Value) {
         if let Some(a) = self.0.upgrade() {
             a.on_chat(event, &payload);
@@ -168,8 +168,8 @@ impl cdt_core::Emit for ChatsSink {
 // The transcript watcher's events go to the app (on_watcher), not straight to the page.
 /// Codex chat events go to the page; a turn starting or ending also polls Codex history at once, so the
 /// new thread's session row does not wait for the next tick.
-struct CodexSink(Weak<App>, cdt_core::Emitter);
-impl cdt_core::Emit for CodexSink {
+struct CodexSink(Weak<App>, dt_core::Emitter);
+impl dt_core::Emit for CodexSink {
     fn emit(&self, event: &str, payload: Value) {
         if event == "chat" && matches!(payload["type"].as_str(), Some("init" | "result" | "closed")) {
             if let Some(a) = self.0.upgrade() {
@@ -184,7 +184,7 @@ impl cdt_core::Emit for CodexSink {
 }
 
 struct WatcherSink(Weak<App>);
-impl cdt_core::Emit for WatcherSink {
+impl dt_core::Emit for WatcherSink {
     fn emit(&self, event: &str, payload: Value) {
         if let Some(a) = self.0.upgrade() {
             a.on_watcher(event, &payload);
@@ -198,59 +198,59 @@ impl cdt_core::Emit for WatcherSink {
 
 impl App {
     pub fn start(handle: AppHandle) -> Result<Arc<Self>, Box<dyn std::error::Error>> {
-        let user_dir = cdt_core::dirs::user_dir();
+        let user_dir = dt_core::dirs::user_dir();
         migrate_user_dir(&user_dir);
         let config = crate::config::load(&user_dir);
         let shot = if crate::devshot::active() { Some(crate::devshot::target_kind()) } else { None };
         let windows = Windows::new(handle.clone(), user_dir.clone(), shot);
-        let shell: Arc<dyn cdt_fs::Shell> = Arc::new(crate::host::Shell(handle.clone()));
-        let classify = cdt_logic::make_classifier(&config.config);
+        let shell: Arc<dyn dt_fs::Shell> = Arc::new(crate::host::Shell(handle.clone()));
+        let classify = dt_logic::make_classifier(&config.config);
         let first_config = config.config.clone();
 
         // Modules start timers with tokio::spawn: build them inside the app's runtime.
         let _rt = tauri::async_runtime::handle().inner().enter();
         let version = handle.package_info().version.to_string();
         let app = Arc::new_cyclic(|weak: &Weak<App>| {
-            let get_config: cdt_fs::GetConfig = {
+            let get_config: dt_fs::GetConfig = {
                 let w = weak.clone();
                 Arc::new(move || w.upgrade().map(|a| a.config.lock().unwrap().config.clone()).unwrap_or(Value::Null))
             };
-            let validate: cdt_fs::ValidateFn = Arc::new(|p: &Value| cdt_fs::folders::validate(p));
-            let git = Arc::new(cdt_git::Git::new(sink(&windows, git_events)));
-            let git_port: Arc<dyn cdt_fs::GitPort> = git.clone();
-            let explorer = cdt_fs::explorer::ExplorerHub::new(get_config.clone(), validate.clone(), git_port.clone(), shell.clone(), sink(&windows, explorer_events));
-            let search = cdt_fs::search::SearchHub::new(explorer.shared.clone(), Some(git_port));
-            let watcher = Arc::new(cdt_fs::watcher::Watcher::new(
+            let validate: dt_fs::ValidateFn = Arc::new(|p: &Value| dt_fs::folders::validate(p));
+            let git = Arc::new(dt_git::Git::new(sink(&windows, git_events)));
+            let git_port: Arc<dyn dt_fs::GitPort> = git.clone();
+            let explorer = dt_fs::explorer::ExplorerHub::new(get_config.clone(), validate.clone(), git_port.clone(), shell.clone(), sink(&windows, explorer_events));
+            let search = dt_fs::search::SearchHub::new(explorer.shared.clone(), Some(git_port));
+            let watcher = Arc::new(dt_fs::watcher::Watcher::new(
                 first_config,
                 classify,
-                cdt_fs::watcher::projects_root(),
+                dt_fs::watcher::projects_root(),
                 Some(user_dir.join("history-index.json")),
                 Arc::new(WatcherSink(weak.clone())),
             ));
-            let chats = cdt_claude::claude::Chats::new(Arc::new(ChatsSink(weak.clone(), sink(&windows, chat_events))), get_config.clone());
+            let chats = dt_claude::claude::Chats::new(Arc::new(ChatsSink(weak.clone(), sink(&windows, chat_events))), get_config.clone());
             // Messages waiting for another process's turn to end.
-            let send_queue = cdt_fs::send_queue::SendQueue::new(user_dir.join("send-queue.json"), chats.send_fn(), cdt_fs::send_queue::SETTLE_MS, sink(&windows, queue_events));
-            let bridge = cdt_claude::bridge::Bridge::for_chats(sink(&windows, bridge_events), user_dir.clone(), &chats, get_config.clone(), &version);
-            let usage = cdt_claude::usage::Usage::new(sink(&windows, usage_events), chats.clone());
-            let updates = cdt_claude::updates::Updates::new(sink(&windows, update_events));
-            let vscode = cdt_claude::vscode::VsCode::new(sink(&windows, vscode_events), {
+            let send_queue = dt_fs::send_queue::SendQueue::new(user_dir.join("send-queue.json"), chats.send_fn(), dt_fs::send_queue::SETTLE_MS, sink(&windows, queue_events));
+            let bridge = dt_claude::bridge::Bridge::for_chats(sink(&windows, bridge_events), user_dir.clone(), &chats, get_config.clone(), &version);
+            let usage = dt_claude::usage::Usage::new(sink(&windows, usage_events), chats.clone());
+            let updates = dt_claude::updates::Updates::new(sink(&windows, update_events));
+            let vscode = dt_claude::vscode::VsCode::new(sink(&windows, vscode_events), {
                 let w = weak.clone();
                 Arc::new(move || w.upgrade().map(|a| a.config.lock().unwrap().config["vscode"].clone()).unwrap_or(Value::Null))
             });
-            cdt_claude::updates::link(&updates, &vscode);
-            let engines = cdt_claude::engines::Engines::new(sink(&windows, engine_events));
+            dt_claude::updates::link(&updates, &vscode);
+            let engines = dt_claude::engines::Engines::new(sink(&windows, engine_events));
             // Codex chats share the Claude chats' Approvals, so one chat:reply answers either engine's cards.
-            let codex = cdt_codex::CodexChats::new(Arc::new(CodexSink(weak.clone(), sink(&windows, codex_events))), get_config.clone());
+            let codex = dt_codex::CodexChats::new(Arc::new(CodexSink(weak.clone(), sink(&windows, codex_events))), get_config.clone());
             codex.set_approvals(chats.approvals());
             // Codex threads join the sessions list and the office through the watcher's own event path.
-            let codex_history = cdt_codex::CodexHistory::new(Arc::new(WatcherSink(weak.clone())), codex.clone());
+            let codex_history = dt_codex::CodexHistory::new(Arc::new(WatcherSink(weak.clone())), codex.clone());
             // ask_codex / ask_claude: each engine's chats can call the other (served once start() binds).
-            let peer = cdt_codex::Peer::new(chats.clone(), codex.clone());
-            let mcp_live = cdt_proc::mcp_live::McpLive::new(
-                Some(cdt_proc::mcp_live::ChatsHandle { state: chats.state_fn(), control: chats.control_fn() }),
+            let peer = dt_codex::Peer::new(chats.clone(), codex.clone());
+            let mcp_live = dt_proc::mcp_live::McpLive::new(
+                Some(dt_proc::mcp_live::ChatsHandle { state: chats.state_fn(), control: chats.control_fn() }),
                 sink(&windows, mcp_events),
             );
-            let notify = cdt_proc::notify::Notifications::new(Arc::new(crate::host::Toasts { windows: Arc::clone(&windows), app: weak.clone() }));
+            let notify = dt_proc::notify::Notifications::new(Arc::new(crate::host::Toasts { windows: Arc::clone(&windows), app: weak.clone() }));
             App {
                 handle: handle.clone(),
                 user_dir: user_dir.clone(),
@@ -258,17 +258,17 @@ impl App {
                 config: Mutex::new(config),
                 hub: crate::hub::Hub::new(Arc::clone(&windows)),
                 self_update: crate::selfupdate::SelfUpdate::new(handle.clone(), sink(&windows, |e| (e == "status").then_some("app-update:status"))),
-                terminals: cdt_proc::terminal::Terminals::new(sink(&windows, term_events)),
-                flutter: cdt_proc::flutter::Flutter::new(sink(&windows, flutter_events)),
-                mirror: cdt_proc::mirror::Mirror::new(sink(&windows, mirror_events)),
+                terminals: dt_proc::terminal::Terminals::new(sink(&windows, term_events)),
+                flutter: dt_proc::flutter::Flutter::new(sink(&windows, flutter_events)),
+                mirror: dt_proc::mirror::Mirror::new(sink(&windows, mirror_events)),
                 notify,
                 watcher,
-                folders: Arc::new(cdt_fs::folders::Folders::new(&user_dir, get_config, crate::host::picker(handle.clone()), shell.clone())),
+                folders: Arc::new(dt_fs::folders::Folders::new(&user_dir, get_config, crate::host::picker(handle.clone()), shell.clone())),
                 explorer,
                 search,
-                attachments: cdt_fs::attachments::Attachments::new(&user_dir, shell.clone()),
-                avatars: cdt_git::Avatars::new(user_dir.join("avatars"), cdt_git::fetch::net_fetch()),
-                github: cdt_git::GithubRepos::from_env(git.clone()),
+                attachments: dt_fs::attachments::Attachments::new(&user_dir, shell.clone()),
+                avatars: dt_git::Avatars::new(user_dir.join("avatars"), dt_git::fetch::net_fetch()),
+                github: dt_git::GithubRepos::from_env(git.clone()),
                 git,
                 chats,
                 send_queue,
@@ -330,11 +330,11 @@ impl App {
         if crate::devshot::active() || !windows.restore_mains() {
             windows.create_main(None, false, None, None)?;
         }
-        if std::env::var("CAS_WINDOW").as_deref() == Ok("github") {
-            windows.open_github(std::env::var("CAS_PROJECT").ok().filter(|s| !s.is_empty()));
+        if std::env::var("DT_WINDOW").as_deref() == Ok("github") {
+            windows.open_github(std::env::var("DT_PROJECT").ok().filter(|s| !s.is_empty()));
         }
-        if std::env::var("CAS_WINDOW").as_deref() == Ok("agents") {
-            windows.open_agents(std::env::var("CAS_SESSION").ok().filter(|s| !s.is_empty()), std::env::var("CAS_PROJECT").ok().map(Some));
+        if std::env::var("DT_WINDOW").as_deref() == Ok("agents") {
+            windows.open_agents(std::env::var("DT_SESSION").ok().filter(|s| !s.is_empty()), std::env::var("DT_PROJECT").ok().map(Some));
         }
         app.create_tray();
         // Claude processes a crashed or killed previous run left behind.
@@ -342,7 +342,7 @@ impl App {
             let dir = user_dir.clone();
             std::thread::spawn(move || {
                 let log = |m: &str| eprintln!("{m}");
-                if let Err(e) = tauri::async_runtime::block_on(async { cdt_proc::orphans::sweep(&dir, &log).await }) {
+                if let Err(e) = tauri::async_runtime::block_on(async { dt_proc::orphans::sweep(&dir, &log).await }) {
                     eprintln!("startup: orphans failed: {e}");
                 }
             });
@@ -474,7 +474,7 @@ impl App {
         let loaded = crate::config::load(&self.user_dir);
         let c = loaded.config.clone();
         *self.config.lock().unwrap() = loaded;
-        self.watcher.set_config(c.clone(), cdt_logic::make_classifier(&c));
+        self.watcher.set_config(c.clone(), dt_logic::make_classifier(&c));
         self.public_config()
     }
 
@@ -491,7 +491,7 @@ impl App {
             "configError": c.error,
             "userDir": self.user_dir.to_string_lossy(),
             "version": self.handle.package_info().version.to_string(),
-            "home": cdt_core::dirs::home().to_string_lossy(),
+            "home": dt_core::dirs::home().to_string_lossy(),
         })
     }
 
@@ -579,17 +579,18 @@ impl App {
 }
 
 // ───── userData migration ────────────────────────────────────────────────────
-// The app used to be called Claude Agent Stage: its data folder moves once to the new name (renamed when
-// nothing holds it, copied when an old copy still runs). Skipped for CAS_USER_DIR dev runs.
+// The app used to be called Claude Dev Tool, and before that Claude Agent Stage: the newest old data folder
+// moves once to the new name (renamed when nothing holds it, copied when an old copy still runs). Skipped for
+// DT_USER_DIR dev runs.
 fn migrate_user_dir(new_dir: &std::path::Path) {
-    if std::env::var_os("CAS_USER_DIR").is_some() {
+    if std::env::var_os("DT_USER_DIR").is_some() {
         return;
     }
     let Some(parent) = new_dir.parent() else { return };
-    let old = parent.join("ClaudeAgentStage");
-    if new_dir.exists() || !old.exists() {
+    if new_dir.exists() {
         return;
     }
+    let Some(old) = ["ClaudeDevTool", "ClaudeAgentStage"].iter().map(|n| parent.join(n)).find(|p| p.exists()) else { return };
     if std::fs::rename(&old, new_dir).is_ok() {
         return;
     }

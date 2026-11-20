@@ -2,7 +2,7 @@
 // Windows rules on plain strings (no fs, no path module), so the same file serves the page (a classic
 // <script> that sets window.Paths) and the tests (require, module.exports).
 //
-// The Rust claude module (cdt-claude same_dir) keeps its own rule on purpose: it resolves relative paths against the process
+// The Rust claude module (dt-claude same_dir) keeps its own rule on purpose: it resolves relative paths against the process
 // folder and only folds case on Windows, which the page cannot do.
 (function (root, factory) {
   const api = factory();

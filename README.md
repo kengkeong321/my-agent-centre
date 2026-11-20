@@ -60,7 +60,7 @@ option below.
 
 1. Open the public [my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases/releases)
    repository's **Releases** page.
-2. Download `ClaudeDevTool-Setup.exe` from the newest release.
+2. Download `DevTool-Setup.exe` from the newest release.
 3. Run it and pick where to install. The installed app checks that page and updates itself: a new version
    downloads in the background and installs on the next restart.
 
@@ -150,7 +150,7 @@ not clickable; with it on, the prompt reaches the app and the agent shows **Need
 
 ## Customize
 
-On first run the default [config.json](config.json) is copied to `%APPDATA%\ClaudeDevTool\config.json`. A data folder from the app's old name (`%APPDATA%\ClaudeAgentStage`) moves there on first start.
+On first run the default [config.json](config.json) is copied to `%APPDATA%\DevTool\config.json`. A data folder from an old name of the app (`%APPDATA%\ClaudeDevTool`, or `%APPDATA%\ClaudeAgentStage` before it) moves there on first start.
 Edit that copy, then use **Settings → Reload config**.
 
 | Key | What it controls |
@@ -181,7 +181,7 @@ badge, and pin two project folders:
 
 Push to `main`. Every push (except one that changes only `*.md` or `docs/`), or a manual run of the
 workflow, makes GitHub Actions ([.github/workflows/release-tauri.yml](.github/workflows/release-tauri.yml))
-build the installer and publish `ClaudeDevTool-Setup.exe`, its `.sig` and the `latest.json` update feed as a
+build the installer and publish `DevTool-Setup.exe`, its `.sig` and the `latest.json` update feed as a
 release in the public [my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases)
 repository. Tags do not trigger it.
 
@@ -193,7 +193,7 @@ committed back. Edit major.minor there by hand for a bigger release. The workflo
 ## Layout
 
 ```text
-src-tauri/  the app (Rust, Tauri 2): src/ (windows, IPC table, event hub, updater) and crates/cdt-* (logic, git,
+src-tauri/  the app (Rust, Tauri 2): src/ (windows, IPC table, event hub, updater) and crates/dt-* (logic, git,
             files, processes, Claude chats and approvals)
 renderer/   index.html, styles.css, office.js + office-room.js + office-life.js (the 3D office, Three.js), markdown.js, app.js
 scripts/    stage-web.js (builds src-tauri/web from renderer/ and the window.stage API in stage-api.js and

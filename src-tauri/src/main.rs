@@ -1,5 +1,5 @@
-// Claude Dev Tool. The app crate owns the windows, the IPC table and the event hub; each group of
-// modules lives in its own crate (crates/cdt-*).
+// Dev Tool. The app crate owns the windows, the IPC table and the event hub; each group of
+// modules lives in its own crate (crates/dt-*).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
@@ -26,11 +26,11 @@ pub fn quit(app: &tauri::AppHandle, code: i32) {
 // ─────────────────────────────────────────────────────────
 
 fn main() {
-    // The CAS_* variables are dev aids (one runs a script in the page). A release build drops them, so
+    // The DT_* variables are dev aids (one runs a script in the page). A release build drops them, so
     // nothing that can set this process's environment can drive it, and child processes never see them.
     if !cfg!(debug_assertions) {
         for (k, _) in std::env::vars_os() {
-            if k.to_string_lossy().to_uppercase().starts_with("CAS_") {
+            if k.to_string_lossy().to_uppercase().starts_with("DT_") {
                 std::env::remove_var(&k);
             }
         }
@@ -54,7 +54,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Claude Dev Tool")
+        .expect("error while building Dev Tool")
         .run(|handle, ev| {
             if let tauri::RunEvent::ExitRequested { .. } = ev {
                 if let Some(a) = handle.try_state::<std::sync::Arc<app::App>>() {

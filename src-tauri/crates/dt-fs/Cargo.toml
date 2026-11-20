@@ -1,0 +1,26 @@
+[package]
+name = "dt-fs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dt-core.workspace = true
+serde.workspace = true
+# float_roundtrip: history-index.json mtimes must read back bit-exact (JSON.parse does).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+tokio.workspace = true
+regex.workspace = true
+futures-util.workspace = true
+dt-logic.workspace = true
+dt-git.workspace = true
+notify.workspace = true
+trash.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+dunce.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

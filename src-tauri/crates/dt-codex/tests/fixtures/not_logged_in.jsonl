@@ -1,0 +1,6 @@
+{"argv": ["app-server"], "codex": "0.170.0", "note": "Hand-written from the 0.170.0 schema: account/read with no account."}
+{"in": {"id": 1, "method": "initialize", "params": {}}}
+{"out": {"id": 1, "result": {"userAgent": "dev_tool/0.170.0 (Windows 10.0.26200; x86_64) xterm-256color (dev_tool; 3.0.0)", "codexHome": "C:\\Users\\tester\\.codex", "platformFamily": "windows", "platformOs": "windows"}}}
+{"in": {"method": "initialized"}}
+{"in": {"id": 2, "method": "account/read", "params": {"refreshToken": false}}}
+{"out": {"id": 2, "result": {"account": null, "requiresOpenaiAuth": true}}}

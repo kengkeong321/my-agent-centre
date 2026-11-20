@@ -48,7 +48,7 @@ rack LEDs blink, and idle agents walk about and play chess with each other. So "
 changes" would almost never skip a frame. Making each frame cheaper is the lever.
 
 Method: `renderer.render` timed in-page (20 forced renders, `renderer.info.render.calls`), plus CPU sampled
-per process during a CAS_WINDOW=agents run with window occlusion off.
+per process during a DT_WINDOW=agents run with window occlusion off.
 
 | Idea | Baseline → Result | Verdict | Why |
 |---|---|---|---|

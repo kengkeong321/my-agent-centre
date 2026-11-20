@@ -1,8 +1,8 @@
 // devScreenshot (debug builds only). Same environment variables:
-//   CAS_SCREENSHOT=out.png  capture the window once the page has loaded, then quit;
-//   CAS_SCRIPT=js           evaluated first (awaited like executeJavaScript), result printed as "CAS_SCRIPT: …";
-//   CAS_DELAY / CAS_AFTER   waits before the script (default 4000 ms) and after it (default 1500 ms);
-//   CAS_WINDOW=github|agents  which window is captured (default: the primary main window).
+//   DT_SCREENSHOT=out.png  capture the window once the page has loaded, then quit;
+//   DT_SCRIPT=js           evaluated first (awaited like executeJavaScript), result printed as "DT_SCRIPT: …";
+//   DT_DELAY / DT_AFTER   waits before the script (default 4000 ms) and after it (default 1500 ms);
+//   DT_WINDOW=github|agents  which window is captured (default: the primary main window).
 // The page's console errors, exceptions and CSP refusals are printed and counted; the run exits 1 when
 // there were any, or when the script threw, so a script can tell a broken page from a good screenshot.
 //
@@ -24,12 +24,12 @@ fn fail(what: &str) {
 }
 
 pub fn active() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("CAS_SCREENSHOT").is_some()
+    cfg!(debug_assertions) && std::env::var_os("DT_SCREENSHOT").is_some()
 }
 
 // Which window kind this run captures.
 pub fn target_kind() -> String {
-    std::env::var("CAS_WINDOW").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "main".into())
+    std::env::var("DT_WINDOW").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "main".into())
 }
 
 fn env_ms(name: &str, default: u64) -> Duration {
@@ -134,8 +134,8 @@ pub fn attach(window: &WebviewWindow) {
 pub fn run(app: AppHandle, label: String) {
     std::thread::spawn(move || {
         let Some(window) = app.get_webview_window(&label) else { return };
-        std::thread::sleep(env_ms("CAS_DELAY", 4000));
-        if let Ok(script) = std::env::var("CAS_SCRIPT") {
+        std::thread::sleep(env_ms("DT_DELAY", 4000));
+        if let Ok(script) = std::env::var("DT_SCRIPT") {
             if !script.is_empty() {
                 let r = cdp(&window, "Runtime.evaluate", json!({
                     "expression": script, "awaitPromise": true, "returnByValue": true,
@@ -143,7 +143,7 @@ pub fn run(app: AppHandle, label: String) {
                 match r {
                     Ok(v) if v.get("exceptionDetails").is_some() => {
                         let d = &v["exceptionDetails"];
-                        fail(&format!("CAS_SCRIPT failed: {}", d["exception"]["description"].as_str().or(d["text"].as_str()).unwrap_or("?")));
+                        fail(&format!("DT_SCRIPT failed: {}", d["exception"]["description"].as_str().or(d["text"].as_str()).unwrap_or("?")));
                     }
                     Ok(v) => {
                         let value = &v["result"]["value"];
@@ -152,14 +152,14 @@ pub fn run(app: AppHandle, label: String) {
                             Value::Null if v["result"]["type"] == "undefined" => "undefined".into(),
                             other => other.to_string(),
                         };
-                        println!("CAS_SCRIPT: {shown}");
+                        println!("DT_SCRIPT: {shown}");
                     }
-                    Err(e) => fail(&format!("CAS_SCRIPT failed: {e}")),
+                    Err(e) => fail(&format!("DT_SCRIPT failed: {e}")),
                 }
-                std::thread::sleep(env_ms("CAS_AFTER", 1500));
+                std::thread::sleep(env_ms("DT_AFTER", 1500));
             }
         }
-        if let Ok(out) = std::env::var("CAS_SCREENSHOT") {
+        if let Ok(out) = std::env::var("DT_SCREENSHOT") {
             match cdp(&window, "Page.captureScreenshot", json!({ "format": "png" })) {
                 Ok(v) => {
                     use base64::Engine;

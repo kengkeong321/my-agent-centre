@@ -14,16 +14,16 @@ outside Dev Tool, and the uncommitted engine-switch and engines work.
   renderer/app.js:1550). A row with `!it.done` already gets class `run` and a spinner
   (styles.css:504). It has no elapsed time.
 - The live stream shows text and thinking only. Rust already sends a `tool` delta with `toolName` on
-  `content_block_start` (cdt-claude/src/claude.rs:1200), but `ChatRules.applyStream` drops every kind
+  `content_block_start` (dt-claude/src/claude.rs:1200), but `ChatRules.applyStream` drops every kind
   except `text` and `thinking` (renderer/lib/chat-rules.js:119). So while Claude writes a tool's input
   (a long `Write` can take a minute), the chat shows nothing until the transcript has the tool_use.
 - A thinking block that starts with empty text is not buffered (claude.rs:1207), so the live
   `Thinking…` row appears only after the first thinking text arrives.
 - A running Agent row opens to show its children (app.js:1565), but its collapsed summary does not
   name the current inner step.
-- Codex: `item/started` sends an `activity` event (cdt-codex/src/chats.rs:799). That event falls
+- Codex: `item/started` sends an `activity` event (dt-codex/src/chats.rs:799). That event falls
   through `onChatEvent` to `scheduleActivityReload`. `pane_item` maps `inProgress` items to running
-  rows (cdt-codex/src/history.rs:142). Whether `thread/read` returns an in-progress item before it
+  rows (dt-codex/src/history.rs:142). Whether `thread/read` returns an in-progress item before it
   completes is not confirmed.
 
 ## Architecture decisions

@@ -17,7 +17,7 @@ fn main() {
     let mut a = std::env::args().skip(1);
     let exe = a.next().expect("usage: stream_probe <claude.exe> [model]");
     let model = a.next().unwrap_or_else(|| "haiku".into());
-    let cwd = std::env::temp_dir().join("cdt-stream-probe");
+    let cwd = std::env::temp_dir().join("dt-stream-probe");
     std::fs::create_dir_all(&cwd).unwrap();
 
     let mut child = Command::new(&exe)
@@ -26,7 +26,7 @@ fn main() {
         .args(["--setting-sources", "user,project,local"])
         .current_dir(&cwd)
         .env("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
-        .env("CLAUDE_DEV_TOOL", "1")
+        .env("DEV_TOOL", "1")
         .env_remove("CLAUDECODE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -76,7 +76,7 @@ fn main() {
                             "type": "user",
                             "session_id": "",
                             "parent_tool_use_id": null,
-                            "message": {"role": "user", "content": "Use the Write tool to create the file probe.txt containing cdt-probe-ok. Then reply with only: cdt-probe-ok"}
+                            "message": {"role": "user", "content": "Use the Write tool to create the file probe.txt containing dt-probe-ok. Then reply with only: dt-probe-ok"}
                         }));
                     }
                 }
@@ -110,7 +110,7 @@ fn main() {
             }
             "result" => {
                 println!("result {} is_error={} -> {}", m["subtype"], m["is_error"], m["result"]);
-                ok = m["is_error"] == false && m["result"].as_str().unwrap_or("").contains("cdt-probe-ok") && asked > 0;
+                ok = m["is_error"] == false && m["result"].as_str().unwrap_or("").contains("dt-probe-ok") && asked > 0;
                 break;
             }
             other => println!("{other}"),

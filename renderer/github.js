@@ -1,4 +1,4 @@
-// Claude Dev Tool — the GitHub tab (moved out of app.js).
+// Dev Tool — the GitHub tab (moved out of app.js).
 // One fixed tab ("github" in S.ui.tabs), opened from its activity-bar icon. It shows one repository
 // at a time: the one picked in the toolbar's repository menu (remembered), or until then the
 // Explorer folder's repository. Toolbar: repository, branch, and one Fetch / Pull / Push / Publish
@@ -11,7 +11,7 @@
 //
 // A classic <script> loaded before app.js; it defines window.GitHubTab. app.js calls it once, where the
 // tab's section used to be, with what the tab uses from the page; the tab hands back what the page calls
-// and the window.__cas.github hooks. Menus, sheets and the banner come from ui.js; the pure rules (sync
+// and the window.__dt.github hooks. Menus, sheets and the banner come from ui.js; the pure rules (sync
 // button, partial commits, History filter and drags, names) from lib/git-rules.js.
 window.GitHubTab = function install(app) {
   'use strict';
@@ -502,7 +502,7 @@ window.GitHubTab = function install(app) {
   function ghDiffEditor(m) {
     if (G.de) return G.de;
     G.de = m.editor.createDiffEditor($('#ghDiffHost'), {
-      theme: 'cas', readOnly: true, originalEditable: false, automaticLayout: true, renderSideBySide: G.split, ignoreTrimWhitespace: G.ws,
+      theme: 'dt', readOnly: true, originalEditable: false, automaticLayout: true, renderSideBySide: G.split, ignoreTrimWhitespace: G.ws,
       useInlineViewWhenSpaceIsLimited: false, fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13,
       minimap: { enabled: false }, scrollBeyondLastLine: false, renderOverviewRuler: true, renderMarginRevertIcon: false,
       hideUnchangedRegions: { enabled: true, contextLineCount: 3, minimumLineCount: 5, revealLineCount: 20 },
@@ -558,7 +558,7 @@ window.GitHubTab = function install(app) {
     const lang = langFor(p);
     if (lang !== 'plaintext' && r.original.length + r.modified.length < 512 * 1024) {
       try {
-        if (!G.themed) { m.editor.setTheme('cas'); G.themed = true; } // colorize's classes take the theme's colours
+        if (!G.themed) { m.editor.setTheme('dt'); G.themed = true; } // colorize's classes take the theme's colours
         const lf = (s) => s.replace(/\r\n?/g, '\n');
         const [x, y] = await Promise.all([r.original ? m.editor.colorize(lf(r.original), lang, { tabSize: 4 }) : '', r.modified ? m.editor.colorize(lf(r.modified), lang, { tabSize: 4 }) : '']);
         ha = String(x).split(/<br\s*\/?>/);
@@ -744,7 +744,7 @@ window.GitHubTab = function install(app) {
     if (G.diffKey !== key) return;
     if (!G.fe) {
       G.fe = m.editor.create($('#ghFileHost'), {
-        model: null, theme: 'cas', readOnly: true, domReadOnly: true, automaticLayout: true, minimap: { enabled: false }, scrollBeyondLastLine: false,
+        model: null, theme: 'dt', readOnly: true, domReadOnly: true, automaticLayout: true, minimap: { enabled: false }, scrollBeyondLastLine: false,
         fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13, renderLineHighlight: 'none', padding: { top: 6 },
       });
     }
@@ -3136,8 +3136,8 @@ window.GitHubTab = function install(app) {
 
   return {
     GH, G, openGithubWindow, ghSync, ghSchedule, ghOpenFor, ghBranchMenuAt,
-    // window.__cas.github (devScreenshot / CAS_SCRIPT): drives the tab headlessly.
-    cas: {
+    // window.__dt.github (devScreenshot / DT_SCRIPT): drives the tab headlessly.
+    dt: {
       open: openGithubWindow, refresh: ghRefresh, setRepo: ghSetRepo, view: ghSetView,
       select: (p) => ghSelect({ kind: 'file', path: p }), commit: ghCommit, branchMenu: ghBranchMenu, repoMenu: ghRepoMenu,
       remote: () => ({ login: GR.login, accounts: GR.accounts, loading: GR.loading, error: GR.error, owners: GR.data ? GR.data.groups.map((g) => `${g.owner}:${g.repos.length}`) : null, cloned: Object.keys(GR.local).length }),

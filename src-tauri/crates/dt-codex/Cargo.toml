@@ -1,0 +1,30 @@
+[package]
+name = "dt-codex"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dt-core.workspace = true
+dt-claude.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+chrono.workspace = true
+rand.workspace = true
+bytes.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+reqwest.workspace = true
+
+# Test aid: stands in for codex.exe. `record` tees a real app-server's stdio into a fixture, `replay` plays
+# a fixture back, so the driver tests need no account (tests/chats.rs).
+[[bin]]
+name = "dt-fake-codex"
+path = "src/bin/fake_codex.rs"
+test = false
+doc = false

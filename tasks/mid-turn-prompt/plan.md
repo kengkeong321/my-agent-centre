@@ -15,17 +15,17 @@ Confirmed intent (interview, 2026-11-20):
 
 ## What the code does now
 - Delivery is already mid-turn on both engines:
-  - Claude: `send_with` (src-tauri/crates/cdt-claude/src/claude.rs:1030) finds the live chat and calls
+  - Claude: `send_with` (src-tauri/crates/dt-claude/src/claude.rs:1030) finds the live chat and calls
     `push_text`, which writes the user message to the CLI's stdin at once.
-  - Codex: `turn` (src-tauri/crates/cdt-codex/src/chats.rs:585) sends `turn/steer` while busy.
+  - Codex: `turn` (src-tauri/crates/dt-codex/src/chats.rs:585) sends `turn/steer` while busy.
 - Display is the gap. `send()` in renderer/app.js:3419-3459 echoes the text at once only for a new
   chat's start tab (`t.start.shown`, line 3456). An existing session shows the prompt only when the
   transcript has it.
 - The Claude CLI records a prompt it takes in mid-turn as an `attachment` record with
   `attachment.type = "queued_command"` and `attachment.prompt` (text or content blocks). Found 12 such
-  records in this project's own transcripts. `cdt-logic/src/transcript.rs` has no `queued_command`
+  records in this project's own transcripts. `dt-logic/src/transcript.rs` has no `queued_command`
   handling, so the chat view most likely never draws those prompts as user bubbles.
-  `cdt-logic/src/interpret.rs:91` reads the type only for task-notifications.
+  `dt-logic/src/interpret.rs:91` reads the type only for task-notifications.
 - The busy composer label (app.js:2520) says "Queue — runs after the current turn (Enter)", which does
   not match mid-turn delivery.
 

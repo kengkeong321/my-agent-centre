@@ -30,7 +30,7 @@ pub struct SelfUpdate {
     app: AppHandle,
     enabled: bool,
     st: Mutex<St>,
-    emit: cdt_core::Emitter,
+    emit: dt_core::Emitter,
     timer: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
@@ -39,7 +39,7 @@ fn now_ms() -> u64 {
 }
 
 impl SelfUpdate {
-    pub fn new(app: AppHandle, emit: cdt_core::Emitter) -> Arc<Self> {
+    pub fn new(app: AppHandle, emit: dt_core::Emitter) -> Arc<Self> {
         Arc::new(SelfUpdate {
             app,
             enabled: !cfg!(debug_assertions),

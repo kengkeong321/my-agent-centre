@@ -1,7 +1,7 @@
 // The Tauri build's IPC contract (src-tauri). The page's window.stage is scripts/stage-api.js, run by
 // scripts/stage-tauri-runtime.js. These tests check the Rust side answers all of its calls:
 //   - every channel window.stage invokes is routed by src-tauri/src/ipc.rs, either by its own match arm or
-//     by a prefix arm whose module (crates/cdt-*) names the channel or its method;
+//     by a prefix arm whose module (crates/dt-*) names the channel or its method;
 //   - every channel window.stage subscribes to is sent somewhere in the Rust sources.
 // Static checks over the sources, so they run with no Rust toolchain.
 const test = require('node:test');
@@ -45,10 +45,10 @@ function rustFiles(dir, out = []) {
 
 // The app field a prefix arm hands its channels to, and that field's crate folder.
 const FIELD_CRATE = {
-  terminals: 'cdt-proc', flutter: 'cdt-proc', mirror: 'cdt-proc', notify: 'cdt-proc', mcp_live: 'cdt-proc',
-  folders: 'cdt-fs', explorer: 'cdt-fs', search: 'cdt-fs', attachments: 'cdt-fs', watcher: 'cdt-fs', send_queue: 'cdt-fs',
-  git: 'cdt-git', github: 'cdt-git', avatars: 'cdt-git',
-  chats: 'cdt-claude', bridge: 'cdt-claude', usage: 'cdt-claude', updates: 'cdt-claude', vscode: 'cdt-claude', engines: 'cdt-claude', codex: 'cdt-codex', peer: 'cdt-codex',
+  terminals: 'dt-proc', flutter: 'dt-proc', mirror: 'dt-proc', notify: 'dt-proc', mcp_live: 'dt-proc',
+  folders: 'dt-fs', explorer: 'dt-fs', search: 'dt-fs', attachments: 'dt-fs', watcher: 'dt-fs', send_queue: 'dt-fs',
+  git: 'dt-git', github: 'dt-git', avatars: 'dt-git',
+  chats: 'dt-claude', bridge: 'dt-claude', usage: 'dt-claude', updates: 'dt-claude', vscode: 'dt-claude', engines: 'dt-claude', codex: 'dt-codex', peer: 'dt-codex',
 };
 
 const haveTauri = fs.existsSync(path.join(TAURI, 'src', 'ipc.rs'));

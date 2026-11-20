@@ -1,4 +1,4 @@
-// Claude Dev Tool — renderer. Holds the session/agent model built from main-process events and
+// Dev Tool — renderer. Holds the session/agent model built from main-process events and
 // renders the session list, the character stage, the live activity pane and the activity log.
 (function () {
   'use strict';
@@ -10,8 +10,8 @@
   const setVar = (e, k, v) => { if (e.style.getPropertyValue(k) !== v) e.style.setProperty(k, v); };
   const toggle = (e, c, on) => { if (e.classList.contains(c) !== !!on) e.classList.toggle(c, !!on); };
   const store = {
-    get(k, d) { try { const v = localStorage.getItem('cas.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-    set(k, v) { try { localStorage.setItem('cas.' + k, JSON.stringify(v)); } catch { /* storage blocked */ } },
+    get(k, d) { try { const v = localStorage.getItem('dt.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem('dt.' + k, JSON.stringify(v)); } catch { /* storage blocked */ } },
   };
   // Folder identity lives in lib/paths.js (window.Paths), shared with the main process and the tests.
   const normPath = Paths.norm;
@@ -1321,7 +1321,7 @@
     stage.scrollTop = keepTop;
   }
 
-  // An agent waiting on the user can be clicked: it shows its session in a Claude Dev Tool window.
+  // An agent waiting on the user can be clicked: it shows its session in a Dev Tool window.
   function agentAction(s, d) {
     if (d.state !== 'needs-you') return { hint: '', open: null };
     return { hint: 'Click to open this session', open: () => showSessionWindow(s) };
@@ -2825,7 +2825,7 @@
     if (s && s.ready && s.ready !== wasReady) showBanner(`Dev Tool ${s.ready} is ready. Open Updates (the dot in the activity bar) to restart, or it installs when you quit.`, { key: 'update', severity: 'info' });
   }
 
-  // The Claude Dev Tool card of the Updates pop-up.
+  // The Dev Tool card of the Updates pop-up.
   function renderAppCard(card, s) {
     const kids = [el('h4', { text: 'Dev Tool' })];
     if (!s || !s.enabled) {
@@ -5657,7 +5657,7 @@
   }
   // The editor's colours match the stylesheet's tokens; the focus border follows the accent (Settings), and so
   // does the caret once an accent other than the default is chosen (the default keeps Monaco's own caret).
-  function casTheme(accent) {
+  function dtTheme(accent) {
     const chosen = Theme.normalize(accent);
     const brand = chosen || Theme.DEFAULT;
     const bg = cssToken('--bg', '#1f1f1f');
@@ -5675,11 +5675,11 @@
   function applyMonacoAccent(accent) {
     const m = E.monaco;
     if (!m) return; // not loaded yet: setupMonaco reads the saved accent when it is
-    m.editor.defineTheme('cas', casTheme(accent));
-    m.editor.setTheme('cas');
+    m.editor.defineTheme('dt', dtTheme(accent));
+    m.editor.setTheme('dt');
   }
   function setupMonaco(m) {
-    m.editor.defineTheme('cas', casTheme(store.get('accent', null)));
+    m.editor.defineTheme('dt', dtTheme(store.get('accent', null)));
     // The TypeScript service's checks are the heavy part, and without web workers they would run on the
     // UI thread; colouring and editing do not need them.
     const ts = m.languages.typescript;
@@ -5690,7 +5690,7 @@
     if (E.editor) return E.editor;
     const m = E.monaco;
     E.editor = m.editor.create($('#edHost'), {
-      model: null, theme: 'cas', automaticLayout: true, fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13, fontLigatures: true,
+      model: null, theme: 'dt', automaticLayout: true, fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13, fontLigatures: true,
       minimap: { enabled: true }, renderWhitespace: 'selection', scrollBeyondLastLine: false, smoothScrolling: true, cursorBlinking: 'smooth',
       bracketPairColorization: { enabled: true }, padding: { top: 6 }, mouseWheelZoom: true, roundedSelection: false,
     });
@@ -5959,7 +5959,7 @@
     if (E.diff) return E.diff;
     const m = E.monaco;
     E.diff = m.editor.createDiffEditor($('#edDiffHost'), {
-      theme: 'cas', readOnly: false, originalEditable: false, automaticLayout: true, renderSideBySide: true,
+      theme: 'dt', readOnly: false, originalEditable: false, automaticLayout: true, renderSideBySide: true,
       useInlineViewWhenSpaceIsLimited: false, fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13,
       minimap: { enabled: false }, scrollBeyondLastLine: false, renderOverviewRuler: true, renderMarginRevertIcon: true,
       hideUnchangedRegions: { enabled: true, contextLineCount: 3, minimumLineCount: 5, revealLineCount: 20 },
@@ -5983,8 +5983,8 @@
   // this; d.conflict is the unrelated "changed on disk" state above.
   const MERGE_SIDES = { current: 'Accept Current Change', incoming: 'Accept Incoming Change', both: 'Accept Both Changes' };
   function setupMergeLens(m) {
-    m.editor.registerCommand('cas.mergeAccept', (_acc, key, line, side) => { const d = E.docs.get(key); if (d) mergeAccept(d, side, line); });
-    m.editor.registerCommand('cas.mergeCompare', (_acc, key, line) => { const d = E.docs.get(key); if (d) openMergeCompare(d, line); });
+    m.editor.registerCommand('dt.mergeAccept', (_acc, key, line, side) => { const d = E.docs.get(key); if (d) mergeAccept(d, side, line); });
+    m.editor.registerCommand('dt.mergeCompare', (_acc, key, line) => { const d = E.docs.get(key); if (d) openMergeCompare(d, line); });
     m.languages.registerCodeLensProvider('*', {
       provideCodeLenses(model) {
         const d = [...E.docs.values()].find((o) => o.model === model);
@@ -5992,8 +5992,8 @@
         const lenses = [];
         for (const b of blocks) {
           const range = new m.Range(b.start, 1, b.start, 1);
-          for (const side of Object.keys(MERGE_SIDES)) lenses.push({ range, command: { id: 'cas.mergeAccept', title: MERGE_SIDES[side], arguments: [d.key, b.start, side] } });
-          lenses.push({ range, command: { id: 'cas.mergeCompare', title: 'Compare Changes', arguments: [d.key, b.start] } });
+          for (const side of Object.keys(MERGE_SIDES)) lenses.push({ range, command: { id: 'dt.mergeAccept', title: MERGE_SIDES[side], arguments: [d.key, b.start, side] } });
+          lenses.push({ range, command: { id: 'dt.mergeCompare', title: 'Compare Changes', arguments: [d.key, b.start] } });
         }
         return { lenses, dispose() {} };
       },
@@ -6908,7 +6908,7 @@
     for (const i of box.querySelectorAll('input')) i.checked = S.sources.has(i.dataset.src);
   }
 
-  // Accent colour: saved per machine (cas.accent), null for the stylesheet's coral. Lands on the --brand
+  // Accent colour: saved per machine (dt.accent), null for the stylesheet's coral. Lands on the --brand
   // tokens (lib/theme.js) and the editor theme; the other open windows follow through the storage event
   // (boot). Too dark a custom colour is lifted (Theme.readable) so focus rings and the caret stay visible.
   function setAccent(hex) {
@@ -7243,7 +7243,7 @@
 
   async function boot() {
     Theme.apply(store.get('accent', null)); // before the first paint, so the saved accent never flashes coral
-    window.addEventListener('storage', (e) => { if (e.key === 'cas.accent') applyAccent(store.get('accent', null)); }); // changed in another window
+    window.addEventListener('storage', (e) => { if (e.key === 'dt.accent') applyAccent(store.get('accent', null)); }); // changed in another window
     const early = [];
     let ready = false;
     window.stage.onEvents((batch) => { if (ready) batch.forEach(handle); else early.push(...batch); });
@@ -7528,8 +7528,8 @@
   }
   // ─────────────────────────────────────────────────────────
 
-  // Dev hook used by CAS_SCRIPT screenshots.
-  window.__cas = {
+  // Dev hook used by DT_SCRIPT screenshots.
+  window.__dt = {
     office: () => (O.view ? O.view.state() : null),
     // Idle-cost counters since launch: full renders, renderShell runs, terminal fits, label-only ticks,
     // and the office's drawn frames and shadow-casting meshes.
@@ -7578,9 +7578,9 @@
     comparing: () => (E.compare ? { key: E.compare.key, mode: E.compare.mode || null, shown: !$('#edDiffHost').hidden, original: E.compare.original.getValue(), modified: E.compare.modified ? E.compare.modified.getValue() : null } : null),
     cursor: () => { if (!E.editor) return null; const s = E.editor.getSelection(); return s && { line: s.startLineNumber, col: s.startColumn, endLine: s.endLineNumber, endCol: s.endColumn, text: E.editor.getModel() ? E.editor.getModel().getValueInRange(s) : '' }; },
     editor: () => ({ loaded: !!E.monaco, file: S.ui && S.ui.file, docs: [...E.docs.values()].map((d) => ({ path: d.path, kind: d.kind, dirty: d.dirty, eol: d.eol, conflict: d.conflict, missing: d.missing })) }),
-    type: (text) => { if (E.editor) E.editor.trigger('cas', 'type', { text }); },
+    type: (text) => { if (E.editor) E.editor.trigger('dt', 'type', { text }); },
     text: () => (E.editor && E.editor.getModel() ? E.editor.getValue() : null),
-    github: GHT.cas,
+    github: GHT.dt,
     terminal: {
       list: () => T.groups.map((g) => ({ active: g === T.active, panes: g.panes.map((p) => ({ id: p.id, shell: p.shell, cwd: p.cwd, exited: p.exited, focus: g.focus === p, cols: p.xt.cols, rows: p.xt.rows, w: p.host.offsetWidth })) })),
       create: () => termNew(), split: () => termSplit(), kill: (id) => termKill(id ? T.byId.get(id) : termFocused()), toggle: termToggle,

@@ -33,7 +33,7 @@ product code changes.
 
 ## Task 2: Transcript shows mid-turn prompts as user items
 
-**Description:** In `cdt-logic` transcript parsing, map a main-agent `attachment` record with
+**Description:** In `dt-logic` transcript parsing, map a main-agent `attachment` record with
 `attachment.type = "queued_command"` to a user item. Do this only for typed prompts, not for
 task-notifications, which `interpret.rs:91` already handles. Text content, and images as attachments,
 match what a normal `user` record gives. Skip this task if Task 1 shows Claude writes a normal `user`
@@ -46,15 +46,15 @@ record as well.
 - [x] Existing transcript fixtures give the same items as before.
 
 **Verification:**
-- [x] Tests pass: `cargo test -p cdt-logic`
+- [x] Tests pass: `cargo test -p dt-logic`
 - [x] Build succeeds: `cargo test --workspace`
 
 **Dependencies:** Task 1
 
 **Files likely touched:**
-- `src-tauri/crates/cdt-logic/src/transcript.rs`
-- `src-tauri/crates/cdt-logic/tests/transcript.rs`
-- `src-tauri/crates/cdt-logic/tests/fixtures/transcripts/` (new fixture from a Task 1 record)
+- `src-tauri/crates/dt-logic/src/transcript.rs`
+- `src-tauri/crates/dt-logic/tests/transcript.rs`
+- `src-tauri/crates/dt-logic/tests/fixtures/transcripts/` (new fixture from a Task 1 record)
 
 **Estimated scope:** Small
 
@@ -100,7 +100,7 @@ before `workLine()`, like `placeStream` (app.js:1853). Call `prunePending` where
 
 **Verification:**
 - [x] Tests pass: `npm test`
-- [x] Headless smoke: new script next to `Temp/cdt-pw2/liverow_smoke.py`, with mocked busy chat, send,
+- [x] Headless smoke: new script next to `Temp/dt-pw2/liverow_smoke.py`, with mocked busy chat, send,
       transcript catch-up, turn end. 0 page errors, no duplicate bubble.
 
 **Dependencies:** Tasks 2, 3
@@ -159,6 +159,6 @@ behaviour is left to the manual check.
 - `npm test`: 214/214. `cargo test --workspace`: 391 passed, 0 failed.
 - Real transcript 7a058d90 parsed with the new rule: mid-turn prompts ("done?", "stop", "do all until
   done tell me", ...) now come out as user items.
-- Headless smoke `Temp/cdt-pw2/pending_smoke.py` (out-pending/): bubble shows 83-114 ms after Enter,
+- Headless smoke `Temp/dt-pw2/pending_smoke.py` (out-pending/): bubble shows 83-114 ms after Enter,
   between the stream and the work line, "Waiting" until the transcript has it, then one copy only; an
   older "yes" does not clear a new "yes"; turn end drops the tag and the entry goes 15 s later; 0 page errors.

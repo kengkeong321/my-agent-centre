@@ -869,7 +869,7 @@ export function mount(host) {
       note: (s) => { B.over = s || ''; B.sig = ''; if (s) setTimeout(() => { if (B.over === s) { B.over = ''; B.sig = ''; } }, 6000); },
     },
     onGameOver: (fn) => { onGameOverFn = fn; },
-    // For the headless check (window.__cas.office()).
+    // For the headless check (window.__dt.office()).
     state: () => ({
       desks: stations.size, labels: labels.childElementCount, frames, size, chessMoving: room.chess.moving(), batch: batch.stats(), calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
       shadowCasters: (() => { let n = 0; scene.traverse((o) => { if (o.isMesh && o.castShadow) n++; }); return n; })(),

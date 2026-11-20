@@ -1,4 +1,4 @@
-# Every push to main builds the Tauri (Rust) build of Claude Dev Tool and publishes it as a GitHub release
+# Every push to main builds the Tauri (Rust) build of Dev Tool and publishes it as a GitHub release
 # in the public kengkeong321/my-agent-centre-releases repo. Installed copies read that repo's update feed
 # (latest.json, read by tauri-plugin-updater in src-tauri/src/selfupdate.rs), download the new setup and
 # install it on restart.
@@ -94,7 +94,7 @@ jobs:
       # tauri::generate_context!() reads frontendDist (src-tauri/web, gitignored) at compile time, so the
       # test build needs it staged too.
       - run: node scripts/stage-web.js
-      # cdt-proc's tests query Win32_Process for real. WMI starts cold on a fresh runner, so wake it first.
+      # dt-proc's tests query Win32_Process for real. WMI starts cold on a fresh runner, so wake it first.
       - name: Warm up WMI
         shell: pwsh
         run: Get-CimInstance Win32_Process | Measure-Object | Select-Object -ExpandProperty Count
@@ -182,19 +182,19 @@ jobs:
         run: |
           out="$RUNNER_TEMP/assets"; mkdir -p "$out"
           # Pick this run's installer by version, never by glob, in case the bundle folder holds an older one.
-          exe="src-tauri/target/release/bundle/nsis/Claude Dev Tool_${VERSION}_x64-setup.exe"
+          exe="src-tauri/target/release/bundle/nsis/Dev Tool_${VERSION}_x64-setup.exe"
           [ -f "$exe" ] && [ -f "$exe.sig" ] || { echo "::error::$exe or its .sig not built"; ls -la src-tauri/target/release/bundle/nsis; exit 1; }
-          cp "$exe" "$out/ClaudeDevTool-Setup.exe"
-          cp "$exe.sig" "$out/ClaudeDevTool-Setup.exe.sig"
+          cp "$exe" "$out/DevTool-Setup.exe"
+          cp "$exe.sig" "$out/DevTool-Setup.exe.sig"
           node scripts/release-feeds.js "$out" "$VERSION"
           ls -la "$out"
-          size=$(stat -c %s "$out/ClaudeDevTool-Setup.exe")
+          size=$(stat -c %s "$out/DevTool-Setup.exe")
           echo "Installer size: $size bytes"
           if (( size > 15 * 1024 * 1024 )); then echo "::warning::installer is over the 15 MB budget"; fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ClaudeDevTool-${{ steps.version.outputs.version }}
+          name: DevTool-${{ steps.version.outputs.version }}
           path: ${{ runner.temp }}/assets
 
   publish:
@@ -211,7 +211,7 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ClaudeDevTool-${{ needs.build.outputs.version }}
+          name: DevTool-${{ needs.build.outputs.version }}
           path: ${{ runner.temp }}/assets
 
       # Created as a draft, filled, then published: a published release with no assets is already "latest"
@@ -240,7 +240,7 @@ jobs:
           printf '## Changes\n\n%s\n\n<!-- source: %s -->\n' "${log:-- No code changes.}" "$GITHUB_SHA" > "$notes"
           gh release view "$tag" --repo "$repo" > /dev/null 2>&1 \
             || gh release create "$tag" --repo "$repo" --title "$VERSION" --notes-file "$notes" --draft
-          assets=(ClaudeDevTool-Setup.exe ClaudeDevTool-Setup.exe.sig latest.json)
+          assets=(DevTool-Setup.exe DevTool-Setup.exe.sig latest.json)
           (cd "$RUNNER_TEMP/assets" && gh release upload "$tag" --repo "$repo" --clobber "${assets[@]}")
           uploaded=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' | tr -d '\r')
           for f in "${assets[@]}"; do

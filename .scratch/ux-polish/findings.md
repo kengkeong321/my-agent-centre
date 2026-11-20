@@ -45,7 +45,7 @@ Grouped into four bundles for approval. Row numbers are the audit's ranking.
 | # | area | file:line | finding | fix | effort |
 |---|---|---|---|---|---|
 | 21 | Hardcoded hex in CSS | styles.css:1185, 1149, 1146, 294, 798, 833, 378, 407, 1447, 1525, 735, 739, 1492-1493, 1359, 1267, 1296, 1374, 1268, 1297, 1491, 819 | Raw values repeat tokens. | `var(--surface)`, `--bg`, `--surface-2`, `--brand-ink`, `--info`; add `--warn-ink: #1b1b1b`; drop redundant fallbacks. | S |
-| 22 | Hardcoded hex in JS | app.js casTheme (editor), 5583-5585 (`TERM_THEME`) | Token colours copied as strings. | Read once via `getComputedStyle(root).getPropertyValue('--bg')` etc. (accent already wired). | S |
+| 22 | Hardcoded hex in JS | app.js dtTheme (editor), 5583-5585 (`TERM_THEME`) | Token colours copied as strings. | Read once via `getComputedStyle(root).getPropertyValue('--bg')` etc. (accent already wired). | S |
 | 23 | Empty states with no next step | app.js:308, 1641, 1609, 3531, 3604, 3615, 3954; styles.css:364; github.js:1844, 972 | Say what is missing, not what to do. | Add one action clause each ("…Start one with +", "Send a message below", "Connect a device, then ↻"). | S |
 | 24 | Composer placeholder | app.js:2343 | "Ctrl+L to focus or unfocus Claude" describes a shortcut, not what to type. | "Message Claude… (Ctrl+L)". | S |
 | 25 | Small jarring details | app.js:3837 (aria-label replaces visible text), app.js:2062 + styles.css:670 (mic does nothing), emoji beside SVG icons index.html:168, app.js:3844/3873/1182, mixed ✕/× glyphs, inline `style` index.html:132 app.js:6123/6134/6148 | Mismatches that add up. | aria-label only on glyph-only buttons; hide mic; SVG or text instead of emoji; one dismiss glyph (×); `.menu-note` class. | S–M |

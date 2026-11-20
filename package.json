@@ -1,6 +1,6 @@
 {
-  "name": "claude-dev-tool",
-  "productName": "Claude Dev Tool",
+  "name": "dev-tool",
+  "productName": "Dev Tool",
   "version": "3.0.0",
   "description": "Watch Claude agents as animated characters and follow what each one is doing, live.",
   "author": "kengkeong321",

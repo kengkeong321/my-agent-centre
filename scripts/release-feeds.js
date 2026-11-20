@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Writes the update feed for a Tauri release, next to ClaudeDevTool-Setup.exe and its .sig:
+// Writes the update feed for a Tauri release, next to DevTool-Setup.exe and its .sig:
 //   latest.json  tauri-plugin-updater (installed builds): version, signature, download URL.
 // Usage: node scripts/release-feeds.js <assets folder> <version>
 'use strict';
@@ -12,7 +12,7 @@ if (!dir || !/^\d+\.\d+\.\d+$/.test(version || '')) {
   process.exit(2);
 }
 const REPO = 'kengkeong321/my-agent-centre-releases';
-const EXE = 'ClaudeDevTool-Setup.exe';
+const EXE = 'DevTool-Setup.exe';
 const exe = path.join(dir, EXE);
 const url = `https://github.com/${REPO}/releases/download/v${version}/${EXE}`;
 
