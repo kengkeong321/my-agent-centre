@@ -1198,15 +1198,16 @@ impl Inner {
                 let b = e.get("content_block").cloned().unwrap_or(json!({}));
                 let bt = b.get("type").and_then(Value::as_str).unwrap_or("");
                 if TOOL_BLOCKS.contains(&bt) {
-                    self.buffer(chat, index, "tool", "", Some(s(b.get("name")).unwrap_or_default()));
+                    let tool = (s(b.get("name")).unwrap_or_default(), s(b.get("id")).unwrap_or_default());
+                    self.buffer(chat, index, "tool", "", Some(tool));
                 } else if bt == "text" {
                     if let Some(t) = s(b.get("text")) {
                         self.buffer(chat, index, "text", &t, None);
                     }
                 } else if bt == "thinking" {
-                    if let Some(t) = s(b.get("thinking")) {
-                        self.buffer(chat, index, "thinking", &t, None);
-                    }
+                    // Buffered even when empty, so the page shows "Thinking…" from the block's start, not
+                    // from its first text (a model that sends no thinking text would show nothing at all).
+                    self.buffer(chat, index, "thinking", &s(b.get("thinking")).unwrap_or_default(), None);
                 }
             }
             "content_block_delta" => {
@@ -1243,7 +1244,8 @@ impl Inner {
         self.out(chat, json!({ "type": "stream-end", "chatId": chat.id, "sessionId": sid, "messageId": mid }));
     }
 
-    fn buffer(self: &Arc<Self>, chat: &Arc<Chat>, index: Value, kind: &str, text: &str, tool_name: Option<String>) {
+    // tool: (name, tool_use id) for a tool block, so the page can match its live row to the transcript's.
+    fn buffer(self: &Arc<Self>, chat: &Arc<Chat>, index: Value, kind: &str, text: &str, tool: Option<(String, String)>) {
         let k = format!("{}|{kind}", js_to_string(Some(&index)));
         let mut cs = chat.st();
         match cs.buf.iter_mut().find(|(key, _)| *key == k) {
@@ -1257,7 +1259,9 @@ impl Inner {
                 b.insert("kind".into(), json!(kind));
                 b.insert("text".into(), json!(text));
                 if kind == "tool" {
-                    b.insert("toolName".into(), json!(tool_name.unwrap_or_default()));
+                    let (name, id) = tool.unwrap_or_default();
+                    b.insert("toolName".into(), json!(name));
+                    b.insert("toolId".into(), json!(id));
                 }
                 cs.buf.push((k, b));
             }

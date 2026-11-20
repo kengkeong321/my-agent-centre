@@ -499,6 +499,10 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .tool > summary::-webkit-details-marker { display: none; }
 .tool .nm { font-weight: 600; color: var(--text); white-space: nowrap; }
 .tool .dt { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.tool .dt:has(+ .step) { flex: 0 1 auto; max-width: 50%; }
+.tool .step { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.tool .step::before { content: "— "; color: var(--muted); }
+.since { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
 .tool.ok::before { background: var(--ok); }
 .tool.err::before { background: var(--danger); }
 .tool.run::before { background: none; border: 2px solid var(--brand); border-right-color: transparent; box-sizing: border-box; animation: spin .8s steps(24) infinite; }

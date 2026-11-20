@@ -9,6 +9,7 @@
 //! Events: 'chat' (the page's chat:event), 'permission', 'permission-done', 'auto-allowed' (Approvals, when
 //! this module owns them), 'rate-limit' ({ engine: 'codex', rows }: account/rateLimits/updated).
 use crate::approvals as cards;
+use crate::history;
 use crate::limits;
 use crate::rpc::{Incoming, Rpc};
 use cdt_claude::approvals::{now_ms, truthy, Approvals, HoldReq};
@@ -796,6 +797,17 @@ impl Inner {
                     self.begin_stream(chat, &id);
                 } else {
                     self.flush(chat);
+                    // A live row from the item's start: "Thinking…" for reasoning (its summary may never
+                    // come), a running tool row for a command, file change or tool call. item/completed
+                    // ends that stream; the page drops the row once the transcript has the item.
+                    if ty == "reasoning" {
+                        self.begin_stream(chat, &id);
+                        self.out(chat, "delta", json!({ "messageId": id, "index": 0, "kind": "thinking", "text": "" }));
+                    } else if let Some((tool, input)) = history::tool_of(item) {
+                        self.begin_stream(chat, &id);
+                        let text = history::detail_of(&tool, &input);
+                        self.out(chat, "delta", json!({ "messageId": id, "index": 0, "kind": "tool", "toolName": tool, "toolId": id, "text": text }));
+                    }
                     self.out(chat, "activity", json!({ "itemType": ty, "phase": "started" }));
                 }
             }

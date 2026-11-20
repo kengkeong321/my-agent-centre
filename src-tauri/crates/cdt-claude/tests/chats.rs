@@ -114,6 +114,11 @@ async fn a_chat_from_prewarm_to_interrupt() {
     let delta = ev.iter().find(|e| e["type"] == "delta" && e["kind"] == "text").unwrap();
     assert_eq!(delta["sessionId"], json!(sid));
     assert!(delta["messageId"].is_string());
+    // A tool block's start names the tool and its tool_use id; an empty thinking start is sent too.
+    let tool = ev.iter().find(|e| e["type"] == "delta" && e["kind"] == "tool").expect("tool delta");
+    assert_eq!(tool["toolName"], "Write");
+    assert_eq!(tool["toolId"], "toolu_01CQejN2WBxrVvENid1rBfiL");
+    assert!(ev.iter().any(|e| e["type"] == "delta" && e["kind"] == "thinking"), "thinking delta from an empty start");
     let result = ev.iter().find(|e| e["type"] == "result").unwrap();
     assert_eq!(result["error"], Value::Null);
     assert!(result.get("text").is_none(), "only a /command passes its result text on");

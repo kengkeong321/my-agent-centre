@@ -102,9 +102,11 @@
   // ─────────────────────────────────────────────────────────
 
   // ───── Streamed replies ────────────────────────────────────────────────────
-  // st: sessionId -> [{ id, final, at, blocks: Map(index -> { kind, text }) }], one entry per message being
-  // streamed (claude.rs, includePartialMessages). A streamed block shows until the transcript has the
-  // finished block.
+  // st: sessionId -> [{ id, final, at, blocks: Map(index -> block) }], one entry per message being streamed
+  // (claude.rs with includePartialMessages, cdt-codex chats.rs). block: { kind: 'text' | 'thinking' | 'tool',
+  // text, at: when it started, end: when the next block or the message end stopped it, toolName, toolId }.
+  // A streamed block shows until the transcript has the finished block.
+  const STREAM_KINDS = new Set(['text', 'thinking', 'tool']);
   function streamMsg(st, sessionId, messageId) {
     let list = st.get(sessionId);
     if (!list) { list = []; st.set(sessionId, list); }
@@ -112,32 +114,45 @@
     if (!m) { m = { id: messageId, final: false, at: 0, blocks: new Map() }; list.push(m); }
     return m;
   }
-  // Applies one stream event: a text or thinking delta grows its block, stream-start opens the message, any
-  // other event ends it. Returns 'delta', 'start' or 'end', or null when the event is not kept.
+  // Ends every block of a message that has no end yet.
+  const stopBlocks = (m, now, below) => { for (const [i, b] of m.blocks) if (b.end == null && (below == null || i < below)) b.end = now; };
+  // Applies one stream event: a text, thinking or tool delta grows its block (a new block stops the ones
+  // before it), stream-start opens the message, any other event ends it. Returns 'delta', 'start' or 'end',
+  // or null when the event is not kept.
   function applyStream(st, ev, now) {
     if (!ev.sessionId) return null;
     if (ev.type === 'delta') {
-      if (ev.kind !== 'text' && ev.kind !== 'thinking') return null;
+      if (!STREAM_KINDS.has(ev.kind)) return null;
       const m = streamMsg(st, ev.sessionId, ev.messageId);
       let b = m.blocks.get(ev.index);
-      if (!b) { b = { kind: ev.kind, text: '' }; m.blocks.set(ev.index, b); }
+      if (!b) {
+        stopBlocks(m, now, ev.index);
+        b = { kind: ev.kind, text: '', at: now, end: null };
+        if (ev.kind === 'tool') Object.assign(b, { toolName: ev.toolName || '', toolId: ev.toolId || '' });
+        m.blocks.set(ev.index, b);
+      }
       b.text += ev.text || '';
       return 'delta';
     }
     if (ev.type === 'stream-start') { streamMsg(st, ev.sessionId, ev.messageId); return 'start'; }
     const m = streamMsg(st, ev.sessionId, ev.messageId);
-    if (!m.final) { m.final = true; m.at = now; }
+    if (!m.final) { m.final = true; m.at = now; stopBlocks(m, now); }
     return 'end';
   }
-  // Blocks the transcript now has (its last 40 items) are dropped; a finished message with nothing left,
-  // or finished more than 15 s ago, goes too.
+  // A tool item with this id anywhere in the items (a subagent's calls are nested in children).
+  const hasTool = (items, id) => items.some((x) => x.role === 'tool' && (x.id === id || (x.children && hasTool(x.children, id))));
+  // Blocks the transcript now has (its last 40 items) are dropped: text and thinking by their text, a tool
+  // by its tool_use id. A thinking block with no text goes once it stopped (the next block started or the
+  // message ended): the transcript may never show it. A finished message with nothing left, or finished
+  // more than 15 s ago, goes too.
   function pruneStream(st, sessionId, items, now) {
     const list = st.get(sessionId);
     if (!list) return;
     const tail = items.slice(-40);
     const has = (b) => {
+      if (b.kind === 'tool') return !!b.toolId && hasTool(tail, b.toolId);
       const t = b.text.trim();
-      if (!t) return false;
+      if (!t) return b.kind === 'thinking' && b.end != null;
       if (b.kind === 'text') return tail.some((x) => (x.role === 'assistant' || x.role === 'command-output') && String(x.text).trim() === t);
       const head = t.slice(0, 200);
       return tail.some((x) => x.role === 'thinking' && String(x.text).startsWith(head));
@@ -150,8 +165,18 @@
   // process that died): they are finished as they stand, so pruneStream's rules drop them. → how many.
   function endStreams(st, sessionId, now) {
     let n = 0;
-    for (const m of st.get(sessionId) || []) if (!m.final) { m.final = true; m.at = now; n++; }
+    for (const m of st.get(sessionId) || []) if (!m.final) { m.final = true; m.at = now; stopBlocks(m, now); n++; }
     return n;
+  }
+  // The blocks to draw, in order: text needs text; a thinking or tool block shows from its start. A
+  // thinking block that stopped without any text has nothing left to show, so it goes at once.
+  const shown = (b) => (b.kind === 'text' ? !!b.text.trim() : b.kind === 'tool' || !!b.text.trim() || b.end == null);
+  function streamBlocks(st, sessionId) {
+    const out = [];
+    for (const m of st.get(sessionId) || []) {
+      for (const [i, b] of [...m.blocks].sort((x, y) => x[0] - y[0])) if (shown(b)) out.push({ k: `${m.id}|${i}`, b });
+    }
+    return out;
   }
   // ─────────────────────────────────────────────────────────
 
@@ -189,7 +214,7 @@
     slashToken,
     capital, effortName, nextMode, modeLabel,
     liveChat, itemSig, engineFor, engineReady, meterRows, ENGINES,
-    streamMsg, applyStream, pruneStream, endStreams,
+    streamMsg, applyStream, pruneStream, endStreams, streamBlocks,
     fmtBytes, attIcon, typeFromName,
   };
 });

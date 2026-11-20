@@ -96,7 +96,7 @@ pub fn state_of(item: Option<&Value>) -> &'static str {
     }
 }
 
-fn detail_of(tool: &str, input: &Value) -> String {
+pub fn detail_of(tool: &str, input: &Value) -> String {
     let d = match tool {
         "Bash" => s(input, "command"),
         "Edit" | "Read" => s(input, "file_path"),
@@ -128,8 +128,10 @@ fn failed(item: &Value) -> bool {
 }
 
 /// One item of the activity pane (cdt-logic transcript.rs shapes), or None for items it does not show.
+/// ts: the turn's start, used when the item has no startedAtMs of its own (older Codex versions).
 pub fn pane_item(item: &Value, ts: i64) -> Option<Value> {
     let ty = item["type"].as_str()?;
+    let ts = Some(ms(item, "startedAtMs")).filter(|t| *t > 0).unwrap_or(ts);
     match ty {
         "userMessage" => Some(json!({ "role": "user", "text": text_of_user(item), "ts": ts })),
         "agentMessage" => Some(json!({ "role": "assistant", "text": s(item, "text"), "ts": ts })),
@@ -265,7 +267,7 @@ mod tests {
                 { "type": "userMessage", "id": "u", "content": [{ "type": "text", "text": "fix the build" }] },
                 { "type": "reasoning", "id": "r", "summary": ["Looking at the error"], "content": [] },
                 { "type": "commandExecution", "id": "c", "command": "cargo build", "aggregatedOutput": "ok", "exitCode": 0, "status": "completed" },
-                { "type": "fileChange", "id": "f", "changes": [{ "path": "src/main.rs", "kind": "update" }], "status": "inProgress" },
+                { "type": "fileChange", "id": "f", "changes": [{ "path": "src/main.rs", "kind": "update" }], "status": "inProgress", "startedAtMs": 1_763_500_050_000_i64 },
             ]}],
         })
     }
@@ -296,6 +298,9 @@ mod tests {
         assert_eq!(items[0]["text"], "fix the build");
         assert_eq!((items[2]["tool"].as_str(), items[2]["text"].as_str(), items[2]["done"].as_bool()), (Some("Bash"), Some("cargo build"), Some(true)));
         assert_eq!((items[3]["tool"].as_str(), items[3]["done"].as_bool()), (Some("Edit"), Some(false)));
+        // An item's own start wins over the turn's, so a running row counts from when it started.
+        assert_eq!(items[2]["ts"], 1_763_500_000_000_i64);
+        assert_eq!(items[3]["ts"], 1_763_500_050_000_i64);
         assert_eq!(state_of(Some(&json!({ "type": "commandExecution" }))), "running");
         assert_eq!(state_of(Some(&json!({ "type": "fileChange" }))), "fixing");
         assert_eq!(state_of(Some(&json!({ "type": "webSearch" }))), "searching");

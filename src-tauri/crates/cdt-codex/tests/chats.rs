@@ -112,6 +112,10 @@ async fn approvals_round_trip_through_permission_cards() {
         ]
     );
     assert_eq!(t.rec.named("permission-done").len(), 3);
+    // Each tool item streams a live row from item/started (tool, detail, item id) until item/completed.
+    let tool = t.of_type("delta").into_iter().find(|d| d["kind"] == "tool" && d["toolId"] == "ce-1").expect("live command row");
+    assert_eq!((tool["toolName"].as_str(), tool["text"].as_str(), tool["messageId"].as_str()), (Some("Bash"), Some("cmd /c type note.txt"), Some("ce-1")));
+    assert!(t.of_type("stream-end").iter().any(|e| e["messageId"] == "ce-1"), "the row's stream ends with the item");
 }
 
 #[tokio::test(flavor = "multi_thread")]

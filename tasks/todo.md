@@ -1,5 +1,15 @@
 # Tasks: Live running row in chat
 
+## Status (2026-11-20, branch live-running-row)
+Tasks 1-6 are done. Verified with npm test, cargo test --workspace and a headless mocked-event check
+(Temp/cdt-pw2/liverow_smoke.py; 6 phases, 0 page errors). Not done yet: a live app run, which waits for "build".
+Task 1 answers:
+- The execution phase already showed: a running transcript row with a spinner. The gaps were the input phase
+  and an empty thinking start.
+- A subagent's transcript write reloads the parent chat: an agent event goes to scheduleActivityReload (app.js onAgent).
+- Codex: ThreadItem and item/started carry startedAtMs. thread/read has inProgress statuses. Whether
+  in-progress items are listed before they complete is unproven, so item/started also streams a live tool row.
+
 ## Task 1: Confirm the gaps
 **Description:** Confirm each silent phase before building. Use a headless page check with mocked
 events (CAS_SCREENSHOT / CAS_SCRIPT). For Codex, read the app-server protocol schema first

@@ -77,6 +77,44 @@ test('streams: deltas grow blocks, the end marks the message, the transcript\'s 
   R.pruneStream(st, 'unknown', [], 0);
 });
 
+test('streams: a tool block shows from its start until the transcript has its tool_use id', () => {
+  const st = new Map();
+  R.applyStream(st, { sessionId: 's', type: 'stream-start', messageId: 'm' }, 0);
+  R.applyStream(st, { sessionId: 's', type: 'delta', kind: 'thinking', messageId: 'm', index: 0, text: '' }, 100);
+  R.applyStream(st, { sessionId: 's', type: 'delta', kind: 'tool', messageId: 'm', index: 1, text: '', toolName: 'Write', toolId: 'toolu_1' }, 900);
+  const m = st.get('s')[0];
+  const tool = m.blocks.get(1);
+  assert.deepEqual({ ...tool }, { kind: 'tool', text: '', at: 900, end: null, toolName: 'Write', toolId: 'toolu_1' });
+  assert.equal(m.blocks.get(0).end, 900, 'the tool start stops the thinking block');
+  assert.deepEqual(R.streamBlocks(st, 's').map((x) => x.k), ['m|1'], 'the stopped empty thinking block is not drawn');
+  R.applyStream(st, { sessionId: 's', type: 'delta', kind: 'thinking', messageId: 'q', index: 0, text: '' }, 950);
+  assert.deepEqual(R.streamBlocks(st, 's').map((x) => x.k), ['m|1', 'q|0'], 'a running empty thinking block is drawn');
+  st.get('s').pop();
+
+  R.pruneStream(st, 's', [], 1000);
+  assert.equal(m.blocks.has(0), false, 'an empty thinking block goes once the next block started');
+  assert.ok(m.blocks.has(1), 'the tool block waits for the transcript');
+  R.applyStream(st, { sessionId: 's', type: 'stream-end', messageId: 'm' }, 2000);
+  assert.equal(tool.end, 2000);
+  R.pruneStream(st, 's', [{ role: 'tool', id: 'toolu_other', done: false }], 2100);
+  assert.ok(m.blocks.has(1), 'another tool id does not match');
+  R.pruneStream(st, 's', [{ role: 'tool', id: 'toolu_1', done: false }], 2200);
+  assert.equal(st.has('s'), false, 'the transcript row replaced it');
+
+  // A subagent's call is matched in the Agent row's children; an empty thinking block in an open message stays.
+  R.applyStream(st, { sessionId: 's', type: 'delta', kind: 'thinking', messageId: 'n', index: 0, text: '' }, 0);
+  R.applyStream(st, { sessionId: 's', type: 'delta', kind: 'tool', messageId: 'n', index: 1, toolName: 'Bash', toolId: 'kid' }, 10);
+  R.pruneStream(st, 's', [{ role: 'tool', id: 'a', children: [{ role: 'tool', id: 'kid' }] }], 20);
+  assert.equal(st.get('s')[0].blocks.has(1), false);
+  R.applyStream(st, { sessionId: 's', type: 'delta', kind: 'thinking', messageId: 'o', index: 0, text: '' }, 30);
+  R.pruneStream(st, 's', [], 40);
+  assert.ok(st.get('s').find((x) => x.id === 'o').blocks.has(0), 'still thinking: no next block, no end');
+  R.endStreams(st, 's', 50);
+  assert.equal(st.get('s').find((x) => x.id === 'o').blocks.get(0).end, 50, 'endStreams stops its blocks');
+  R.pruneStream(st, 's', [], 60);
+  assert.equal(st.has('s'), false);
+});
+
 test('streams: an interrupted message with no end is finished by endStreams and then goes', () => {
   const st = new Map();
   R.applyStream(st, { type: 'stream-start', sessionId: 's', messageId: 'm1' }, 0);

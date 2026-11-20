@@ -288,6 +288,7 @@
   function tick() {
     if (document.hidden || !S.cfg) return;
     PERF.ticks++;
+    updateRunTimers();
     if (Date.now() >= (S.nextChangeAt || 0)) { dirty(); return; }
     updateAges();
     if (O.view && O.view.refreshPop) O.view.refreshPop(Date.now());
@@ -1575,17 +1576,37 @@
       it.resultMd ? el('div', { class: 'md-body', html: Markdown.render(it.result) }) : el('pre', { text: it.result }));
   }
 
+  // Seconds a running step has taken; tick() keeps every [data-run-since] counting.
+  const sinceNode = (ts) => el('span', { class: 'since', 'data-run-since': String(ts), text: fmtDur(Date.now() - ts) });
+  function updateRunTimers() {
+    const now = Date.now();
+    for (const n of document.querySelectorAll('#panelView [data-run-since]')) setText(n, fmtDur(now - Number(n.dataset.runSince)));
+  }
+  const isRunning = (it, now) => it.role === 'tool' && !it.done && it.ts && now - it.ts < RUNNING_MAX_MS;
+  // The newest call still running under an Agent row, the deepest one when a subagent runs its own.
+  function runningStep(kids, now) {
+    for (let i = kids.length - 1; i >= 0; i--) {
+      const k = kids[i];
+      if (isRunning(k, now)) return runningStep(k.children || [], now) || k;
+    }
+    return null;
+  }
   function toolRow(it, now) {
     const def = stateDef(it.state);
-    const running = !it.done && it.ts && now - it.ts < RUNNING_MAX_MS;
+    const running = isRunning(it, now);
     const status = it.error ? 'err' : it.done ? 'ok' : running ? 'run' : 'stale';
     const kids = it.children || [];
     const label = it.desc || it.text || '';
     const input = inputNode(it);
+    // A running Agent row names its current step, so the work shows while the row is closed.
+    const step = running && kids.length ? runningStep(kids, now) : null;
+    const stepText = step ? [step.tool, step.desc || step.text].filter(Boolean).join(': ') : '';
     const d = el('details', { class: `tool tl ${status}`, style: `--accent:${def.color}` },
       el('summary', { title: [{ ok: 'Finished', err: 'Failed', run: 'Running', stale: 'No result' }[status], it.ts ? fmtClock(it.ts) : null].filter(Boolean).join(' · ') },
         el('span', { class: 'nm', text: it.tool }),
-        el('span', { class: 'dt', text: label, title: it.text && it.text !== label ? it.text : label })),
+        el('span', { class: 'dt', text: label, title: it.text && it.text !== label ? it.text : label }),
+        step ? el('span', { class: 'step', text: stepText, title: stepText }) : null,
+        running ? sinceNode((step || it).ts) : null),
       input ? el('div', { class: 'io-block' }, el('div', { class: 'lbl', text: 'IN' }), input) : null,
       resultNode(it),
       kids.length ? el('div', { class: 'subs' }, kids.map((k, i) => itemNode(k, `${it.id}/${i}`, now, kids[i + 1]))) : null);
@@ -1846,25 +1867,40 @@
       if (box && box._nodes && t && t.sessionId === sessionId) placeStream(box, sessionId);
     }, 60));
   }
+  // A tool block is the transcript's running row before the transcript has it: the tool's name, its input
+  // once known ("Preparing…" while the model still writes it) and the seconds since it started. Thinking
+  // counts too, from its start, with or without text, and says how long it took once the next block starts.
   function paintStream(box) {
     const c = box._stream;
-    const list = ST.get(box._streamFor) || [];
-    const want = [];
-    for (const m of list) for (const [i, b] of [...m.blocks].sort((x, y) => x[0] - y[0])) if (b.text.trim()) want.push({ k: `${m.id}|${i}`, b });
+    const want = ChatRules.streamBlocks(ST, box._streamFor);
     const have = new Map([...c.children].map((n) => [n.dataset.k, n]));
     for (const [k, n] of have) if (!want.some((w) => w.k === k)) n.remove();
     for (const { k, b } of want) {
       let n = have.get(k);
       if (!n) {
         n = b.kind === 'thinking'
-          ? el('details', { class: 'thinking tl live', 'data-k': k, open: !!S.chatExpand }, el('summary', { text: 'Thinking…' }), el('pre'))
-          : el('div', { class: 'msg assistant tl live', 'data-k': k });
+          ? el('details', { class: 'thinking tl live', 'data-k': k, open: !!S.chatExpand }, el('summary'), el('pre'))
+          : b.kind === 'tool'
+            ? el('details', { class: 'tool tl run live', 'data-k': k },
+              el('summary', { title: 'Running' }, el('span', { class: 'nm', text: b.toolName || 'Tool' }), el('span', { class: 'dt' }), sinceNode(b.at)))
+            : el('div', { class: 'msg assistant tl live', 'data-k': k });
+        n._len = -1;
         c.append(n);
         if (box._ro) box._ro.observe(n);
+      }
+      if (b.kind === 'thinking') {
+        const state = b.end == null ? 'run' : 'end';
+        if (n._state !== state) {
+          n._state = state;
+          const sum = n.querySelector('summary');
+          if (state === 'run') sum.replaceChildren('Thinking… ', sinceNode(b.at));
+          else sum.replaceChildren(`Thought for ${b.end - b.at < 1000 ? '1s' : fmtDur(b.end - b.at)}`);
+        }
       }
       if (n._len === b.text.length) continue;
       n._len = b.text.length;
       if (b.kind === 'thinking') n.querySelector('pre').textContent = b.text;
+      else if (b.kind === 'tool') { const dt = n.querySelector('.dt'); setText(dt, b.text || 'Preparing…'); dt.title = b.text || ''; }
       else n.innerHTML = Markdown.render(b.text);
     }
     if (S.activity.stick && box._toBottom) box._toBottom();
