@@ -1,5 +1,5 @@
 // Chat rules: the composer's permission modes and efforts, which live chat a target sends through, how a
-// streamed reply is kept until the transcript has it, when the chat list must redraw an item, which usage
+// streamed reply and a prompt sent mid-turn are kept until the transcript has them, when the chat list must redraw an item, which usage
 // meter rows show, and how an attachment is labelled. Pure: every input is passed in, so the same file
 // serves the page (a classic <script> that sets window.ChatRules) and the tests (require). It never touches the DOM,
 // window.stage, localStorage or app.js state; app.js keeps thin adapters with the old names. Needs
@@ -180,6 +180,55 @@
   }
   // ─────────────────────────────────────────────────────────
 
+  // ───── Sent prompts the transcript does not have yet ────────────────────────────────────────────────────
+  // A prompt sent while a turn runs shows at once, marked waiting, until the transcript has it: Claude
+  // records it at the next tool result (a queued_command, read as a user item), Codex once the steered input
+  // is in the thread. st: sessionId -> [{ id, text, key, at, seen, idleAt }]. seen counts the user items
+  // already there when it was sent, by (ts, prompt), so an earlier prompt with the same words never stands
+  // in for it, and two same prompts need two new items.
+  // The prompt as both sides spell it: the "Attached files" list differs (the backend adds type and size).
+  const promptKey = (text) => String(text || '').split('\n\nAttached files:')[0].replace(/\s+/g, ' ').trim();
+  const isPrompt = (x) => x && x.role === 'user' && !x.command;
+  const itemKey = (x) => `${x.ts == null ? '' : x.ts}|${promptKey(x.text)}`;
+  const countKeys = (items) => {
+    const m = new Map();
+    for (const x of items || []) if (isPrompt(x)) { const k = itemKey(x); m.set(k, (m.get(k) || 0) + 1); }
+    return m;
+  };
+  let pendingSeq = 0;
+  // items: the session's transcript items as last drawn. → the new entry.
+  function addPending(st, sessionId, text, items, now) {
+    let list = st.get(sessionId);
+    if (!list) { list = []; st.set(sessionId, list); }
+    const p = { id: `p${++pendingSeq}`, text: String(text || ''), key: promptKey(text), at: now, seen: countKeys(items), idleAt: null };
+    list.push(p);
+    return p;
+  }
+  // Entries the transcript now has go, oldest first, each taking one new user item with its words. One
+  // still there 15 s after its turn ended goes too: the transcript is final by then. → how many went.
+  function prunePending(st, sessionId, items, now) {
+    const list = st.get(sessionId);
+    if (!list) return 0;
+    const have = countKeys(items);
+    const taken = new Map();
+    const keep = list.filter((p) => {
+      for (const [k, n] of have) {
+        if (k.slice(k.indexOf('|') + 1) !== p.key) continue;
+        if (n - (p.seen.get(k) || 0) - (taken.get(k) || 0) > 0) { taken.set(k, (taken.get(k) || 0) + 1); return false; }
+      }
+      return !(p.idleAt != null && now - p.idleAt > 15000);
+    });
+    if (keep.length) st.set(sessionId, keep); else st.delete(sessionId);
+    return list.length - keep.length;
+  }
+  // The turn ended: what is still waiting was not taken in this turn, so it is no longer marked waiting.
+  function idlePending(st, sessionId, now) {
+    for (const p of st.get(sessionId) || []) if (p.idleAt == null) p.idleAt = now;
+  }
+  // The entries to draw, in send order: { id, text, waiting }.
+  const pendingFor = (st, sessionId) => (st.get(sessionId) || []).map((p) => ({ id: p.id, text: p.text, waiting: p.idleAt == null }));
+  // ─────────────────────────────────────────────────────────
+
   // ───── Attachments ────────────────────────────────────────────────────
   const MAX_FILES = 20;
   const { fmtBytes } = FileTypes;
@@ -215,6 +264,7 @@
     capital, effortName, nextMode, modeLabel,
     liveChat, itemSig, engineFor, engineReady, meterRows, ENGINES,
     streamMsg, applyStream, pruneStream, endStreams, streamBlocks,
+    addPending, prunePending, idlePending, pendingFor,
     fmtBytes, attIcon, typeFromName,
   };
 });

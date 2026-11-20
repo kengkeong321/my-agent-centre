@@ -1704,6 +1704,7 @@
     if (!r.items.length && !r.error) box.append(el('div', { class: 'empty', text: 'Nothing in this session yet. Send a message below to start.' }));
     box.append(workLine());
     pruneStream(s.sessionId, r.items);
+    prunePending(s.sessionId, r.items);
     placeStream(box, s.sessionId);
 
     // Items that arrived while the user reads further up turn the pill into "New messages".
@@ -1826,6 +1827,7 @@
     if (!S.activity.stick && count > (S.activity.count || 0)) S.activity.unread = true;
     S.activity.count = count;
     pruneStream(s.sessionId, r.items);
+    prunePending(s.sessionId, r.items);
     placeStream(box, s.sessionId);
     if (box._showJump) box._showJump();
     if (S.activity.stick && box._toBottom) requestAnimationFrame(box._toBottom);
@@ -1849,13 +1851,60 @@
   }
   // Blocks the transcript now has are dropped; a finished message still left after a while goes too.
   const pruneStream = (sessionId, items) => ChatRules.pruneStream(ST, sessionId, items, Date.now());
-  // The stream's container sits just above the "working" line of the chat it belongs to.
+  // ── Sent prompts the transcript does not have yet: a prompt sent while a turn runs shows at once,
+  // under the turn, marked "Waiting", until the transcript has it (lib/chat-rules.js addPending,
+  // prunePending). seen: the transcript items last drawn, so an older prompt with the same words never
+  // stands in for a new one.
+  const PT = new Map(); // sessionId -> [{ id, text, key, at, seen, idleAt }]
+  const seen = { sessionId: null, items: [] };
+  function prunePending(sessionId, items) {
+    seen.sessionId = sessionId;
+    seen.items = items;
+    ChatRules.prunePending(PT, sessionId, items, Date.now());
+  }
+  function addPending(sessionId, text) {
+    ChatRules.addPending(PT, sessionId, text, seen.sessionId === sessionId ? seen.items : [], Date.now());
+    paintStreamSoon(sessionId);
+  }
+  // The turn ended: what it did not take in loses its "Waiting" mark, and goes once the transcript is final.
+  function idlePending(sessionId) {
+    if (!PT.has(sessionId)) return;
+    ChatRules.idlePending(PT, sessionId, Date.now());
+    paintStreamSoon(sessionId);
+    setTimeout(() => {
+      if (seen.sessionId === sessionId && ChatRules.prunePending(PT, sessionId, seen.items, Date.now())) paintStreamSoon(sessionId);
+    }, 15100);
+  }
+  function paintPending(box) {
+    const c = box._pending;
+    const want = ChatRules.pendingFor(PT, box._streamFor);
+    const have = new Map([...c.children].map((n) => [n.dataset.k, n]));
+    for (const [k, n] of have) if (!want.some((p) => p.id === k)) n.remove();
+    for (const p of want) {
+      let n = have.get(p.id);
+      if (!n) {
+        n = userBubble(p.text);
+        n.dataset.k = p.id;
+        n.append(el('span', { class: 'wait-tag', text: 'Waiting' }));
+        c.append(n);
+        if (box._ro) box._ro.observe(n);
+      }
+      const tag = n.querySelector('.wait-tag');
+      if (tag.hidden !== !p.waiting) tag.hidden = !p.waiting;
+    }
+  }
+  // The stream's container sits just above the "working" line of the chat it belongs to, and the sent
+  // prompts' container between them.
   function placeStream(box, sessionId) {
     if (!box._stream) box._stream = el('div', { class: 'stream' });
+    if (!box._pending) box._pending = el('div', { class: 'pending-sent' });
     const w = workLine();
-    if (box._stream.parentNode !== box || box._stream.nextSibling !== w) box.insertBefore(box._stream, w.parentNode === box ? w : null);
+    const at = w.parentNode === box ? w : null;
+    if (box._pending.parentNode !== box || box._pending.nextSibling !== at) box.insertBefore(box._pending, at);
+    if (box._stream.parentNode !== box || box._stream.nextSibling !== box._pending) box.insertBefore(box._stream, box._pending);
     box._streamFor = sessionId;
     paintStream(box);
+    paintPending(box);
   }
   const paintTimers = new Map();
   function paintStreamSoon(sessionId) {
@@ -2517,7 +2566,7 @@
     let icon = '↑';
     let label = 'Send (Enter)';
     if (busy && empty) { icon = '■'; label = 'Stop (Esc)'; }
-    else if (busy) label = 'Queue — runs after the current turn (Enter)';
+    else if (busy) label = `Send — ${eng === 'codex' ? 'Codex' : 'Claude'} reads it at its next step (Enter)`;
     else if (mode === 'vscode') label = 'Send to VS Code (Enter)';
     else if (mode === 'queue') label = 'Queue — sends when that turn ends (Enter)';
     setText(u.send, icon);
@@ -3421,6 +3470,7 @@
     u.sending = true;
     updateComposer();
     let r;
+    let wasBusy = false;
     // While a session has queued messages a new one joins them, so it never overtakes them.
     if (mode === 'queue' || (t.sessionId && queuedFor(t.sessionId).length)) {
       const attachments = files.map(({ path, name: n, type, size }) => ({ path, name: n, type, size }));
@@ -3434,6 +3484,7 @@
       if (r && r.ok) r.handedOff = true;
     } else {
       const eng = chatEngine(t);
+      wasBusy = !!(c && c.busy);
       setStatus(c ? '' : eng === 'codex' ? 'Starting Codex…' : 'Starting Claude…');
       const attachments = files.map(({ path, name: n, type, size }) => ({ path, name: n, type, size }));
       const req = { chatId: c && c.chatId, sessionId: t.sessionId, cwd: t.cwd, prompt: text, attachments, ...chatOpts() };
@@ -3452,6 +3503,9 @@
       updateComposer();
       return;
     }
+    // Sent into a running turn: shown at once, as the transcript takes a while to have it. A slash
+    // command is left out: the transcript shows it as a command, never as these words.
+    if (wasBusy && t.sessionId && !text.startsWith('/')) addPending(t.sessionId, shownText(text || 'See the attached files.', files));
     if (!C.chats.has(r.chatId)) C.chats.set(r.chatId, { chatId: r.chatId, sessionId: t.sessionId, busy: true, engine: r.engine || 'claude', ...chatOpts() });
     if (t.start) { t.start.shown.push(shownText(text, files)); paintStart(t.start); }
     if (r.runtime) { C.runtime = { ok: true, ...r.runtime }; renderRuntime(); }
@@ -3548,8 +3602,10 @@
       trySelectNew();
     } else if (ev.type === 'busy' || ev.type === 'idle') {
       c.busy = ev.type === 'busy';
+      if (ev.type === 'idle' && ev.sessionId) idlePending(ev.sessionId);
     } else if (ev.type === 'result') {
       c.busy = false;
+      if (ev.sessionId) idlePending(ev.sessionId);
       if (mine()) setStatus(ev.error || '', !!ev.error);
       if (ev.sessionId && ChatRules.endStreams(ST, ev.sessionId, Date.now())) paintStreamSoon(ev.sessionId);
       if (ev.text && ev.sessionId) {
@@ -3567,6 +3623,7 @@
       if (st) { st.ended = true; paintStart(st); renderShell(); }
       for (const [id, p] of C.asks) if (p.chatId === ev.chatId) C.asks.delete(id);
       if (was && was.busy) setStatus('Claude stopped.', true);
+      if (ev.sessionId) idlePending(ev.sessionId);
       // A process that died mid-message sent no stream-end: its half-written bubble is finished here.
       if (ev.sessionId && ChatRules.endStreams(ST, ev.sessionId, Date.now())) paintStreamSoon(ev.sessionId);
     }

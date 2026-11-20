@@ -55,6 +55,31 @@ fn pairs(v: &Value, keys: &[&str]) -> Vec<Vec<Value>> {
     v["items"].as_array().unwrap().iter().map(|i| keys.iter().map(|k| i.get(*k).cloned().unwrap_or(Value::Null)).collect()).collect()
 }
 
+fn queued(prompt: Value, mode: &str, ts: &str) -> Value {
+    json!({ "type": "attachment", "timestamp": ts, "attachment": { "type": "queued_command", "commandMode": mode, "prompt": prompt, "timestamp": ts } })
+}
+
+#[test]
+fn a_prompt_sent_mid_turn_shows_where_claude_took_it_in() {
+    let v = read(&[
+        u("first"),
+        a(json!([tool_use("t1", "Bash", json!({ "command": "sleep 20" }))])),
+        user(json!([tool_result("t1", json!("ok"), false)]), json!({})),
+        queued(json!("second"), "prompt", "2026-10-02T10:00:05.000Z"),
+        queued(json!([{ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AAAA" } }, { "type": "text", "text": "with a picture" }]), "prompt", T0),
+        queued(json!("<task-notification>\n<task-id>abc</task-id>\n</task-notification>"), "task-notification", T0),
+        json!({ "type": "attachment", "timestamp": T0, "attachment": { "type": "output_style", "style": "default" } }),
+    ]);
+    assert_eq!(pairs(&v, &["role", "text"]), vec![
+        vec![json!("user"), json!("first")],
+        vec![json!("tool"), json!("Bash")],
+        vec![json!("user"), json!("second")],
+        vec![json!("user"), json!("with a picture")],
+    ]);
+    // The time the prompt was sent, which the record carries.
+    assert_eq!(v["items"][2]["ts"], json!(1_790_935_205_000_i64));
+}
+
 #[test]
 fn keeps_typed_prompts_and_slash_commands_drops_meta_and_tool_result_records() {
     let v = read(&[

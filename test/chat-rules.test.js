@@ -233,3 +233,46 @@ test('liveChat: a starting chat\'s tab finds its chat by chatId, never the share
   assert.equal(R.liveChat(chats, 'c2', { sessionId: null, chatId: 'c1' }).chatId, 'c1');
   assert.equal(R.liveChat(chats, null, { sessionId: null, chatId: 'gone' }), null);
 });
+
+test('pending prompts: shown until the transcript has them, one new item each, older same words never count', () => {
+  const st = new Map();
+  const old = [{ role: 'user', text: 'yes', ts: 100 }, { role: 'assistant', text: 'ok', ts: 110 }];
+  R.addPending(st, 's', 'yes', old, 1000);
+  R.addPending(st, 's', 'yes', old, 1001);
+  assert.deepEqual(R.pendingFor(st, 's').map((p) => [p.text, p.waiting]), [['yes', true], ['yes', true]]);
+  // The earlier "yes" is still there: nothing goes.
+  assert.equal(R.prunePending(st, 's', old, 1100), 0);
+  // One new "yes" takes the first entry only.
+  const one = [...old, { role: 'user', text: 'yes', ts: 1000 }];
+  assert.equal(R.prunePending(st, 's', one, 1200), 1);
+  assert.equal(R.pendingFor(st, 's').length, 1);
+  // Codex steers into the running turn, so both new items carry the turn's start: still two items, two entries.
+  const two = [...one, { role: 'user', text: 'yes', ts: 1000 }];
+  assert.equal(R.prunePending(st, 's', two, 1300), 1);
+  assert.equal(st.has('s'), false);
+  assert.deepEqual(R.pendingFor(st, 's'), []);
+  assert.equal(R.prunePending(st, 'none', [], 0), 0);
+});
+
+test('pending prompts: the attached-files list and spacing do not matter; a slash command is not a prompt', () => {
+  const st = new Map();
+  R.addPending(st, 's', 'look at this\n\nAttached files:\n- C:\a.png', [], 0);
+  R.addPending(st, 's', 'run it', [], 0);
+  assert.equal(R.prunePending(st, 's', [{ role: 'user', text: 'run  it', ts: 5, command: true }], 10), 0);
+  assert.equal(R.prunePending(st, 's', [{ role: 'user', text: 'look at this\n\nAttached files:\n- C:\a.png (image/png, 2 KB)', ts: 5 }], 10), 1);
+  assert.deepEqual(R.pendingFor(st, 's').map((p) => p.text), ['run it']);
+  assert.equal(R.prunePending(st, 's', [{ role: 'user', text: ' run\nit ', ts: 6 }], 20), 1);
+});
+
+test('pending prompts: a turn that ends without taking one drops the waiting mark, then it goes 15 s later', () => {
+  const st = new Map();
+  R.addPending(st, 's', 'second', [], 0);
+  R.idlePending(st, 's', 1000);
+  assert.deepEqual(R.pendingFor(st, 's').map((p) => p.waiting), [false]);
+  assert.equal(R.prunePending(st, 's', [], 15000), 0);
+  assert.equal(R.prunePending(st, 's', [], 16001), 1);
+  // The next turn takes it in before then: it goes as soon as the transcript has it.
+  R.addPending(st, 's', 'third', [], 20000);
+  R.idlePending(st, 's', 21000);
+  assert.equal(R.prunePending(st, 's', [{ role: 'user', text: 'third', ts: 21500 }], 22000), 1);
+});

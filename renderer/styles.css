@@ -475,6 +475,8 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .messages { flex: 1; overflow: auto; padding: 10px 14px 150px; display: flex; flex-direction: column; gap: 0; font-size: 13px; line-height: 1.5; }
 .msg { max-width: 100%; }
 .msg.user { align-self: stretch; margin: 10px 0 12px; padding: 12px 16px; background: color-mix(in srgb, var(--surface-2) 45%, var(--bg)); border: 1px solid var(--line); border-radius: 8px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pending-sent .msg.user { position: relative; }
+.pending-sent .wait-tag { position: absolute; top: 6px; right: 10px; font-size: 11px; color: var(--muted); }
 .tl { position: relative; padding: 5px 0 5px 28px; margin: 0; }
 .tl::before { content: ""; position: absolute; left: 9px; top: 12px; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
 .tl:has(+ .tl)::after { content: ""; position: absolute; left: 12.5px; top: 24px; bottom: -8px; width: 1px; background: var(--border); }
@@ -498,9 +500,9 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .tool > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 8px; padding: 0; min-width: 0; }
 .tool > summary::-webkit-details-marker { display: none; }
 .tool .nm { font-weight: 600; color: var(--text); white-space: nowrap; }
-.tool .dt { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.tool .dt { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
 .tool .dt:has(+ .step) { flex: 0 1 auto; max-width: 50%; }
-.tool .step { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.tool .step { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
 .tool .step::before { content: "— "; color: var(--muted); }
 .since { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
 .tool.ok::before { background: var(--ok); }

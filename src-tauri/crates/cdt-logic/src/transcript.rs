@@ -203,6 +203,18 @@ fn apply(items: &mut Vec<Item>, o: &Value, tools: &mut Tools, classify: &dyn Cla
         }
         return;
     }
+    // A prompt sent while a turn runs: Claude takes it in at the next tool result and records it there as
+    // a queued_command attachment, not a user record. It reads as the user record it stands for. Queued
+    // task-notifications are not prompts.
+    if otype == Some("attachment") {
+        let a = o.get("attachment");
+        if js::get(a, "type").and_then(|t| t.as_str()) == Some("queued_command") && js::get(a, "commandMode").and_then(|m| m.as_str()) != Some("task-notification") {
+            let prompt = js::get(a, "prompt").cloned().unwrap_or(Value::Null);
+            let rec = json!({ "type": "user", "message": { "role": "user", "content": prompt }, "timestamp": o.get("timestamp").cloned().unwrap_or(Value::Null) });
+            apply(items, &rec, tools, classify);
+        }
+        return;
+    }
     if otype == Some("user") && !js::truthy(o.get("isMeta")) {
         let results = tool_results_of(o);
         if !results.is_empty() {
