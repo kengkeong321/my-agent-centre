@@ -179,9 +179,9 @@ badge, and pin two project folders:
 
 ## Making a release (owner)
 
-Push to `main`. Every push (except one that changes only `*.md` or `docs/`), or a manual run of the
-workflow, makes GitHub Actions ([.github/workflows/release-tauri.yml](.github/workflows/release-tauri.yml))
-build the installer and publish `ClaudeDevTool-Setup.exe`, its `.sig` and the `latest.json` update feed as a
+A push to `main` does not release. Try the change first, then run the workflow by hand: Actions → Release
+(Tauri) → Run workflow, or `gh workflow run release-tauri.yml`. GitHub Actions
+([.github/workflows/release-tauri.yml](.github/workflows/release-tauri.yml)) then builds the installer and publish `ClaudeDevTool-Setup.exe`, its `.sig` and the `latest.json` update feed as a
 release in the public [my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases)
 repository. Tags do not trigger it.
 
