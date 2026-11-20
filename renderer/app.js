@@ -714,7 +714,7 @@
       if (isStartKey(key)) {
         const e = C.starting.get(key.slice(START.length));
         if (!e) continue;
-        items.push({ id: key, label: e.label, icon: 'claude', st: e.ended ? '' : 'live', dot: '', ask: false, title: `${e.label} · ${e.cwd}`, closable: true, session: true, on: act === 'chat' && S.selected === key });
+        items.push({ id: key, label: e.label, icon: 'claude', st: e.ended ? '' : 'live', dot: '', ask: false, title: e.label, closable: true, session: true, on: act === 'chat' && S.selected === key });
         continue;
       }
       const s = S.sessions.get(key);
@@ -722,7 +722,7 @@
       const st = sessionStatus(s, now);
       const label = sTitle(s);
       const dot = st === 'ask' ? 'ask' : st === 'idle' && !s.dormant && s.lastTs > (seen[key] || 0) ? 'done' : '';
-      items.push({ id: key, label, icon: 'claude', st, dot, ask: st === 'ask', title: s.project ? `${label} · ${s.project}` : label, closable: true, session: true, on: act === 'chat' && S.selected === key });
+      items.push({ id: key, label, icon: 'claude', st, dot, ask: st === 'ask', title: label, closable: true, session: true, on: act === 'chat' && S.selected === key });
     }
     // After the open tabs, so a new session opens to the right; select() later appends its key in the same slot.
     // A pending New session keeps its tab while another one is selected; × drops it (closeNewTab).
