@@ -1,7 +1,7 @@
 {
   "name": "claude-dev-tool",
   "productName": "Claude Dev Tool",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Watch Claude agents as animated characters and follow what each one is doing, live.",
   "author": "kengkeong321",
   "license": "UNLICENSED",
