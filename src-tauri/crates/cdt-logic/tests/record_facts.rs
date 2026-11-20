@@ -54,12 +54,16 @@ fn cut_keeps_short_text_and_marks_a_cut_one() {
 
 // ───── Titles ────────────────────────────────────────────────────
 #[test]
-fn titles_in_file_order_a_later_line_wins() {
+fn titles_in_the_first_ai_title_sticks_and_a_later_rename_wins() {
     let text = line(&json!({ "type": "ai-title", "aiTitle": "First", "sessionId": "s" }))
         + &line(&u("hi"))
         + &line(&json!({ "type": "custom-title", "customTitle": "Mine", "sessionId": "s" }))
-        + &line(&json!({ "type": "ai-title", "aiTitle": "Second", "sessionId": "s" }));
-    assert_eq!(f::titles_in(&text, Titles::default()), titles(Some("Second"), Some("Mine")));
+        + &line(&json!({ "type": "ai-title", "aiTitle": "Second", "sessionId": "s" }))
+        + &line(&json!({ "type": "custom-title", "customTitle": "Mine again", "sessionId": "s" }));
+    assert_eq!(f::titles_in(&text, Titles::default()), titles(Some("First"), Some("Mine again")));
+    // A head's AI name is kept when the tail is read into it.
+    let head = f::titles_in(&line(&json!({ "type": "ai-title", "aiTitle": "Head" })), Titles::default());
+    assert_eq!(f::titles_in(&line(&json!({ "type": "ai-title", "aiTitle": "Tail" })), head), titles(Some("Head"), None));
 }
 
 #[test]
@@ -187,17 +191,37 @@ fn first_prompt_in_head() {
 
 #[test]
 fn a_head_without_a_typed_prompt_is_named_after_its_first_command() {
-    let skill = "<command-message>agent-skills:interview-me</command-message>\n<command-name>/agent-skills:interview-me</command-name>\n<command-args>Issues /\n  Before Changes</command-args>";
+    let bare = "<command-message>agent-skills:interview-me</command-message>\n<command-name>/agent-skills:interview-me</command-name>\n<command-args></command-args>";
     let head = line(&user_rec(json!("<local-command-caveat>Caveat</local-command-caveat>"), json!({ "isMeta": true })))
-        + &line(&u(skill))
+        + &line(&u("<command-name>/advisor</command-name>\n            <command-message>advisor</command-message>\n            <command-args>opus</command-args>"))
+        + &line(&u(bare))
         + &line(&user_rec(json!("skill body"), json!({ "isMeta": true })))
         + &line(&user_rec(json!([{ "type": "tool_result", "tool_use_id": "x", "content": "answer" }]), json!({})))
         + &line(&u("<command-name>/clear</command-name>"));
-    assert_eq!(f::first_label_in(&head), Some(("/agent-skills:interview-me Issues / Before Changes".to_string(), true)));
-    assert_eq!(f::first_prompt_in(&head).as_deref(), Some("/agent-skills:interview-me Issues / Before Changes"));
+    assert_eq!(f::first_label_in(&head), Some(("/advisor opus".to_string(), true)));
+    assert_eq!(f::first_prompt_in(&head).as_deref(), Some("/advisor opus"));
     // A prompt typed after the command still names the session.
     let typed = head + &line(&u("fix login"));
     assert_eq!(f::first_label_in(&typed), Some(("fix login".to_string(), false)));
+}
+
+#[test]
+fn a_skill_command_sent_with_a_request_is_named_after_the_request() {
+    let skill = "<command-message>agent-skills:interview-me</command-message>\n<command-name>/agent-skills:interview-me</command-name>\n<command-args>Issues /\n  Before Changes\n\nAttached files:\n- C:\\a\\b.png (image/png, 2.0 KB)</command-args>";
+    assert_eq!(f::first_request_of(&u(skill)).as_deref(), Some("Issues / Before Changes"));
+    let head = line(&u(skill)) + &line(&u("3"));
+    assert_eq!(f::first_label_in(&head), Some(("Issues / Before Changes".to_string(), false)), "a short reply does not replace the request");
+    // A local command's args are a setting, not a request; a skill sent bare has none.
+    assert_eq!(f::first_request_of(&u("<command-name>/advisor</command-name>\n<command-message>advisor</command-message>\n<command-args>opus</command-args>")), None);
+    assert_eq!(f::first_request_of(&u("<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args>  </command-args>")), None);
+    assert_eq!(f::first_request_of(&user_rec(json!("<command-message>x</command-message><command-name>/x</command-name><command-args>a</command-args>"), json!({ "isMeta": true }))), None);
+    assert_eq!(f::first_request_of(&u("fix login")), None);
+}
+
+#[test]
+fn a_first_prompt_drops_the_attached_files_list() {
+    assert_eq!(f::first_prompt_of(&u("fix the tab name\n\nAttached files:\n- C:\\a.png (image/png, 2.0 KB)")).as_deref(), Some("fix the tab name"));
+    assert_eq!(f::first_prompt_of(&u("\n\nAttached files:\n- C:\\a.png")), None, "a message with only files has no typed text");
 }
 
 #[test]

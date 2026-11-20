@@ -305,7 +305,7 @@ fn a_new_session_that_opens_with_a_local_command_is_announced() {
 }
 
 #[test]
-fn a_session_opened_with_a_skill_command_is_named_after_it_until_a_prompt_is_typed() {
+fn a_session_opened_with_a_skill_command_is_named_after_its_request() {
     run(async {
         let (_d, root) = temp_root();
         let now = node::now_ms();
@@ -318,9 +318,40 @@ fn a_session_opened_with_a_skill_command_is_named_after_it_until_a_prompt_is_typ
         w.scan().await;
         let live = || events(&rec).into_iter().filter(|e| e["kind"] == "agent" && e["sessionId"] == id.as_str()).collect::<Vec<_>>();
         until(|| live().iter().any(|e| e["tool"] == "Bash")).await;
-        assert!(live().iter().all(|e| e["firstPrompt"] == "/agent-skills:interview-me Issues / Before Changes"), "{:?}", live());
-        append(&file, &(user_line("fix login", now) + &bash_line("t9", now)));
-        until(|| live().iter().any(|e| e["firstPrompt"] == "fix login")).await;
+        assert!(live().iter().all(|e| e["firstPrompt"] == "Issues / Before Changes"), "{:?}", live());
+        // An answer typed later (the interview's "3") does not rename it.
+        append(&file, &(user_line("3", now) + &bash_line("t9", now)));
+        w.poll().await;
+        let n = live().len();
+        assert!(events(&rec).iter().any(|e| e["kind"] == "agent" && e["sessionId"] == id.as_str() && e["prompt"] == "3"), "the reply was read");
+        assert!(live().iter().all(|e| e["firstPrompt"] == "Issues / Before Changes"), "{:?}", live());
+        assert!(n > 0);
+        w.stop();
+    });
+}
+
+#[test]
+fn a_live_session_keeps_the_first_name_the_ai_gave_it() {
+    run(async {
+        let (_d, root) = temp_root();
+        let now = node::now_ms();
+        let (id, file) = write_session(&root, &(user_line("fix login", now) + &bash_line("a1", now)), 1000.0);
+        let (w, rec) = make_watcher(&root, json!({}), None);
+        w.scan().await;
+        let titles = || events(&rec).into_iter().filter(|e| e["sessionId"] == id.as_str() && e["title"].is_string()).map(|e| e["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        until(|| events(&rec).iter().any(|e| e["sessionId"] == id.as_str())).await;
+        append(&file, &(title_line("Login fix") + &bash_line("a2", now)));
+        w.poll().await;
+        assert_eq!(titles().last().map(String::as_str), Some("Login fix"), "{:?}", titles());
+        let n = titles().len();
+        append(&file, &(title_line("Something else") + &bash_line("a3", now)));
+        w.poll().await;
+        assert!(titles().len() > n, "the later lines were read");
+        assert!(titles().iter().all(|t| t == "Login fix"), "{:?}", titles());
+        // A rename by the user still wins.
+        append(&file, &(custom_line("Mine") + &bash_line("a4", now)));
+        w.poll().await;
+        assert_eq!(titles().last().map(String::as_str), Some("Mine"), "{:?}", titles());
         w.stop();
     });
 }

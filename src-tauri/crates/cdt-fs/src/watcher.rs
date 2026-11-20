@@ -50,7 +50,8 @@ const HEADS_PER_TICK: usize = 25;
 /// Dormant sessions emitted per tick from the index cache.
 const CACHED_PER_TICK: usize = 400;
 /// 2: firstPrompt falls back to the opening slash command (firstPromptIsCommand); older entries lack it.
-const INDEX_VERSION: i64 = 2;
+/// 3: a skill command's args name the session, and the first ai-title is kept.
+const INDEX_VERSION: i64 = 3;
 /// Transcript bytes read and fed per turn of the loop.
 pub const READ_CHUNK: u64 = 2 * 1024 * 1024;
 /// Stats in flight at once during a sweep.
@@ -914,7 +915,7 @@ impl Core {
     }
 
     /// Folder, host, titles and first prompt of a transcript nobody is tailing: its head, plus its end
-    /// for titles written late (an ai-title is rewritten as the session goes on; /rename appends one).
+    /// for titles written late (an ai-title Claude writes after the head; /rename appends one).
     async fn read_dormant_head(&self, file: &str, size: u64) -> Option<Value> {
         self.st.borrow_mut().stats.head_reads += 1;
         let head = whole_utf8(&read_range(file, 0, size.min(DORMANT_HEAD)).await.ok()?, false);
@@ -985,7 +986,8 @@ impl Core {
         if some_str(&t.custom_title) {
             s.custom_title = t.custom_title;
         }
-        if some_str(&t.ai_title) {
+        // The first AI name sticks: a later ai-title never renames the session.
+        if some_str(&t.ai_title) && !some_str(&s.ai_title) {
             s.ai_title = t.ai_title;
         }
         if let Some(cwd) = facts::cwd_in(&head, false, false) {
@@ -1384,7 +1386,11 @@ impl Core {
             }
         }
         if let Some((key, text)) = facts::title_of(o) {
-            if key == "customTitle" { s.custom_title = Some(text) } else { s.ai_title = Some(text) }
+            if key == "customTitle" {
+                s.custom_title = Some(text);
+            } else if !some_str(&s.ai_title) {
+                s.ai_title = Some(text);
+            }
             emit_session(&self.emitter, &st.config, s);
             return;
         }
@@ -1405,10 +1411,10 @@ impl Core {
         if ty != "assistant" && ty != "user" {
             return;
         }
-        // A live session's name until Claude writes its ai-title: the first prompt typed in it, or
-        // the slash command it opened with until a prompt is typed.
+        // A live session's name until Claude writes its ai-title: the first prompt typed in it (or
+        // the request sent with a skill command), else the slash command it opened with until one is.
         if is_main && ty == "user" && (!some_str(&s.first_prompt) || s.first_prompt_is_command) {
-            if let Some(p) = facts::first_prompt_of(o) {
+            if let Some(p) = facts::first_prompt_of(o).or_else(|| facts::first_request_of(o)) {
                 s.first_prompt = Some(p);
                 s.first_prompt_is_command = false;
             } else if !some_str(&s.first_prompt) {

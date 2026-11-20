@@ -234,14 +234,16 @@
   }
 
   // Folders that sessions ran in, most recently active first, without skipFolder: [{ path, ts, name }].
-  // The spelling kept for a folder is the one its newest session used.
+  // A session in a git subfolder counts toward its repo root (root: set by the app's hub), so one
+  // repo is one row. The spelling kept for a folder is the one its newest session used.
   function recentFolders(sessions, skipFolder) {
     const by = new Map();
     for (const s of sessions.values()) {
       if (!s.project) continue;
-      const k = Paths.norm(s.project);
+      const p = s.root || s.project;
+      const k = Paths.norm(p);
       const cur = by.get(k);
-      if (!cur || s.lastTs > cur.ts) by.set(k, { path: s.project, ts: s.lastTs || 0 });
+      if (!cur || s.lastTs > cur.ts) by.set(k, { path: p, ts: s.lastTs || 0 });
     }
     const skip = Paths.norm(skipFolder);
     return [...by.entries()].filter(([k]) => k !== skip).map(([, f]) => f)

@@ -363,6 +363,22 @@ test('recentFolders: on a tie the first session seen keeps the folder spelling',
   const sessions = new Map([['a', { project: 'C:\\Repo', lastTs: 5 }], ['b', { project: 'c:\\repo', lastTs: 5 }]]);
   assert.deepEqual(SM.recentFolders(sessions, null), [{ path: 'C:\\Repo', ts: 5, name: 'Repo' }]);
 });
+
+test('recentFolders: a session in a git subfolder counts toward its repo root row', () => {
+  const sessions = new Map();
+  const add = (key, project, root, lastTs) => sessions.set(key, { key, project, root, lastTs });
+  add('a', 'C:\\Centre\\src-tauri', 'C:\\Centre', 300);
+  add('b', 'C:\\Centre\\renderer', 'C:\\Centre', 100);
+  add('c', 'C:\\Centre', 'C:\\Centre', 50);
+  add('d', 'C:\\App', 'C:\\App', 200);
+  add('e', 'C:\\Loose\\notes', undefined, 150); // not in a repo: its own row
+  assert.deepEqual(SM.recentFolders(sessions, null), [
+    { path: 'C:\\Centre', ts: 300, name: 'Centre' },
+    { path: 'C:\\App', ts: 200, name: 'App' },
+    { path: 'C:\\Loose\\notes', ts: 150, name: 'notes' },
+  ]);
+  assert.deepEqual(SM.recentFolders(sessions, 'c:\\centre\\').map((f) => f.path), ['C:\\App', 'C:\\Loose\\notes']);
+});
 // ─────────────────────────────────────────────────────────
 
 // ───── shellFromSaved (loadShell) ────────────────────────────────────────────────────

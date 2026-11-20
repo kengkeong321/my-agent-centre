@@ -106,13 +106,14 @@ impl Titles {
     }
 }
 
-/// Titles in file order (a later line wins), merged into `into`.
+/// Titles in file order, merged into `into`. The first ai-title wins and is never replaced (a
+/// session keeps the name the AI gave it); a later custom-title (/rename) wins.
 pub fn titles_in(text: &str, mut into: Titles) -> Titles {
     for m in TITLE_RE.captures_iter(text) {
         let v = unescape_json(m.get(2).map(|g| g.as_str()).unwrap_or(""), false);
         if m.get(1).map(|g| g.as_str()) == Some("custom-title") {
             into.custom_title = v;
-        } else {
+        } else if into.ai_title.as_deref().map_or(true, str::is_empty) {
             into.ai_title = v;
         }
     }
@@ -139,7 +140,8 @@ pub fn first_prompt_in(head: &str) -> Option<String> {
 }
 
 /// A session's name from the complete lines of a head, as (text, is_command): the first typed prompt
-/// wins; a chat that opened with a slash command and has no typed prompt yet is named after the command.
+/// or skill request (first_request_of) wins; a chat that opened with a bare or local slash command and
+/// has no typed prompt yet is named after the command.
 pub fn first_label_in(head: &str) -> Option<(String, bool)> {
     let mut lines: Vec<&str> = head.split('\n').collect();
     lines.pop(); // the last one may be cut off
@@ -149,7 +151,7 @@ pub fn first_label_in(head: &str) -> Option<(String, bool)> {
             continue;
         }
         let Some(o) = js::parse(line) else { continue };
-        if let Some(t) = first_prompt_of(&o) {
+        if let Some(t) = first_prompt_of(&o).or_else(|| first_request_of(&o)) {
             return Some((t, false));
         }
         if command.is_none() {
@@ -172,8 +174,32 @@ pub fn first_command_of(rec: &Value) -> Option<String> {
     one_line(&sent_command_of(rec)?)
 }
 
+/// What the user asked a skill command for: the args of a command that runs as a prompt, kept the
+/// same way as a first prompt. A skill's record opens with <command-message>, a local command's
+/// (/advisor opus, /model default) with <command-name>; a local command's args are a setting, not a
+/// request, so it is None, as is a skill sent without args.
+pub fn first_request_of(rec: &Value) -> Option<String> {
+    sent_command_of(rec)?;
+    let content = if js::truthy(rec.get("message")) { js::get(rec.get("message"), "content") } else { None };
+    let text = text_of(content);
+    let t = js::trim(&text);
+    if !t.starts_with("<command-message>") {
+        return None;
+    }
+    one_line(COMMAND_ARGS.captures(t)?.get(1)?.as_str())
+}
+
+/// The text the user typed, without the "Attached files:" list the app adds to a sent message (a
+/// message with only files is trimmed to start with it).
+fn without_attachments(t: &str) -> &str {
+    if t.starts_with("Attached files:\n") {
+        return "";
+    }
+    t.find("\n\nAttached files:\n").map_or(t, |i| &t[..i])
+}
+
 fn one_line(t: &str) -> Option<String> {
-    let one = js::collapse_space(t);
+    let one = js::collapse_space(without_attachments(t));
     let t = js::slice16(js::trim(&one), 0, FIRST_PROMPT_MAX);
     (!t.is_empty()).then_some(t)
 }
