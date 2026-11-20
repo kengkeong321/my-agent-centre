@@ -625,3 +625,25 @@ test('restorePick: the saved session takes over only the untouched New session s
   assert.equal(SM.restorePick({ ...base, draft: 'hi' }), false); // started typing
   assert.equal(SM.restorePick({ ...base, key: null }), false);
 });
+
+test('adoptStarts: each started chat swaps its own tab for its session once listed, others untouched', () => {
+  const starting = new Map([['a', { sessionId: 'sa' }], ['b', { sessionId: null }], ['c', { sessionId: 'sc' }]]);
+  const sessions = new Map([['sdk|sa', { key: 'sdk|sa', sessionId: 'sa' }], ['sdk|x', { key: 'sdk|x', sessionId: 'sx' }]]);
+  const r = SM.adoptStarts(starting, sessions, ['sdk|x', 'start:a', 'file:C:\f.txt', 'start:b', 'start:c']);
+  assert.deepEqual(r.tabs, ['sdk|x', 'sdk|sa', 'file:C:\f.txt', 'start:b', 'start:c']); // same slot; b has no id yet, c not listed yet
+  assert.deepEqual(r.adopted, [{ id: 'a', from: 'start:a', key: 'sdk|sa' }]);
+});
+
+test('adoptStarts: B listed first leaves A waiting, and a session already open as a tab is not doubled', () => {
+  const starting = new Map([['a', { sessionId: 'sa' }], ['b', { sessionId: 'sb' }]]);
+  const onlyB = new Map([['sdk|sb', { key: 'sdk|sb', sessionId: 'sb' }]]);
+  const r = SM.adoptStarts(starting, onlyB, ['start:a', 'start:b']);
+  assert.deepEqual(r.tabs, ['start:a', 'sdk|sb']);
+  assert.deepEqual(r.adopted.map((x) => x.id), ['b']);
+  const both = new Map([['sdk|sa', { key: 'sdk|sa', sessionId: 'sa' }]]);
+  const r2 = SM.adoptStarts(new Map([['a', { sessionId: 'sa' }]]), both, ['sdk|sa', 'start:a']);
+  assert.deepEqual(r2.tabs, ['sdk|sa']);
+  assert.equal(SM.startKey('a'), 'start:a');
+  assert.equal(SM.isStartKey('start:a'), true);
+  assert.equal(SM.isStartKey('sdk|a'), false);
+});

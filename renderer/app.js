@@ -228,7 +228,10 @@
 
   // A window opened on one folder shows only that folder's sessions, its tabs included (the tab list is shared by every window).
   const inProject = (s) => SessionModel.inProject(S.project, s);
-  const tabSession = (k) => { const s = S.sessions.get(k); return !!s && inProject(s); };
+  const tabSession = (k) => { if (isStartKey(k)) return C.starting.has(k.slice(START.length)); const s = S.sessions.get(k); return !!s && inProject(s); };
+  // A new chat's own tab until its session is listed ("start:<chatId>"): SessionModel.adoptStarts.
+  const { startKey, isStartKey } = SessionModel;
+  const START = startKey('');
 
   // The sessions list for the source / folder / search filters: asking, then live, then idle, newest first.
   function visibleSessions(now) {
@@ -470,7 +473,7 @@
     if (!K.persistsShell || !S.ui) return;
     const ui = { ...S.ui };
     delete ui.cli;
-    store.set(shellKey(), { ...ui, tabs: ui.tabs.filter((k) => !isCliTab(k)), tab: ui.tab === 'cli' ? 'chat' : ui.tab });
+    store.set(shellKey(), { ...ui, tabs: ui.tabs.filter((k) => !isCliTab(k) && !isStartKey(k)), tab: ui.tab === 'cli' ? 'chat' : ui.tab });
   };
   const isVisible = (id) => !PANELS[id].visible || PANELS[id].visible();
   const panelEl = (id) => document.querySelector(`.dpanel[data-panel="${id}"]`);
@@ -534,12 +537,13 @@
   // It is sent this window's folder too, so it shows the folder the user is working in.
   // Current-folder precedence: project filter → explorerRoot(); since the filter is checked first this
   // is effectively project → selected session → C.newFor, the same order as vsFolder.
-  function openAgents() { window.stage.agents.open({ key: S.selected, project: S.project || explorerRoot() || '' }); }
+  function openAgents() { window.stage.agents.open({ key: curSession() ? S.selected : null, project: S.project || explorerRoot() || '' }); }
   // The × on a session tab: the session stays in the list; closing the active one moves to its neighbour.
   function closeSessionTab(key) {
     const i = S.ui.tabs.indexOf(key);
     if (i < 0) return;
     S.ui.tabs.splice(i, 1);
+    if (isStartKey(key)) C.starting.delete(key.slice(START.length)); // its session still joins the list
     saveShell();
     if (S.selected === key) {
       const near = S.ui.tabs.slice(0, i).reverse().concat(S.ui.tabs.slice(i));
@@ -704,6 +708,12 @@
         const c = CL.panes.get(key);
         if (!c) continue;
         items.push({ id: key, label: `Claude · ${c.cwd ? baseName(c.cwd) : 'terminal'}${c.exited ? ' (ended)' : ''}`, icon: 'terminal', st: '', cli: true, title: `${c.line}${c.cwd ? ` · ${c.cwd}` : ''}`, closable: true, on: act === 'cli' && S.ui.cli === key });
+        continue;
+      }
+      if (isStartKey(key)) {
+        const e = C.starting.get(key.slice(START.length));
+        if (!e) continue;
+        items.push({ id: key, label: e.label, icon: 'claude', st: e.ended ? '' : 'live', dot: '', ask: false, title: `${e.label} · ${e.cwd}`, closable: true, session: true, on: act === 'chat' && S.selected === key });
         continue;
       }
       const s = S.sessions.get(key);
@@ -1452,6 +1462,7 @@
       el('div', { class: 'hint', text: 'Type / to see commands and skills.' })));
 
   function select(key) {
+    if (isStartKey(key)) { if (C.starting.has(key.slice(START.length))) { selectStart(key); return; } key = null; }
     let s = key && S.sessions.get(key);
     if (s) C.restoreKey = null; // a session chosen (or restored): the saved one no longer takes over
     // The Agents window follows a session from another folder (its folder switches with it).
@@ -1477,6 +1488,23 @@
       S.activity.key = null;
       S.activity.view = null;
     }
+    $('#stage').dataset.sig = '';
+    renderPanel();
+    dirty();
+  }
+
+  // A starting chat's tab: its first message and a "starting" line until the watcher lists its session.
+  function selectStart(key) {
+    const e = C.starting.get(key.slice(START.length));
+    const prev = S.selected;
+    S.selected = key;
+    showTitle('session');
+    if (key !== prev) closePagePopup();
+    if (S.ui && !S.ui.tabs.includes(key)) { S.ui.tabs.push(key); saveShell(); }
+    if (S.logSelected && key !== prev) rebuildLog();
+    if (S.ui && S.ui.tab !== 'chat' && !A.solo) { S.ui.tab = 'chat'; saveShell(); }
+    S.activity.key = null;
+    S.activity.view = startView(e);
     $('#stage').dataset.sig = '';
     renderPanel();
     dirty();
@@ -1887,7 +1915,10 @@
   // { key, mode } picked on a target that has no live chat yet, so the next render keeps it.
   const C = {
     runtime: null, runtimeAt: 0, lists: new Map(), chats: new Map(), asks: new Map(), drafts: new Map(), files: new Map(), queued: [],
-    newFor: null, newChat: null, newView: null, selectWhenSeen: null, slash: null, ui: null, pendingMode: null,
+    newFor: null, newView: null, selectWhenSeen: null, slash: null, ui: null, pendingMode: null,
+    // starting: id -> { id, chatId, cwd, engine, label, shown: [text], sessionId, sending, ended, view } for a new
+    // chat whose session the watcher has not listed yet; it has its own tab (startKey) meanwhile.
+    starting: new Map(), startSeq: 0,
     // Reopened at launch: the saved session to select once listed, the New session folder it opened on,
     // and the last chat reported to the app (window:setSession).
     restoreKey: null, restoreOn: null, reported: '',
@@ -1900,6 +1931,8 @@
   const newChatMode = () => { const m = store.get('chatDefaultMode', ''); return MODES.some((x) => x.id === m) ? m : NEW_CHAT_MODE; };
 
   function chatTarget() {
+    const e = isStartKey(S.selected) && C.starting.get(S.selected.slice(START.length));
+    if (e) return { key: S.selected, sessionId: null, cwd: e.cwd, chatId: e.chatId, start: e };
     const s = S.selected && S.sessions.get(S.selected);
     if (s) return { key: s.key, sessionId: s.sessionId, cwd: s.project, s };
     if (C.newFor) return { key: `new|${C.newFor}`, sessionId: null, cwd: C.newFor };
@@ -1912,10 +1945,10 @@
   // The oldest prompt held for one agent of a session (p.agentId is set on subagent prompts).
   function heldFor(sessionId, agentId) { return SessionModel.heldFor(C.asks, sessionId, agentId); }
 
-  function liveChat(t) { return ChatRules.liveChat(C.chats, C.newChat, t); }
+  function liveChat(t) { return ChatRules.liveChat(C.chats, null, t); }
 
   // Which engine a target talks to: an open session keeps its own; a new chat uses the picker, else Main engine.
-  function chatEngine(t) { return ChatRules.engineFor(t, C.newEngine, store.get('mainEngine', 'claude'), engineReadiness()); }
+  function chatEngine(t) { if (t && t.start) return t.start.engine; return ChatRules.engineFor(t, C.newEngine, store.get('mainEngine', 'claude'), engineReadiness()); }
 
   function ensureSdkSource() {
     if (S.sources.has('sdk')) return;
@@ -1945,9 +1978,7 @@
   }
 
   function startNewIn(cwd) {
-    C.newFor = cwd;
-    C.newChat = null;
-    if (C.newView) C.newView._sent.replaceChildren(); // the previous new session's first message
+    C.newFor = cwd; // a chat already sent from here keeps its own tab (C.starting)
     C.pendingMode = null; // a fresh session opens in NEW_CHAT_MODE
     if (S.project && normPath(S.project) !== normPath(cwd)) setProject(cwd);
     select(null);
@@ -2027,15 +2058,59 @@
         }, 'Change folder…'),
         el('button', { class: 'btn sm', onclick: () => { C.newFor = null; renderPanel(); } }, 'Cancel')),
       el('div', { class: 'recent' }),
-      el('div', { class: 'small muted hint', text: 'Type the first message below. / lists commands and skills.' })),
-    el('div', { class: 'sent-first' }));
+      el('div', { class: 'small muted hint', text: 'Type the first message below. / lists commands and skills.' })));
     v._for = C.newFor;
-    v._hint = v.querySelector('.hint');
-    v._sent = v.querySelector('.sent-first');
     v._recent = v.querySelector('.recent');
     renderRecentList(v._recent);
     C.newView = v;
     return v;
+  }
+
+  // A starting chat's screen: the New session look, its sent messages and what it is waiting on.
+  function startHint(e) {
+    const who = e.engine === 'codex' ? 'Codex' : 'Claude';
+    if (e.sending) return `Starting ${who}…`;
+    if (e.ended && !e.sessionId) return `${who} stopped before the session started.`;
+    return `${who} is working on your first message — the session opens here once its transcript appears.`;
+  }
+  function startView(e) {
+    if (e.view) return e.view;
+    const v = el('div', { class: 'welcome new-session' }, wordmark(), el('div', { class: 'hero' },
+      clawdGif(),
+      el('b', { text: 'New session' }),
+      el('div', { class: 'path', text: e.cwd }),
+      el('div', { class: 'small muted hint', text: startHint(e) })),
+    el('div', { class: 'sent-first' }, ...e.shown.map(userBubble)));
+    v._hint = v.querySelector('.hint');
+    v._sent = v.querySelector('.sent-first');
+    e.view = v;
+    return v;
+  }
+  function paintStart(e) {
+    if (!e.view) return;
+    setText(e.view._hint, startHint(e));
+    if (e.view._sent.children.length !== e.shown.length) e.view._sent.replaceChildren(...e.shown.map(userBubble));
+  }
+
+  // Swaps each starting chat whose session is now listed for that session, in its tab slot, and moves
+  // the chat on screen (and its draft) there. The others keep waiting.
+  function adoptStarted() {
+    if (!C.starting.size || !S.ui) return;
+    const r = SessionModel.adoptStarts(C.starting, S.sessions, S.ui.tabs);
+    if (!r.adopted.length) return;
+    S.ui.tabs = r.tabs;
+    saveShell();
+    let pick = null;
+    for (const a of r.adopted) {
+      C.starting.delete(a.id);
+      if (C.drafts.has(a.from)) { C.drafts.set(a.key, C.drafts.get(a.from)); C.drafts.delete(a.from); }
+      if (C.files.has(a.from)) { C.files.set(a.key, C.files.get(a.from)); C.files.delete(a.from); }
+      if (S.selected === a.from) pick = a.key;
+    }
+    if (pick) { select(pick); return; }
+    renderShell();
+    renderPanel();
+    dirty();
   }
 
   // How sending behaves for a target: 'app' — this app runs the chat, or the session is idle, so the
@@ -2390,7 +2465,7 @@
     u.note.hidden = mode === 'app';
     // Engine: the pill shows on a new chat (switchable); a Codex chat has no Claude model list.
     const eng = chatEngine(t);
-    const newChat = !!(t && !t.sessionId);
+    const newChat = !!(t && !t.sessionId && !t.start);
     const both = ENGINES.every((k) => engineReady(EN.status && EN.status[k], k));
     if (u.enginePill.hidden !== !(newChat && both)) u.enginePill.hidden = !(newChat && both);
     if (u.enginePill.textContent !== ENGINE_LABEL[eng]) u.enginePill.textContent = ENGINE_LABEL[eng];
@@ -2418,11 +2493,6 @@
     paintMode();
     paintAgentsPill();
     renderQueued(t);
-    if (t && !t.sessionId && C.newView && C.newView._hint) {
-      setText(C.newView._hint, C.newChat
-        ? 'Claude is working on your first message — the session opens here once its transcript appears.'
-        : 'Type the first message below. / lists commands and skills.');
-    }
   }
 
   // ── Queued messages: waiting for another process's turn to end. The main process owns them and tells
@@ -3308,7 +3378,10 @@
       setStatus(`${u.note.textContent} Your draft is kept.`, true);
       return;
     }
+    // A first message makes the chat's own tab at once, before the engine has even started.
+    if (!t.sessionId && !t.start) { startChat(t, text, files); return; }
     const c = liveChat(t);
+    if (t.start && !c) { setStatus(`${startHint(t.start)} Your draft is kept.`, true); return; }
     u.sending = true;
     updateComposer();
     let r;
@@ -3344,15 +3417,72 @@
       return;
     }
     if (!C.chats.has(r.chatId)) C.chats.set(r.chatId, { chatId: r.chatId, sessionId: t.sessionId, busy: true, engine: r.engine || 'claude', ...chatOpts() });
-    if (!t.sessionId) {
-      C.newChat = r.chatId;
-      // Shown at once: the transcript, and so the real message, takes a few seconds to appear.
-      const shown = files.length ? `${text}\n\nAttached files:\n${files.map((a) => `- ${a.path}`).join('\n')}` : text;
-      if (C.newView && C.newView._for === t.cwd) C.newView._sent.replaceChildren(userBubble(shown));
-    }
+    if (t.start) { t.start.shown.push(shownText(text, files)); paintStart(t.start); }
     if (r.runtime) { C.runtime = { ok: true, ...r.runtime }; renderRuntime(); }
     S.activity.stick = true;
     updateComposer();
+  }
+
+  // Shown at once: the transcript, and so the real message, takes a few seconds to appear.
+  const shownText = (text, files) => (files.length ? `${text}\n\nAttached files:\n${files.map((a) => `- ${a.path}`).join('\n')}` : text);
+
+  // A new chat's first message: its own tab (start:<id>) opens now, in the New session tab's slot, and
+  // + is free for the next New session while the engine starts. The tab turns into the session once the
+  // watcher lists it (adoptStarted). If the send fails the tab goes and the draft returns to the folder's
+  // New session screen.
+  async function startChat(t, text, files) {
+    const u = C.ui;
+    const eng = chatEngine(t);
+    const opts = chatOpts(); // read before select() repaints the pickers for the new tab
+    const id = `p${++C.startSeq}`;
+    const key = startKey(id);
+    const e = { id, chatId: null, cwd: t.cwd, engine: eng, label: (text || 'See the attached files.').split('\n')[0], shown: [shownText(text, files)], sessionId: null, sending: true, ended: false, view: null };
+    C.starting.set(id, e);
+    C.files.delete(t.key); // held here until sent: the thumbs are freed then, or handed back on failure
+    C.drafts.delete(t.key);
+    if (u.key === t.key) { u.ta.value = ''; autosize(); }
+    ensureSdkSource();
+    C.newFor = null;
+    C.pendingMode = null;
+    select(key);
+    const attachments = files.map(({ path, name: n, type, size }) => ({ path, name: n, type, size }));
+    const req = { chatId: null, sessionId: null, cwd: t.cwd, prompt: text, attachments, ...opts };
+    let r;
+    try {
+      r = eng === 'codex' ? await window.stage.codex.send({ ...req, model: null }) : await window.stage.chat.send(req);
+    } catch (err) {
+      r = { ok: false, error: err && err.message };
+    }
+    e.sending = false;
+    if (!r || !r.ok) {
+      const had = C.starting.delete(id);
+      const i = S.ui ? S.ui.tabs.indexOf(key) : -1;
+      if (i >= 0) { S.ui.tabs.splice(i, 1); saveShell(); }
+      // Back to the folder's New session screen, unless the user already typed something new there.
+      if (!(C.drafts.get(t.key) || '').trim() && !(C.files.get(t.key) || []).length) {
+        C.drafts.set(t.key, text);
+        if (files.length) C.files.set(t.key, files);
+      } else for (const a of files) if (a.thumb) URL.revokeObjectURL(a.thumb);
+      if (had && S.selected === key) startNewIn(t.cwd); else { renderShell(); renderPanel(); }
+      setStatus((r && r.error) || 'Could not send.', true);
+      return;
+    }
+    for (const a of files) if (a.thumb) URL.revokeObjectURL(a.thumb);
+    if (!C.chats.has(r.chatId)) C.chats.set(r.chatId, { chatId: r.chatId, sessionId: null, busy: true, engine: eng, ...opts });
+    if (r.runtime) { C.runtime = { ok: true, ...r.runtime }; renderRuntime(); }
+    if (!C.starting.has(id)) return; // its tab was closed while it started; the session still joins the list
+    e.chatId = r.chatId;
+    // A prewarmed Claude process reports its init during the send, before this chat id was known here.
+    e.sessionId = r.sessionId || C.chats.get(r.chatId).sessionId || null;
+    paintStart(e);
+    if (S.selected === key) { S.activity.stick = true; updateComposer(); }
+    renderShell();
+    adoptStarted(); // a Codex thread can already be listed
+  }
+  // The starting chat a chat event belongs to.
+  function startOf(chatId) {
+    if (chatId) for (const e of C.starting.values()) if (e.chatId === chatId) return e;
+    return null;
   }
 
   function stopChat() {
@@ -3370,9 +3500,11 @@
     let c = C.chats.get(ev.chatId);
     if (!c && ev.type !== 'closed') { c = { chatId: ev.chatId, sessionId: ev.sessionId, busy: false }; C.chats.set(ev.chatId, c); }
     const mine = () => { const x = liveChat(chatTarget()); return x && x.chatId === ev.chatId; };
+    const st = startOf(ev.chatId);
+    if (st && ev.sessionId && !st.sessionId) st.sessionId = ev.sessionId; // Codex names its thread after init
     if (ev.type === 'init') {
-      // A new session, or a resume that came back under a new id: select it once the watcher sees it.
-      if (ev.sessionId && ev.sessionId !== c.sessionId) { C.selectWhenSeen = ev.sessionId; ensureSdkSource(); }
+      // A resume that came back under a new id: open it once the watcher sees it. A new chat waits in its own tab.
+      if (!st && ev.sessionId && ev.sessionId !== c.sessionId) { C.selectWhenSeen = ev.sessionId; ensureSdkSource(); }
       c.sessionId = ev.sessionId;
       if (ev.mode) c.mode = ev.mode;
       if (ev.model) c.initModel = ev.model;
@@ -3396,12 +3528,13 @@
     } else if (ev.type === 'closed') {
       const was = c;
       C.chats.delete(ev.chatId);
-      if (C.newChat === ev.chatId) C.newChat = null;
+      if (st) { st.ended = true; paintStart(st); renderShell(); }
       for (const [id, p] of C.asks) if (p.chatId === ev.chatId) C.asks.delete(id);
       if (was && was.busy) setStatus('Claude stopped.', true);
       // A process that died mid-message sent no stream-end: its half-written bubble is finished here.
       if (ev.sessionId && ChatRules.endStreams(ST, ev.sessionId, Date.now())) paintStreamSoon(ev.sessionId);
     }
+    if (st && st.sessionId) adoptStarted();
     const t = chatTarget();
     if (t && ev.sessionId && t.sessionId === ev.sessionId) scheduleActivityReload();
     renderAsks(t);
@@ -3415,7 +3548,9 @@
   function reportChat() {
     if (!K.reportsProject || A.solo || C.restoring || C.restoreKey || !window.stage.window.setSession) return;
     const s = S.selected && S.sessions.get(S.selected);
-    const chat = SessionModel.savedChat(S.selected, s && s.project, C.newFor);
+    const st = isStartKey(S.selected) && C.starting.get(S.selected.slice(START.length));
+    // A starting chat has no session id yet: its folder's New session screen is what reopens.
+    const chat = st ? SessionModel.savedChat(null, null, st.cwd) : SessionModel.savedChat(S.selected, s && s.project, C.newFor);
     const sig = JSON.stringify(chat);
     if (sig === C.reported) return;
     C.reported = sig;
@@ -3462,11 +3597,9 @@
     for (const s of S.sessions.values()) {
       if (s.sessionId !== id) continue;
       C.selectWhenSeen = null;
-      if (C.ui && C.ui.key && C.ui.key.startsWith('new|') && C.ui.ta.value) C.drafts.set(s.key, C.ui.ta.value);
-      const waiting = !S.selected; // still on the New session screen
-      C.newFor = null;
-      C.newChat = null;
-      if (waiting) { select(s.key); return; }
+      if ([...C.starting.values()].some((e) => e.sessionId === id)) return; // adoptStarted opens it in its own tab
+      // New chats wait in their own tab (adoptStarted); this is a resume, so a pending New session stays.
+      if (!S.selected && !C.newFor) { select(s.key); return; }
       // The user moved to another session meanwhile: the new one becomes a tab, without pulling them back.
       if (S.ui && !S.ui.tabs.includes(s.key)) { S.ui.tabs.push(s.key); saveShell(); }
       renderShell();
@@ -7011,6 +7144,7 @@
       default: break;
     }
     if (C.selectWhenSeen) trySelectNew();
+    if (C.starting.size) adoptStarted();
     if (C.restoreKey) tryRestore();
   }
 

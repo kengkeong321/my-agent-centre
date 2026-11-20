@@ -189,3 +189,9 @@ test('usage meter: signed-in Claude with no rows yet shows a placeholder; Plus C
   const plus = [{ label: '5H', pct: 12.5 }, { label: 'Week', pct: 30 }, { label: 'Month', pct: 5 }];
   assert.deepEqual(R.meterRows(null, plus, { claude: false, codex: true }).rows.map((r) => r.label), ['Codex 5H', 'Codex Week', 'Codex Month']);
 });
+
+test('liveChat: a starting chat\'s tab finds its chat by chatId, never the shared new-chat slot', () => {
+  const chats = new Map([['c1', { chatId: 'c1', sessionId: null }], ['c2', { chatId: 'c2', sessionId: null }]]);
+  assert.equal(R.liveChat(chats, 'c2', { sessionId: null, chatId: 'c1' }).chatId, 'c1');
+  assert.equal(R.liveChat(chats, null, { sessionId: null, chatId: 'gone' }), null);
+});

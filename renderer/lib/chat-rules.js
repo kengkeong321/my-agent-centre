@@ -80,6 +80,7 @@
 
   function liveChat(chats, newChat, t) {
     if (!t) return null;
+    if (t.chatId) return chats.get(t.chatId) || null; // a starting chat's own tab
     if (!t.sessionId) return (newChat && chats.get(newChat)) || null;
     for (const c of chats.values()) if (c.sessionId === t.sessionId) return c;
     return null;

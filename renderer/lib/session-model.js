@@ -278,9 +278,34 @@
   }
   // ─────────────────────────────────────────────────────────
 
+  // ───── Starting chats ────────────────────────────────────────────────────
+  // A new chat gets its own tab ("start:<chatId>") the moment its first message is sent, so opening
+  // another New session never takes its place. adoptStarts swaps each one whose session the watcher now
+  // lists for that session's key, in the same tab slot (dropped if that session is already a tab).
+  // starting: Map id -> { sessionId }. -> { tabs, adopted: [{ id, from, key }] }
+  const START = 'start:';
+  const startKey = (chatId) => START + chatId;
+  const isStartKey = (k) => typeof k === 'string' && k.startsWith(START);
+  function adoptStarts(starting, sessions, tabs) {
+    const bySid = new Map();
+    for (const s of sessions.values()) if (s.sessionId) bySid.set(s.sessionId, s.key);
+    const out = tabs.slice();
+    const adopted = [];
+    for (const [id, e] of starting) {
+      const key = e && e.sessionId && bySid.get(e.sessionId);
+      if (!key) continue;
+      const from = startKey(id);
+      const i = out.indexOf(from);
+      if (i >= 0) { if (out.includes(key)) out.splice(i, 1); else out[i] = key; }
+      adopted.push({ id, from, key });
+    }
+    return { tabs: out, adopted };
+  }
+
   return {
     isActiveState, pendingFor, heldFor, upsertSession, display, nextChange, rawStatus, isMarkedInactive, sessionStatus,
     inProject, explorerFolder, visibleSessions, turnOpen, composeMode, recentFolders, shellFromSaved, savedChat, restorePick,
+    startKey, isStartKey, adoptStarts,
     SESSION_FIELDS, sessionKey, mergeSessionFacts, hubSession,
   };
 });
