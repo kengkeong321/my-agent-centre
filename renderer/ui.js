@@ -32,6 +32,12 @@
   const closers = [];
   const onCloseMenus = (fn) => { closers.push(fn); };
   function closeCtx() { for (const m of document.querySelectorAll('.menu.ctx')) m.remove(); }
+  // Closes only the menus opened over another menu (opts.child); returns how many it closed.
+  function closeChildCtx() {
+    const kids = document.querySelectorAll('.menu.ctx.ctx-child');
+    for (const m of kids) m.remove();
+    return kids.length;
+  }
 
   // Keeps a floating box inside the window.
   function clamp(m) {
@@ -43,10 +49,12 @@
   // A context menu at the pointer (e.clientX / e.clientY). items: '-' for a rule, { section } for a
   // heading, { label, run, key, danger, disabled } for an entry; null / false entries are skipped.
   // opts.cls adds classes; opts.keepMenus leaves the page's other menus open (a menu opened inside one).
+  // opts.child opens it over an open context menu (a pop-up's ⋯) and leaves that one open: Escape and a
+  // click elsewhere in the pop-up close only this menu, a pick or a click outside both closes both.
   function menu(e, items, opts = {}) {
-    closeCtx();
-    if (!opts.keepMenus) for (const fn of closers) fn();
-    const m = el('div', { class: `menu ctx${opts.cls ? ` ${opts.cls}` : ''}`, role: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` },
+    if (opts.child) closeChildCtx(); else closeCtx();
+    if (!opts.keepMenus && !opts.child) for (const fn of closers) fn();
+    const m = el('div', { class: `menu ctx${opts.child ? ' ctx-child' : ''}${opts.cls ? ` ${opts.cls}` : ''}`, role: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` },
       ...items.filter(Boolean).map((it) => (it === '-' ? el('hr')
         : it.section ? el('div', { class: 'menu-section', text: it.section })
           : el('button', { class: `menu-item${it.danger ? ' danger' : ''}`, role: 'menuitem', disabled: !!it.disabled, onclick: () => { closeCtx(); it.run(); } },
@@ -206,5 +214,5 @@
   }
   // ─────────────────────────────────────────────────────────
 
-  window.UI = { $, el, closeCtx, onCloseMenus, clamp, menu, sheet, confirm, ask, form, banner, skeleton };
+  window.UI = { $, el, closeCtx, closeChildCtx, onCloseMenus, clamp, menu, sheet, confirm, ask, form, banner, skeleton };
 })();

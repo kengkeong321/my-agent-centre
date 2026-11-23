@@ -1107,7 +1107,7 @@ window.GitHubTab = function install(app) {
   }
 
   // ── Menus and small sheets
-  const ghMenu = (e, items, cls) => UI.menu(e, items, { cls: `gh-m${cls ? ` ${cls}` : ''}` });
+  const ghMenu = (e, items, cls, opts) => UI.menu(e, items, { ...opts, cls: `gh-m${cls ? ` ${cls}` : ''}` });
   const ghClamp = UI.clamp;
   // A drop-down under a toolbar button: a filter box, a list, and a footer.
   // dock: an element the drop-down covers exactly instead (GitHub Desktop's repository list over the sidebar).
@@ -1127,6 +1127,9 @@ window.GitHubTab = function install(app) {
       title ? el('div', { class: 'menu-section', text: title }) : null,
       el('div', { class: 'gh-drop-head' }, filter, headExtra || null), list, foot ? el('div', { class: 'gh-drop-foot' }, ...foot) : null);
     document.body.append(m);
+    // A click anywhere in it closes the ⋯ menu over it (capture: tabs and buttons stop propagation); the
+    // ⋯ button toggles that menu itself.
+    m.addEventListener('click', (e) => { if (!e.target.closest('.gh-drop-more')) UI.closeChildCtx(); }, true);
     if (docked) window.addEventListener('resize', () => m.remove(), { once: true }); // the sidebar it covers moved
     else {
       // Pinned by its bottom edge, so the branch list filling in later grows it upward, not over the bar.
@@ -1814,7 +1817,13 @@ window.GitHubTab = function install(app) {
     const alt = mode === 'merge' || mode === 'squash' ? el('button', { class: 'btn sm', disabled: true }, mode === 'squash' ? 'Create a merge commit' : 'Squash and merge') : null;
     const more = el('button', {
       class: 'btn sm gh-drop-more', title: 'Branch actions', 'aria-label': 'Branch actions', 'aria-haspopup': 'true',
-      onclick: (e) => { e.stopPropagation(); const b = e.currentTarget.getBoundingClientRect(); ghMenu({ clientX: b.left, clientY: b.bottom + 2 }, ghBranchActions(), 'gh-more'); },
+      // Over the branch menu, which stays open under it; a second click closes it.
+      onclick: (e) => {
+        e.stopPropagation();
+        if (UI.closeChildCtx()) return;
+        const b = e.currentTarget.getBoundingClientRect();
+        ghMenu({ clientX: b.left, clientY: b.bottom + 2 }, ghBranchActions(), 'gh-more', { child: true });
+      },
     }, '⋯');
     const mergeBtn = el('button', { class: 'btn sm grow', onclick: (e) => { e.stopPropagation(); ghBranchMenu('merge'); } }, `Choose a branch to merge into ${curName}…`);
     const foot = pick ? [el('div', { class: 'gh-op-foot' }, prev, el('div', { class: 'row' }, go, alt))]

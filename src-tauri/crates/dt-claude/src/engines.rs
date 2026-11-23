@@ -48,6 +48,8 @@ const AUTO_RETRY_MS: u64 = 60 * 60 * 1000;
 /// While a chat is in a turn, or the other engine is installing.
 const WAIT_MS: u64 = 2 * 60 * 1000;
 const ENGINES: [&str; 2] = ["claude", "codex"];
+/// How much of an install's output the status keeps (its last characters), for a page opened mid-install.
+const LOG_CHARS: usize = 4000;
 
 // ───── Codex binary ────────────────────────────────────────────────────
 /// Codex's own install folder, then the standalone package, then PATH. The Codex desktop app's copy (a
@@ -241,6 +243,8 @@ pub fn switch_to(cur: [bool; 2], engine: usize, on: bool) -> Result<[bool; 2], S
 // ───── Status ────────────────────────────────────────────────────
 struct State {
     busy: Option<String>, // the engine being installed or updated
+    /// Each engine's install output so far (progress lines and the CLI's own), cleared when one starts.
+    logs: [String; 2],
     latest: [Option<String>; 2],
     latest_at: [u64; 2],
     errors: [Option<String>; 2],
@@ -267,6 +271,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             busy: None,
+            logs: [String::new(), String::new()],
             latest: [None, None],
             latest_at: [0, 0],
             errors: [None, None],
@@ -319,6 +324,20 @@ async fn run(exe: &Path, args: &[&str], ms: u64) -> Option<(bool, String)> {
     let mut text = String::from_utf8_lossy(&o.stdout).to_string();
     text.push_str(&String::from_utf8_lossy(&o.stderr));
     Some((o.status.success(), text))
+}
+
+/// One output line as the page shows it: colour codes gone, and of a line redrawn with \r only its last state.
+pub fn plain_line(line: &str) -> String {
+    static ANSI: OnceLock<regex::Regex> = OnceLock::new();
+    let re = ANSI.get_or_init(|| regex::Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07").unwrap());
+    let clean = re.replace_all(line, "");
+    clean.split('\r').map(str::trim_end).filter(|p| !p.trim().is_empty()).last().unwrap_or("").to_string()
+}
+
+/// The last few non-empty lines of an installer's output, for its error.
+fn last_lines(text: &str) -> String {
+    let lines: Vec<String> = text.lines().map(plain_line).filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(4)..].join("\n")
 }
 
 fn idx(engine: &str) -> Option<usize> {
@@ -428,12 +447,13 @@ impl Engines {
 
     async fn one(&self, engine: &str, rt: Option<Runtime>, latest: Option<String>) -> Value {
         let i = idx(engine).unwrap_or(0);
-        let (busy, error) = {
+        let (busy, error, log) = {
             let st = self.inner.st.lock().unwrap();
-            (st.busy.as_deref() == Some(engine), st.errors[i].clone())
+            let busy = st.busy.as_deref() == Some(engine);
+            (busy, st.errors[i].clone(), if busy { json!(st.logs[i]) } else { Value::Null })
         };
         let Some(mut rt) = rt else {
-            return json!({ "installed": false, "signedIn": false, "latest": latest, "available": false, "busy": busy, "error": error });
+            return json!({ "installed": false, "signedIn": false, "latest": latest, "available": false, "busy": busy, "log": log, "error": error });
         };
         if rt.version.is_empty() {
             if let Some((_, t)) = run(&rt.path, &["--version"], PROBE_MS).await {
@@ -456,7 +476,7 @@ impl Engines {
         let available = can_update && latest.as_deref().is_some_and(|l| !rt.version.is_empty() && cmp_version(l, &rt.version) > 0);
         let mut v = json!({
             "installed": true, "path": rt.path.display().to_string(), "version": rt.version, "from": rt.from,
-            "signedIn": signed, "account": account, "latest": latest, "available": available, "canUpdate": can_update, "busy": busy, "error": error,
+            "signedIn": signed, "account": account, "latest": latest, "available": available, "canUpdate": can_update, "busy": busy, "log": log, "error": error,
         });
         if engine == "codex" {
             let supported = !rt.version.is_empty() && codex_supported(&rt.version);
@@ -737,7 +757,58 @@ impl Engines {
     // ─────────────────────────────────────────────────────────
 
     fn progress(&self, engine: &str, text: &str) {
+        if let Some(i) = idx(engine) {
+            let mut st = self.inner.st.lock().unwrap();
+            let log = &mut st.logs[i];
+            log.push_str(text);
+            log.push('\n');
+            let n = log.chars().count();
+            if n > LOG_CHARS {
+                *log = log.chars().skip(n - LOG_CHARS).collect();
+            }
+        }
         self.inner.emitter.emit("progress", json!({ "engine": engine, "text": text }));
+    }
+
+    /// Runs an installer or `claude update` and sends each line it prints to the page as it comes. Ok holds
+    /// (exit success, all output); Err(Some) is a start failure, Err(None) a run past `ms` (its tree is stopped).
+    async fn run_live(&self, engine: &str, mut c: tokio::process::Command, ms: u64) -> Result<(bool, String), Option<String>> {
+        use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+        c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = c.spawn().map_err(|e| Some(e.to_string()))?;
+        let pid = child.id();
+        let all = Arc::new(Mutex::new(String::new()));
+        let pipes: [Option<Box<dyn AsyncRead + Unpin + Send>>; 2] =
+            [child.stdout.take().map(|p| Box::new(p) as _), child.stderr.take().map(|p| Box::new(p) as _)];
+        let mut readers = vec![];
+        for pipe in pipes.into_iter().flatten() {
+            let (me, engine, all) = (self.clone(), engine.to_string(), all.clone());
+            readers.push(tokio::spawn(async move {
+                let mut lines = BufReader::new(pipe).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    all.lock().unwrap().push_str(&format!("{line}\n"));
+                    let shown = plain_line(&line);
+                    if !shown.is_empty() {
+                        me.progress(&engine, &shown);
+                    }
+                }
+            }));
+        }
+        let status = match tokio::time::timeout(Duration::from_millis(ms), child.wait()).await {
+            Err(_) => {
+                if let Some(p) = pid {
+                    dt_core::proc::kill_tree(p);
+                }
+                return Err(None);
+            }
+            Ok(Err(e)) => return Err(Some(e.to_string())),
+            Ok(Ok(s)) => s,
+        };
+        for r in readers {
+            let _ = r.await; // the pipes drain after the exit
+        }
+        let text = all.lock().unwrap().clone();
+        Ok((status.success(), text))
     }
 
     fn temp_dir(tag: &str) -> Result<PathBuf, String> {
@@ -776,10 +847,13 @@ impl Engines {
                 return Err("The download is not signed by Anthropic, so it was not run.".to_string());
             }
             self.progress("claude", "Installing.");
-            match run(&exe, &["install", "latest"], INSTALL_MS).await {
-                Some((true, _)) => Ok(()),
-                Some((false, t)) => Err(format!("Claude Code did not install: {}", t.trim())),
-                None => Err("Claude Code's installer did not finish in 10 minutes.".into()),
+            let mut c = dt_core::proc::command(&exe);
+            c.args(["install", "latest"]).env("DEV_TOOL", "1").stdin(std::process::Stdio::null());
+            match self.run_live("claude", c, INSTALL_MS).await {
+                Ok((true, _)) => Ok(()),
+                Ok((false, t)) => Err(format!("Claude Code did not install: {}", last_lines(&t))),
+                Err(Some(e)) => Err(format!("Claude Code's installer could not start: {e}")),
+                Err(None) => Err("Claude Code's installer did not finish in 10 minutes.".into()),
             }
         }
         .await;
@@ -800,11 +874,11 @@ impl Engines {
             self.progress("codex", "Installing.");
             let mut c = dt_core::proc::command("powershell");
             c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).env("CODEX_NON_INTERACTIVE", "1").env("PATH", system_first_path()).stdin(std::process::Stdio::null());
-            match tokio::time::timeout(Duration::from_millis(INSTALL_MS), c.output()).await {
-                Ok(Ok(o)) if o.status.success() => Ok(()),
-                Ok(Ok(o)) => Err(format!("Codex did not install: {}", String::from_utf8_lossy(&o.stderr).trim())),
-                Ok(Err(e)) => Err(format!("The Codex installer could not start: {e}")),
-                Err(_) => Err("The Codex installer did not finish in 10 minutes.".into()),
+            match self.run_live("codex", c, INSTALL_MS).await {
+                Ok((true, _)) => Ok(()),
+                Ok((false, t)) => Err(format!("Codex did not install: {}", last_lines(&t))),
+                Err(Some(e)) => Err(format!("The Codex installer could not start: {e}")),
+                Err(None) => Err("The Codex installer did not finish in 10 minutes.".into()),
             }
         }
         .await;
@@ -834,6 +908,7 @@ impl Engines {
         }
         st.busy = Some(engine.into());
         st.errors[i] = None;
+        st.logs[i].clear();
         Ok(i)
     }
 
@@ -855,11 +930,17 @@ impl Engines {
     async fn do_install(&self, engine: &str, update: bool) -> Result<(), String> {
         match (engine, update) {
             ("claude", true) => match resolve_claude().filter(|r| r.from != "VS Code extension") {
-                Some(rt) => match run(&rt.path, &["update"], INSTALL_MS).await {
-                    Some((true, _)) => Ok(()),
-                    Some((false, t)) => Err(format!("Claude Code did not update: {}", t.trim())),
-                    None => Err("claude update did not finish in 10 minutes.".into()),
-                },
+                Some(rt) => {
+                    self.progress("claude", "Running claude update.");
+                    let mut c = dt_core::proc::command(&rt.path);
+                    c.args(["update"]).env("DEV_TOOL", "1").stdin(std::process::Stdio::null());
+                    match self.run_live("claude", c, INSTALL_MS).await {
+                        Ok((true, _)) => Ok(()),
+                        Ok((false, t)) => Err(format!("Claude Code did not update: {}", last_lines(&t))),
+                        Err(Some(e)) => Err(format!("claude update could not start: {e}")),
+                        Err(None) => Err("claude update did not finish in 10 minutes.".into()),
+                    }
+                }
                 None => self.install_claude().await,
             },
             ("claude", false) => self.install_claude().await,
@@ -927,6 +1008,29 @@ impl Engines {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_line_drops_colour_codes_and_redrawn_states() {
+        assert_eq!(plain_line("\x1b[32mSuccessfully updated\x1b[0m from 2.1.1 to 2.1.2"), "Successfully updated from 2.1.1 to 2.1.2");
+        assert_eq!(plain_line("Downloading 10%\rDownloading 55%\r"), "Downloading 55%");
+        assert_eq!(plain_line("   "), "");
+        assert_eq!(last_lines("a\n\nb\nc\nd\ne\n"), "b\nc\nd\ne");
+    }
+
+    #[tokio::test]
+    async fn the_status_carries_an_installs_output_only_while_it_runs() {
+        let e = Engines::new(dt_core::Recorder::new());
+        e.claim("codex").unwrap();
+        e.progress("codex", "Downloading the Codex installer.");
+        e.progress("codex", "Installing.");
+        let v = e.one("codex", None, None).await;
+        assert_eq!((v["busy"].clone(), v["log"].clone()), (json!(true), json!("Downloading the Codex installer.\nInstalling.\n")));
+        assert_eq!(e.one("claude", None, None).await["log"], Value::Null, "only the engine installing");
+        e.finish(1, &Ok(()));
+        assert_eq!(e.one("codex", None, None).await["log"], Value::Null);
+        e.claim("codex").unwrap();
+        assert_eq!(e.one("codex", None, None).await["log"], json!(""), "a new install starts with an empty log");
+    }
 
     #[test]
     fn codex_lookup_prefers_its_install_folder_then_standalone_then_path() {

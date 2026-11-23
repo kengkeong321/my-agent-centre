@@ -2732,11 +2732,11 @@
     }
   }
 
-  // ───── Updates: this app and VS Code ────────────────────────────────────────────────────
-  // Two watchers in the main process. selfupdate.rs downloads this app's next release. vscode.rs asks VS
-  // Code's update service about VS Code itself, downloads and installs a new one beside the running copy (by
-  // itself when Settings allow it) and restarts VS Code only when asked. Either lights the dot in the
-  // activity bar; both show as cards in the Updates pop-up.
+  // ───── Updates: this app, Claude Code, Codex and VS Code ────────────────────────────────────────────────────
+  // selfupdate.rs downloads this app's next release. engines.rs updates the Claude Code and Codex CLIs (by
+  // itself when Settings allow it). vscode.rs asks VS Code's update service about VS Code itself, downloads and
+  // installs a new one beside the running copy and restarts VS Code only when asked. Each lights the dot in the
+  // activity bar and has a card in the Updates pop-up, with a bar while it runs.
   const V = { status: null, card: null };
   const AU = { status: null, card: null }; // this app itself (selfupdate.rs)
   const KIND_LABEL = { user: 'user setup', system: 'system setup', archive: 'zip' };
@@ -2747,6 +2747,7 @@
     const b = $('#btnUpdate');
     const lines = [
       a.ready ? `Dev Tool ${a.ready} downloaded · restart to install` : null,
+      ...ENGINES.map(engineBadgeLine),
       v.staged ? `VS Code ${v.staged.version || 'update'} downloaded · restart VS Code to finish`
         : v.available ? `VS Code ${v.latest.version} available · installed ${v.version}` : null,
     ].filter(Boolean);
@@ -2897,6 +2898,15 @@
     card.replaceChildren(...kids.filter(Boolean));
   }
 
+  // A Claude Code or Codex line for the Updates button's tooltip, or null.
+  function engineBadgeLine(k) {
+    const e = EN.status && EN.status[k];
+    if (!e || !engineOn(k) || !e.installed) return null;
+    if (e.busy) return `${ENGINE_LABEL[k]} updating…`;
+    if (k === 'codex' && !e.supported) return `Codex ${e.version || '?'} is not supported · update to ${e.minVersion} or newer`;
+    return e.available && e.canUpdate ? `${ENGINE_LABEL[k]} ${e.latest} available · installed ${e.version}` : null;
+  }
+
   async function runVs(card, fn) {
     for (const b of card.querySelectorAll('button')) b.disabled = true;
     const r = await fn();
@@ -2911,10 +2921,16 @@
     renderAppCard(AU.card, AU.status);
     V.card = el('section', { class: 'upd-card' });
     renderVsCard(V.card, V.status);
-    // Claude Code and Codex are not here: their updates, sign-in and switches live in Settings and Get started.
+    // Claude Code and Codex: their update with a bar and the live output. Sign-in and switches stay in Get started.
+    const engines = ENGINES.filter(engineOn).map((k) => {
+      EN.done[k] = null; // a finished update's result shows until the pop-up closes
+      EN.upd[k] = el('section', { class: 'upd-card' });
+      renderEngineUpd(EN.upd[k], k);
+      return EN.upd[k];
+    });
     const sheet = el('div', { class: 'sheet pop upd', role: 'dialog', 'aria-label': 'Updates' },
       el('header', {}, el('b', { text: 'Updates' }), el('span', { class: 'grow' }), el('button', { class: 'btn sm', onclick: closePopup }, 'Close')),
-      el('div', { class: 'pop-body upd-cards' }, AU.card, V.card));
+      el('div', { class: 'pop-body upd-cards' }, AU.card, ...engines, V.card));
     const ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov) closePopup(); } }, sheet);
     document.body.append(ov);
     const first = sheet.querySelector('.btn.primary:not([disabled])');
@@ -2991,7 +3007,10 @@
   // own login in a terminal tab; while a card waits on it the status is re-read every 3 s.
   const ENGINES = ['claude', 'codex'];
   const ENGINE_LABEL = { claude: 'Claude Code', codex: 'Codex' };
-  const EN = { status: null, gs: null, poll: null, log: { claude: null, codex: null } };
+  // run: an install or update in progress ({ text: its output so far, from: the version before }), which
+  // outlives the pop-up, so reopening it (or a reload, from the status's log) shows the same running view.
+  // done: its result, shown until the Updates pop-up closes. upd: the Updates pop-up's cards.
+  const EN = { status: null, gs: null, poll: null, run: { claude: null, codex: null }, done: { claude: null, codex: null }, upd: { claude: null, codex: null } };
 
   // An engine switched off (Settings, or its card's switch) is { enabled: false }: never ready, so the pill,
   // the Main engine, the meter and new chats leave it out. Old sessions still route by their source.
@@ -3051,9 +3070,7 @@
       kids.push(el('p', { class: 'upd-q', text: 'Checking…' }));
     } else if (e.busy) {
       kids.push(el('p', { class: 'upd-q', text: `Installing ${ENGINE_LABEL[k]}…` }), el('div', { class: 'ubar' }, el('div', { class: 'track' }, el('i', { class: 'indet' }))));
-      const log = el('pre', { class: 'upd-log eng-log' });
-      EN.log[k] = log;
-      kids.push(log);
+      kids.push(engineLog(k));
     } else if (!e.installed) {
       kids.push(el('p', { class: 'upd-q', text: 'Not installed.' }), el('div', { class: 'upd-acts' }, btn('Install', () => engineInstall(k, false))));
     } else if (k === 'codex' && !e.supported) {
@@ -3078,6 +3095,69 @@
     if (e && e.error && !e.busy) kids.push(el('div', { class: 'pop-err', text: e.error }));
     if (e && e.installed && e.path) card.title = e.path;
     card.replaceChildren(...kids);
+  }
+
+  // An install's output: what it printed so far, then each new line (onEnginesProgress) while it runs.
+  function engineLog(k, text) {
+    const live = text == null;
+    const log = el('pre', { class: 'upd-log eng-log', ...(live ? { 'data-eng': k } : {}) });
+    log.textContent = live ? (EN.run[k] ? EN.run[k].text : '') : text;
+    requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
+    return log;
+  }
+
+  // One engine's card in the Updates pop-up: the update question, or the update running (sliding bar and
+  // live output), or its result (full bar, red on failure).
+  function renderEngineUpd(card, k) {
+    const e = EN.status && EN.status[k];
+    const name = ENGINE_LABEL[k];
+    const run = EN.run[k];
+    const done = EN.done[k];
+    const q = (text) => el('p', { class: 'upd-q', text });
+    const bar = (pct, failed) => el('div', { class: `ubar${failed ? ' fail' : ''}` },
+      el('div', { class: 'track' }, el('i', pct == null ? { class: 'indet' } : { style: `width:${pct}%` })));
+    const btn = (label, fn, primary = true) => el('button', { class: `btn${primary ? ' primary' : ''}`, onclick: () => fn() }, label);
+    const kids = [el('h4', { text: name })];
+    if (!e) {
+      kids.push(q('Checking…'));
+    } else if (run || e.busy) {
+      const to = e.latest && e.latest !== e.version ? ` to ${e.latest}` : '';
+      kids.push(q(e.installed ? `Updating ${name}${to}…` : `Installing ${name}…`), bar(null), engineLog(k),
+        el('div', { class: 'upd-acts' }, el('button', { class: 'btn primary', disabled: true }, el('span', { class: 'spin' }), ' Updating…')));
+    } else if (done) {
+      kids.push(done.ok
+        ? el('div', { class: 'upd-ok', text: done.from && done.to && done.from !== done.to ? `✓ Updated to ${done.to} (was ${done.from})` : `✓ ${name} ${done.to || ''} is up to date`.replace(/\s+/g, ' ') })
+        : el('div', { class: 'pop-err', text: done.error || 'The update failed.' }),
+      bar(100, !done.ok), done.text ? engineLog(k, done.text) : null,
+      el('div', { class: 'upd-acts' }, done.ok ? null : btn('Try again', () => engineUpdate(k)), btn('Close', closePopup, false)));
+    } else if (!e.installed) {
+      kids.push(q(`${name} is not installed.`), el('div', { class: 'upd-acts' }, btn('Get started', () => openGetStarted(), false)));
+    } else if (k === 'codex' && !e.supported) {
+      kids.push(q(engineInfoText(e, k)), el('div', { class: 'upd-acts' }, btn('Update', () => engineUpdate(k)), btn('Later', closePopup, false)));
+    } else if (e.available && e.canUpdate) {
+      kids.push(q(`Update ${name} from ${e.version} to ${e.latest}?`), el('div', { class: 'upd-acts' }, btn('Update', () => engineUpdate(k)), btn('Later', closePopup, false)));
+    } else {
+      kids.push(q(`${name} ${e.version || ''} is up to date.`.replace(/\s+/g, ' ')));
+      if (e.error) kids.push(el('div', { class: 'pop-err', text: `Couldn't update: ${e.error}` }));
+    }
+    card.replaceChildren(...kids.filter(Boolean));
+  }
+
+  // The Updates card's Update / Try again. The running view shows at once; the status's busy flag keeps it.
+  // A refusal (another install running, a chat in a turn) never runs, so its error is the result.
+  async function engineUpdate(k) {
+    const e = EN.status && EN.status[k];
+    const from = e && e.installed ? e.version : null;
+    EN.done[k] = null;
+    if (!EN.run[k]) EN.run[k] = { text: '', from };
+    renderEngines();
+    const r = await engineInstall(k, true);
+    if (r && !r.ok) {
+      const text = (EN.done[k] && EN.done[k].text) || (EN.run[k] && EN.run[k].text) || '';
+      EN.run[k] = null;
+      EN.done[k] = { ok: false, error: r.error || 'The update failed.', from, to: from, text };
+      renderEngines();
+    }
   }
 
   // Settings rows. "Check for Claude update" is the Claude CLI chats run (never the VS Code extension's copy).
@@ -3124,6 +3204,7 @@
     renderEngineSwitches();
     for (const k of ENGINES) {
       if (EN.gs && EN.gs.cards[k].isConnected) renderEngineCard(EN.gs.cards[k], k, 'start');
+      if (EN.upd[k] && EN.upd[k].isConnected) renderEngineUpd(EN.upd[k], k);
     }
     if (EN.gs && EN.gs.main.isConnected) renderMainPick(EN.gs.main);
   }
@@ -3154,6 +3235,19 @@
   }
 
   function onEnginesChanged(s) {
+    // busy starts an install's running view (a reloaded page takes its output so far from the log); its end
+    // becomes the result: no error is a success.
+    for (const k of ENGINES) {
+      const e = s && s[k];
+      if (!e) continue;
+      if (e.busy) {
+        if (!EN.run[k]) EN.run[k] = { text: e.log || '', from: e.installed ? e.version : null };
+        EN.done[k] = null;
+      } else if (EN.run[k]) {
+        EN.done[k] = { ok: !e.error, error: e.error, from: EN.run[k].from, to: e.version, text: EN.run[k].text };
+        EN.run[k] = null;
+      }
+    }
     EN.status = s;
     renderRuntime(); // its ⬆ link follows the CLI's update state
     // Lists read while Claude was off or not ready came back empty: the next use loads them again.
@@ -3164,10 +3258,16 @@
   }
 
   function onEnginesProgress({ engine, text }) {
-    const log = EN.log[engine];
-    if (!log || !log.isConnected) return;
-    log.append(String(text) + '\n');
-    log.scrollTop = log.scrollHeight;
+    if (!EN.run[engine]) {
+      const e = EN.status && EN.status[engine];
+      EN.run[engine] = { text: '', from: e && e.installed ? e.version : null };
+    }
+    const line = String(text) + '\n';
+    EN.run[engine].text = (EN.run[engine].text + line).slice(-4000);
+    for (const log of document.querySelectorAll(`pre.eng-log[data-eng="${engine}"]`)) {
+      log.append(line);
+      log.scrollTop = log.scrollHeight;
+    }
   }
 
   async function engineInstall(k, update) {
@@ -3178,6 +3278,7 @@
       ensureRuntime();
       if (!(r.status && r.status[k] && r.status[k].signedIn)) engineLogin(k);
     }
+    return r;
   }
 
   // The CLI's own login in a terminal tab; the cards follow it by re-reading the status.
@@ -7084,6 +7185,7 @@
       if (inTerm || e.key !== 'Escape') return; // a terminal's Escape belongs to its shell
       if (drag) { cancelDrag(); return; }
       if (X.edit) { exCancelEdit(); return; }
+      if (UI.closeChildCtx()) return; // a menu over a pop-up: the pop-up stays
       closeMenus();
       closeCtx();
       closePagePopup();
@@ -7104,7 +7206,7 @@
       const s = await window.stage.engines.status({ force: true }).catch(() => null);
       if (s) onEnginesChanged(s); else renderEngines();
       const e = s && s[k];
-      if (e && e.installed && (e.available || (k === 'codex' && !e.supported))) { closeMenus(); openUpdates(); }
+      if (e && e.installed && (e.busy || e.available || (k === 'codex' && !e.supported))) { closeMenus(); openUpdates(); }
     };
     $('#btnCheckUpdate').addEventListener('click', async (e) => {
       e.stopPropagation();
