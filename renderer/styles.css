@@ -184,6 +184,9 @@ body.agents-window .titlebar, body.github-window .titlebar { display: none; }
 }
 .menu.right { left: auto; right: 0; }
 .menu.fixed-bl { position: fixed; left: 52px; bottom: 8px; top: auto; right: auto; }
+/* Settings flyouts: placed by openFlyout (app.js) beside the Settings menu, one layer above it. */
+.menu.flyout { position: fixed; top: 0; left: 0; min-width: 280px; z-index: 41; }
+.menu-item.flyout-open .chev { color: var(--muted); font-size: 16px; line-height: 1; }
 .checks { display: flex; gap: 12px; }
 .checks label { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
 /* Accent colour swatches (Settings): one round toggle button per preset, the picked one (.on) ringed and
@@ -1004,12 +1007,24 @@ body.github-window .editor { grid-column: 1 / -1; }
 .upd-notes { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; display: flex; flex-direction: column; gap: 2px; }
 .upd-log { margin: 0; max-height: 180px; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; }
 .upd-log:empty::before { content: "Starting…"; color: var(--muted); }
-/* What's new: one section per released version, newest first; the body scrolls, the changelog button stays. */
+/* What's new: one section per released version, newest first; the body scrolls, the changelog button stays.
+   Laid out like the official changelog page: the version in the brand colour on the left, its notes on the
+   right under bold Added / Fixed headings, grey dot bullets, roomy lines. */
 .sheet.pop.wn { max-height: 82vh; }
-.wn-body { overflow: auto; min-height: 0; flex: 1; gap: 14px; padding-right: 4px; }
-.wn-ver > h4 { margin: 0 0 4px; font-size: 13.5px; color: var(--text); text-transform: none; letter-spacing: 0; }
-.wn-ver .md-body h4, .wn-ver .md-body h5 { font-size: 11.5px; margin: 6px 0 2px; }
-.wn-ver .md-body { font-size: 12.5px; }
+.wn-body { overflow: auto; min-height: 0; flex: 1; gap: 0; padding-right: 6px; }
+.wn-ver { display: grid; grid-template-columns: 112px minmax(0, 1fr); column-gap: 20px; padding: 18px 0; border-top: 1px solid var(--border); }
+.wn-ver:first-child { border-top: 0; padding-top: 4px; }
+.wn-ver > h4 { margin: 0; padding-top: 1px; font-size: 14px; font-weight: 500; line-height: 1.6; color: var(--brand); text-transform: none; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.wn-ver .md-body { font-size: 13.5px; line-height: 1.65; color: var(--text); }
+.wn-ver .md-body h4, .wn-ver .md-body h5 { margin: 18px 0 8px; font-size: 14px; font-weight: 650; line-height: 1.4; color: color-mix(in srgb, var(--text) 30%, white); text-transform: none; letter-spacing: 0; }
+.wn-ver .md-body > h4:first-child, .wn-ver .md-body > h5:first-child { margin-top: 0; }
+.wn-ver .md-body ul { margin: 0; padding-left: 22px; list-style: disc; }
+.wn-ver .md-body li { margin: 0 0 6px; padding-left: 4px; }
+.wn-ver .md-body li::marker { color: var(--faint); font-size: .8em; }
+.wn-ver .md-body code { padding: 2px 6px; background: var(--surface-3); color: color-mix(in srgb, var(--text) 30%, white); font-size: 12px; }
+@media (max-width: 560px) {
+  .wn-ver { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
+}
 .wn-foot { display: flex; justify-content: flex-end; flex-shrink: 0; }
 .wn-foot:empty { display: none; }
 .upd-ok { background: color-mix(in srgb, var(--ok) 14%, var(--surface)); color: var(--ok); border-radius: 8px; padding: 8px 12px; font-weight: 650; }
@@ -1126,6 +1141,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .ex-panel:hover .ex-tools, .ex-panel:focus-within .ex-tools { opacity: 1; }
 .ex-tools .icon-sm { width: 20px; height: 20px; }
 .ex-tools .icon-sm svg { width: 15px; height: 15px; }
+.ex-tools .icon-sm:disabled { opacity: .35; cursor: default; background: transparent; color: var(--muted); }
 .ex-note { padding: 2px 10px 4px; font-size: 12px; color: var(--warn); flex-shrink: 0; }
 .ex-tree { flex: 1; min-height: 0; overflow: auto; outline: none; font-size: 13px; user-select: none; padding-bottom: 24px; position: relative; }
 .ex-row { display: flex; align-items: center; height: 22px; padding-left: calc(8px + var(--depth, 0) * 8px); padding-right: 6px; white-space: nowrap; cursor: pointer; color: var(--text); position: relative; }
@@ -1215,6 +1231,11 @@ body.github-window .editor { grid-column: 1 / -1; }
 .ed-crumbs .sep { padding: 0 1px; color: var(--faint); }
 .ed-crumbs .ex-ic { margin: 0 4px 0 0; }
 .ed-crumbs .meta { margin-left: auto; color: var(--muted); font-size: 12px; padding-left: 12px; flex-shrink: 0; }
+.ed-crumbs .ed-undo { display: inline-flex; gap: 1px; margin-left: 8px; flex-shrink: 0; }
+.ed-crumbs .ed-undo[hidden] { display: none; }
+.ed-crumbs .ed-undo-btn { width: 20px; justify-content: center; padding: 0; }
+.ed-crumbs .ed-undo-btn svg { width: 14px; height: 14px; }
+.ed-crumbs .ed-undo-btn:disabled { opacity: .35; background: transparent; color: var(--muted); }
 .ed-notice { display: flex; align-items: center; gap: 10px; padding: 6px 12px; font-size: 12.5px; background: color-mix(in srgb, var(--warn) 14%, var(--surface)); border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .ed-notice.danger { background: color-mix(in srgb, var(--danger) 14%, var(--surface)); }
 .ed-notice .grow { flex: 1; }

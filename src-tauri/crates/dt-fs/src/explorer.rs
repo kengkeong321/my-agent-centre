@@ -21,7 +21,7 @@ pub const DEBOUNCE_MS: u64 = 150;
 
 /// The shared Explorer's channels (forwarded by prefix), then the per-window watcher's.
 pub const CHANNELS: &[&str] = &[
-    "explorer:list", "explorer:create", "explorer:rename", "explorer:trash", "explorer:read", "explorer:stat",
+    "explorer:list", "explorer:create", "explorer:rename", "explorer:trash", "explorer:restore", "explorer:read", "explorer:stat",
     "explorer:write", "explorer:gitStatus", "explorer:openVs", "explorer:reveal", "explorer:watch", "explorer:unwatch",
 ];
 
@@ -53,6 +53,29 @@ fn check_name(raw: &Value, allow_path: bool) -> Result<Vec<String>, &'static str
         }
     }
     Ok(parts)
+}
+
+/// The Recycle Bin side of Explorer.restore. Deleted-at times are whole seconds, so since allows 2 s of
+/// slack; of several items once at abs, the newest wins.
+#[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+fn restore_item(abs: &str, since: i64) -> Result<(), String> {
+    let key = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let want = key(abs);
+    let items = trash::os_limited::list().map_err(|e| format!("Could not read the Recycle Bin: {e}"))?;
+    let item = items
+        .into_iter()
+        .filter(|i| i.time_deleted >= since - 2 && key(&i.original_path().to_string_lossy()) == want)
+        .max_by_key(|i| i.time_deleted)
+        .ok_or_else(|| format!("{} is not in the Recycle Bin any more.", node::basename(abs)))?;
+    match trash::os_limited::restore_all([item]) {
+        Ok(()) => Ok(()),
+        Err(trash::Error::RestoreCollision { .. }) => Err(format!("{} already exists.", node::basename(abs))),
+        Err(e) => Err(format!("Could not restore {}: {e}", node::basename(abs))),
+    }
+}
+#[cfg(not(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))))]
+fn restore_item(_abs: &str, _since: i64) -> Result<(), String> {
+    Err("Restoring from the trash is not supported on this system.".into())
 }
 
 /// A path resolved under a root folder.
@@ -278,10 +301,31 @@ impl Explorer {
             return json!({ "ok": false, "error": "The root folder cannot be deleted here." });
         }
         let abs = w.abs.clone();
+        // at: when the entry went to the Recycle Bin (unix seconds), which restore takes back as since.
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         let r = tokio::task::spawn_blocking(move || trash::delete(&abs).map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string()));
         match r {
-            Ok(()) => json!({ "ok": true }),
+            Ok(()) => json!({ "ok": true, "at": at }),
             Err(e) => json!({ "ok": false, "error": format!("Could not move to the Recycle Bin: {e}") }),
+        }
+    }
+
+    /// Explorer Undo of a delete: puts back the newest Recycle Bin item that was at p and went there at
+    /// or after since (trash's at). It never overwrites: an entry now at p refuses the restore.
+    pub async fn restore(&self, root: &Value, p: &Value, since: &Value) -> Value {
+        let w = match self.within_of(root, p) {
+            Ok(w) => w,
+            Err(e) => return e,
+        };
+        if w.abs == w.root {
+            return json!({ "ok": false, "error": "The root folder cannot be restored here." });
+        }
+        let since = since.as_i64().or_else(|| since.as_f64().map(|f| f as i64)).unwrap_or(0);
+        let abs = w.abs.clone();
+        let r = tokio::task::spawn_blocking(move || restore_item(&abs, since)).await.unwrap_or_else(|e| Err(e.to_string()));
+        match r {
+            Ok(()) => json!({ "ok": true, "path": w.abs }),
+            Err(e) => json!({ "ok": false, "error": e }),
         }
     }
     // ─────────────────────────────────────────────────────────
@@ -484,6 +528,7 @@ impl Explorer {
             "explorer:create" => self.create(&f("root"), &f("parent"), &f("name"), &f("kind")).await,
             "explorer:rename" => self.rename(&f("root"), &f("from"), &f("name")).await,
             "explorer:trash" => self.trash(&f("root"), &f("path")).await,
+            "explorer:restore" => self.restore(&f("root"), &f("path"), &f("since")).await,
             "explorer:read" => self.read(&a(0)).await,
             "explorer:stat" => self.stat(&a(0)).await,
             "explorer:write" => self.write(&a(0)).await,
@@ -781,6 +826,47 @@ mod tests {
         assert_eq!(x.rename(&r, &json!(""), &json!("x")).await["error"], "The root folder cannot be renamed here.");
         assert_eq!(x.rename(&r, &json!("File2.txt"), &json!("a/b")).await["error"], "A name cannot contain \\ / : * ? \" < > |");
         assert_eq!(x.trash(&r, &json!("")).await["error"], "The root folder cannot be deleted here.");
+    }
+
+    /// Explorer Undo of a delete goes through the real Recycle Bin: trash answers at, restore takes it
+    /// back as since and puts the same entry back, contents and all; it never overwrites.
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn restore_brings_a_trashed_entry_back_and_never_overwrites() {
+        let (_d, root) = real_tmp();
+        let x = explorer(json!({}), fixed(root.clone()));
+        let r = json!("r");
+        let f = node::join(&[&root, "undo-me.txt"]);
+        std::fs::write(&f, "keep").unwrap();
+        let t = x.trash(&r, &json!("undo-me.txt")).await;
+        assert_eq!(t["ok"], true, "{t}");
+        assert!(!Path::new(&f).exists());
+        let at = t["at"].clone();
+        assert!(at.as_i64().unwrap() > 0);
+        let back = x.restore(&r, &json!("undo-me.txt"), &at).await;
+        assert_eq!(back, json!({ "ok": true, "path": f }));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "keep");
+
+        // A folder, with what is inside it.
+        std::fs::create_dir_all(node::join(&[&root, "dir", "sub"])).unwrap();
+        std::fs::write(node::join(&[&root, "dir", "sub", "a.txt"]), "a").unwrap();
+        let t = x.trash(&r, &json!("dir")).await;
+        assert_eq!(x.restore(&r, &json!("dir"), &t["at"]).await["ok"], true);
+        assert_eq!(std::fs::read_to_string(node::join(&[&root, "dir", "sub", "a.txt"])).unwrap(), "a");
+
+        // Something new at the path refuses the restore, and the item stays in the bin for a retry.
+        let t = x.trash(&r, &json!("undo-me.txt")).await;
+        std::fs::write(&f, "new").unwrap();
+        assert_eq!(x.restore(&r, &json!("undo-me.txt"), &t["at"]).await, json!({ "ok": false, "error": "undo-me.txt already exists." }));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(x.restore(&r, &json!("undo-me.txt"), &t["at"]).await["ok"], true);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "keep");
+
+        // Nothing in the bin for that path since then; the root and outside paths are refused.
+        assert_eq!(x.restore(&r, &json!("never.txt"), &t["at"]).await, json!({ "ok": false, "error": "never.txt is not in the Recycle Bin any more." }));
+        assert_eq!(x.restore(&r, &json!(""), &t["at"]).await["error"], "The root folder cannot be restored here.");
+        assert_eq!(x.restore(&r, &json!("../x.txt"), &t["at"]).await["error"], "That path is outside the folder.");
     }
 
     #[tokio::test]

@@ -36,5 +36,32 @@
     return '';
   }
 
-  return { NAMES, title, pending, footNote };
+  // The official changelog page sorts a version's bullets under Added / Improved / Changed / Fixed /
+  // Removed headings by each bullet's first verb ("Windows: Fixed …" and "[VSCode] Added …" count too). Claude Code's
+  // CHANGELOG.md is one flat list, so the pop-up groups it the same way. Notes that already carry
+  // headings (Codex releases) or hold anything but bullets are returned unchanged.
+  const KINDS = [['Added', /^Add/], ['Improved', /^Improv/], ['Changed', /^Chang/], ['Fixed', /^Fix/], ['Removed', /^(Remov|Deprecat)/]];
+  function grouped(markdown) {
+    const text = String(markdown || '').replace(/\r\n/g, '\n').trim();
+    const lines = text.split('\n');
+    if (!text || lines.some((l) => /^\s*#/.test(l)) || !/^[-*]\s/.test(lines[0])) return text;
+    const items = [];
+    for (const l of lines) {
+      if (!l.trim()) continue;
+      if (/^[-*]\s/.test(l)) items.push([l]);
+      else if (/^\s/.test(l)) items[items.length - 1].push(l);
+      else return text;
+    }
+    const groups = new Map([...KINDS.map(([k]) => [k, []]), ['Other', []]]);
+    for (const it of items) {
+      const lead = it[0].replace(/^[-*]\s+/, '').replace(/^\[[^\]]{1,30}\]\s*/, '').replace(/^[^:\s][^:]{0,40}:\s+/, '');
+      const kind = KINDS.find(([, re]) => re.test(lead));
+      groups.get(kind ? kind[0] : 'Other').push(it.join('\n').trimEnd());
+    }
+    const used = [...groups].filter(([, v]) => v.length);
+    if (used.length === 1 && used[0][0] === 'Other') return text;
+    return used.map(([k, v]) => `## ${k}\n\n${v.join('\n')}`).join('\n\n');
+  }
+
+  return { NAMES, title, pending, footNote, grouped };
 });

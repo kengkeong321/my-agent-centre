@@ -19,7 +19,7 @@ const FORWARDED = {
     'fetchMany', 'pullMany', 'cancelMany', 'resetTo', 'createTag', 'deleteTag', 'squash', 'reorder', 'cherryPick',
     'continueOp', 'undoRewrite', 'defaultBranch', 'compare', 'mergePreview', 'squashMerge', 'rebase', 'prPreview',
     'checkoutPR', 'settings', 'saveSettings', 'globalIdentity', 'setGlobalIdentity', 'avatars'],
-  explorer: ['list', 'create', 'rename', 'trash', 'read', 'stat', 'write', 'gitStatus', 'openVs', 'reveal', 'watch', 'unwatch'],
+  explorer: ['list', 'create', 'rename', 'trash', 'restore', 'read', 'stat', 'write', 'gitStatus', 'openVs', 'reveal', 'watch', 'unwatch'],
   search: ['find', 'cancel', 'replace', 'undo'],
   github: ['accounts', 'repos', 'localMap', 'user', 'pulls', 'checks', 'orgs'],
   term: ['create', 'write', 'resize', 'kill'],

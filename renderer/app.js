@@ -2993,7 +2993,7 @@
       setText(head, WhatsNew.title(k, r.from, r.to));
       const parts = (r.versions || []).map((v) => el('section', { class: 'wn-ver' },
         el('h4', { text: v.version }),
-        el('div', { class: 'md-body', html: Markdown.render(v.markdown || '') })));
+        el('div', { class: 'md-body', html: Markdown.render(WhatsNew.grouped(v.markdown)) })));
       const note = WhatsNew.footNote(r);
       body.replaceChildren(...parts, ...(note ? [el('div', { class: r.ok ? 'pop-note' : 'pop-err', text: note })] : []));
       const url = r.url;
@@ -4826,6 +4826,8 @@
     error: null, // why the root could not be listed
     lost: null, // why live refresh is off
     ver: 0, // bumps on every change the tree must redraw for
+    hist: ExHistory.create(), // Undo / Redo of New File / New Folder / Rename / Delete in this root
+    histBusy: false, // an Undo or Redo is running
   };
   const exKey = (p) => normPath(p); // the explorer's map key is the shared folder-identity key
   const exParent = Paths.parent;
@@ -4874,6 +4876,7 @@
     X.edit = null;
     X.error = null;
     X.lost = null;
+    X.hist.clear();
     X.git = { ...X.git, files: {}, dirs: {}, repo: null, head: null };
     X.ver++;
     if (!raw) { window.stage.explorer.unwatch(); return; }
@@ -4962,6 +4965,7 @@
 
   function renderExplorer() {
     if (A.mode) return;
+    exSyncUndo();
     const panel = panelEl('explorer');
     if (!panel || panel.hidden) return;
     const tree = $('#exTree');
@@ -5051,6 +5055,10 @@
   // Keyboard on the tree: arrows move and open/close, Enter opens, Space previews, F2 renames,
   // Delete moves to the Recycle Bin.
   function exKeydown(e) {
+    if (!X.edit && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'z' || k === 'y') { e.preventDefault(); exStep(k === 'y' || e.shiftKey ? 'redo' : 'undo'); return; }
+    }
     if (X.edit || e.ctrlKey || e.altKey || e.metaKey) return;
     const rows = [...$('#exTree').querySelectorAll('.ex-row')].map((n) => n._r).filter((r) => r && !r.edit);
     if (!rows.length) return;
@@ -5180,6 +5188,8 @@
     if (!r.ok) { exShowErr(inp, r.error); inp.focus(); return; }
     ed.done = true;
     X.edit = null;
+    if (ed.kind === 'create') X.hist.push({ kind: 'create', path: r.path, dir: !!ed.dir });
+    else if (!r.unchanged) X.hist.push({ kind: 'rename', from: ed.path, to: r.path, dir: !!ed.dir });
     if (ed.kind === 'rename') retargetDocs(ed.path, r.path);
     await loadDir(ed.kind === 'create' ? ed.parentPath : exParent(ed.path));
     X.selected = exKey(r.path);
@@ -5198,17 +5208,90 @@
     if (!ok) return;
     const res = await window.stage.explorer.trash({ root: X.root, path: r.path });
     if (!res.ok) { showBanner(res.error); return; }
-    // Open tabs on the deleted path close; one with unsaved changes stays and says the file is gone.
-    for (const d of [...E.docs.values()]) {
-      if (d.key !== r.key && !d.key.startsWith(`${r.key}\\`)) continue;
-      if (d.dirty) { d.missing = true; } else closeFileTab(d.path, { force: true });
-    }
-    if (X.selected === r.key) X.selected = null;
+    X.hist.push({ kind: 'delete', path: r.path, dir: !!r.dir, at: res.at });
+    exDropDocs(r.path);
     await loadDir(exParent(r.path));
     scheduleGit(150);
     X.ver++;
     dirty();
     $('#exTree').focus();
+  }
+  // Open tabs on a path that went to the Recycle Bin close; one with unsaved changes stays and says the
+  // file is gone.
+  function exDropDocs(path) {
+    const k = exKey(path);
+    const under = (key) => key === k || key.startsWith(`${k}\\`);
+    for (const d of [...E.docs.values()]) {
+      if (!under(d.key)) continue;
+      if (d.dirty) { d.missing = true; } else closeFileTab(d.path, { force: true });
+    }
+    if (X.selected && under(X.selected)) X.selected = null;
+  }
+
+  // ── Undo / Redo of Explorer's own New File / New Folder / Rename / Delete (lib/ex-history.js), newest
+  // first. Undo of New File / New Folder sends it to the Recycle Bin, Undo of Delete brings the same item
+  // back from there; nothing is ever deleted for good. A step that cannot apply (the name is taken, the
+  // item left the Recycle Bin, a tab has unsaved changes) says why in the banner and stays on its stack.
+  async function exStep(which) {
+    const h = X.hist;
+    const s = which === 'undo' ? h.nextUndo() : h.nextRedo();
+    if (!s || X.histBusy || !X.root) return false;
+    const root = X.root;
+    const api = window.stage.explorer;
+    let r;
+    let next = null; // the step as it goes onto the other stack: one sent to the Recycle Bin carries its new at
+    let show = null; // the entry to select afterwards
+    const dirs = [];
+    X.histBusy = true;
+    exSyncUndo();
+    try {
+      if (s.kind === 'rename') {
+        const [from, to] = which === 'undo' ? [s.to, s.from] : [s.from, s.to];
+        r = await api.rename({ root, from, name: baseName(to) });
+        if (r.ok) { if (root === X.root) retargetDocs(from, r.path); show = r.path; }
+        dirs.push(exParent(from));
+      } else if ((s.kind === 'create') === (which === 'undo')) { // Undo New File / Folder, Redo Delete
+        const busy = s.kind === 'create' ? [...E.docs.values()].find((d) => d.dirty && (d.key === exKey(s.path) || d.key.startsWith(`${exKey(s.path)}\\`))) : null;
+        if (busy) r = { ok: false, error: `${baseName(busy.path)} has unsaved changes. Save or close it, then Undo again.` };
+        else {
+          r = await api.trash({ root, path: s.path });
+          if (r.ok) { next = { ...s, at: r.at }; if (root === X.root) exDropDocs(s.path); }
+        }
+        dirs.push(exParent(s.path));
+      } else { // Undo Delete, Redo New File / Folder: the same item back from the Recycle Bin
+        r = await api.restore({ root, path: s.path, since: s.at });
+        if (r.ok) show = r.path;
+        dirs.push(exParent(s.path));
+      }
+    } finally {
+      X.histBusy = false;
+    }
+    if (root !== X.root) return false; // the folder changed meanwhile; its history went with it
+    if (!r || !r.ok) {
+      showBanner((r && r.error) || `Could not ${which}.`, { key: 'explorer', severity: 'warn' });
+      exSyncUndo();
+      return false;
+    }
+    showBanner('', { key: 'explorer' });
+    if (which === 'undo') h.undone(next); else h.redone(next);
+    for (const d of dirs) await loadDir(d);
+    if (show) X.selected = exKey(show);
+    scheduleGit(150);
+    X.ver++;
+    dirty();
+    return true;
+  }
+  function exSyncUndo() {
+    const h = X.hist;
+    const off = !X.root || X.histBusy;
+    for (const [id, verb, step, keys] of [['#exUndo', 'Undo', h.nextUndo(), 'Ctrl+Z'], ['#exRedo', 'Redo', h.nextRedo(), 'Ctrl+Y']]) {
+      const b = $(id);
+      if (!b) continue;
+      const dis = off || !step;
+      if (b.disabled !== dis) b.disabled = dis;
+      const t = step ? `${verb} ${ExHistory.describe(step)} (${keys})` : `${verb} (${keys})`;
+      if (b.title !== t) b.title = t;
+    }
   }
 
   // Right-click menu, the same items as VS Code's Explorer. r is a row, or null for the root.
@@ -5272,6 +5355,8 @@
     tree.before(el('div', { class: 'ex-note', hidden: true }));
     $('#exNewFile').addEventListener('click', () => exBeginCreate(exSelDir(), false));
     $('#exNewFolder').addEventListener('click', () => exBeginCreate(exSelDir(), true));
+    $('#exUndo').addEventListener('click', () => exStep('undo'));
+    $('#exRedo').addEventListener('click', () => exStep('redo'));
     $('#exRefresh').addEventListener('click', exRefresh);
     $('#exBranch').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -5957,6 +6042,7 @@
       d.dirty = d.model.getAlternativeVersionId() !== d.saved;
       if (d.dirty && S.ui.preview === d.path) { S.ui.preview = null; saveShell(); }
       if (was !== d.dirty) { $('#tabs').dataset.sig = ''; renderShell(); }
+      edUndoSync();
       scheduleMerge(d);
     });
     d.mergeDeco = [];
@@ -6246,6 +6332,7 @@
     const comparing = !!(E.compare && d && E.compare.key === d.key);
     if (diffHost.hidden !== !comparing) diffHost.hidden = !comparing;
     renderCrumbs(p, d);
+    edUndoSync();
     if (!p) { host.hidden = true; view.hidden = true; notice.hidden = true; return; }
     if (!d || d.loading) {
       if (!d) loadDoc(p);
@@ -6264,6 +6351,7 @@
       for (const o of E.docs.values()) if (o.model && o.model === ed.getModel()) o.view = ed.saveViewState();
       ed.setModel(d.model);
       if (d.view) ed.restoreViewState(d.view);
+      edUndoSync();
     }
     if (E.revealNext && E.revealNext.key === d.key) {
       const r = E.revealNext;
@@ -6348,8 +6436,33 @@
       nodes.push(el('button', { class: 'crumb', title: target, disabled: !underRoot, onclick: underRoot ? () => (last ? exReveal(target).then(() => activate('explorer')) : exRevealDir(target)) : null },
         kind ? el('span', { class: 'ex-ic', 'data-kind': kind, 'data-glyph': GLYPH[kind] || '', 'aria-hidden': 'true' }) : null, seg));
     });
-    nodes.push(el('span', { class: 'meta', text: meta }));
+    nodes.push(el('span', { class: 'meta', text: meta }), edUndoBox());
     box.replaceChildren(...nodes);
+  }
+  // Undo / Redo at the end of the breadcrumbs: the open text file's own Monaco undo stack, the same one
+  // Ctrl+Z / Ctrl+Y use. Built once and moved into each new crumb row; edUndoSync shows it for a text file
+  // in the editor (not an image, a binary or the compare view) and greys out a side with nothing to do.
+  function edUndoBox() {
+    if (E.undoBox) return E.undoBox;
+    const icon = (a, b) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${a}"/><path d="${b}"/></svg>`;
+    const run = (cmd) => { if (!E.editor || !E.editor.getModel()) return; E.editor.focus(); E.editor.trigger('toolbar', cmd, null); edUndoSync(); };
+    E.undoBox = el('span', { class: 'ed-undo', hidden: true },
+      el('button', { class: 'ed-undo-btn', title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', disabled: true, onclick: () => run('undo'), html: icon('M5 3 2 6l3 3', 'M2 6h7.5a3.5 3.5 0 0 1 0 7H7') }),
+      el('button', { class: 'ed-undo-btn', title: 'Redo (Ctrl+Y)', 'aria-label': 'Redo', disabled: true, onclick: () => run('redo'), html: icon('M11 3l3 3-3 3', 'M14 6H6.5a3.5 3.5 0 0 0 0 7H9') }));
+    return E.undoBox;
+  }
+  function edUndoSync() {
+    const box = E.undoBox;
+    if (!box) return;
+    const p = S.ui && S.ui.file;
+    const d = p ? E.docs.get(exKey(p)) : null;
+    const on = !!(d && d.kind === 'text' && d.model && E.editor && E.editor.getModel() === d.model && !(E.compare && E.compare.key === d.key));
+    if (box.hidden !== !on) box.hidden = !on;
+    const [u, r] = box.children;
+    const cu = on && d.model.canUndo();
+    const cr = on && d.model.canRedo();
+    if (u.disabled !== !cu) u.disabled = !cu;
+    if (r.disabled !== !cr) r.disabled = !cr;
   }
 
   // A small modal with a question and buttons; resolves with the chosen value, null on Escape or a
@@ -6958,7 +7071,32 @@
     closeCtx();
     closeProjectMenu();
     $('#settingsMenu').hidden = true;
+    closeFlyouts();
     $('#sessionsMenu').hidden = true;
+  }
+  // Settings flyouts (Notifications, Advanced): one open at a time, beside the Settings menu, level with
+  // the row that opened it and kept inside the window.
+  function closeFlyouts() {
+    for (const b of document.querySelectorAll('#settingsMenu [data-flyout]')) {
+      b.setAttribute('aria-expanded', 'false');
+      b.classList.remove('active');
+      $(`#${b.dataset.flyout}`).hidden = true;
+    }
+  }
+  function openFlyout(btn) {
+    const fly = $(`#${btn.dataset.flyout}`);
+    const open = fly.hidden;
+    closeFlyouts();
+    if (!open) return;
+    fly.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    btn.classList.add('active');
+    const m = $('#settingsMenu').getBoundingClientRect();
+    const r = btn.getBoundingClientRect();
+    const left = Math.min(Math.round(m.right + 4), window.innerWidth - fly.offsetWidth - 8);
+    const top = Math.min(Math.round(r.top - 8), window.innerHeight - fly.offsetHeight - 8);
+    fly.style.left = `${Math.max(8, left)}px`;
+    fly.style.top = `${Math.max(8, top)}px`;
   }
   UI.onCloseMenus(closeMenus);
   function closeProjectMenu() {
@@ -7146,6 +7284,12 @@
       closeMenus();
       if (open) { renderSettings(); $('#settingsMenu').hidden = false; }
     });
+    // A flyout row toggles its flyout; any other click inside Settings closes an open one.
+    $('#settingsMenu').addEventListener('click', (e) => {
+      const b = e.target instanceof Element && e.target.closest('[data-flyout]');
+      if (b) openFlyout(b); else closeFlyouts();
+    });
+    $('#settingsMenu').addEventListener('scroll', closeFlyouts); // a flyout stays level with its row
     document.addEventListener('click', (e) => {
       if (!e.target.closest('.menu')) closeMenus();
       if (!e.target.closest('.menu.ctx')) closeCtx();
@@ -7650,6 +7794,9 @@
       root: () => X.root, expand: (p) => exToggle(p, true), reveal: exReveal, menu: (p) => exMenuAt(p), beginRename: (p) => exBeginRenameAt(p), beginCreate: (p, dir) => exBeginCreate(p, !!dir),
       rows: () => exRows().filter((r) => !r.edit).map((r) => ({ name: r.name, depth: r.depth, dir: r.dir, git: r.git })),
       git: () => ({ repo: X.git.repo, files: Object.keys(X.git.files).length, dirs: Object.keys(X.git.dirs).length }),
+      // Undo / Redo of the tree's own changes: undo() / redo() resolve true when the step applied.
+      undo: () => exStep('undo'), redo: () => exStep('redo'),
+      history: () => ({ ...X.hist.sizes(), nextUndo: ExHistory.describe(X.hist.nextUndo()), nextRedo: ExHistory.describe(X.hist.nextRedo()), buttons: { undo: !$('#exUndo').disabled, redo: !$('#exRedo').disabled } }),
     },
     // The Search view: open(replace?), run(query, { regex, matchCase, wholeWord, include, exclude }) resolves
     // with a summary, results() the rows on screen, replaceAll(text) without the confirmation sheet.
@@ -7677,6 +7824,8 @@
     cursor: () => { if (!E.editor) return null; const s = E.editor.getSelection(); return s && { line: s.startLineNumber, col: s.startColumn, endLine: s.endLineNumber, endCol: s.endColumn, text: E.editor.getModel() ? E.editor.getModel().getValueInRange(s) : '' }; },
     editor: () => ({ loaded: !!E.monaco, file: S.ui && S.ui.file, docs: [...E.docs.values()].map((d) => ({ path: d.path, kind: d.kind, dirty: d.dirty, eol: d.eol, conflict: d.conflict, missing: d.missing })) }),
     type: (text) => { if (E.editor) E.editor.trigger('dt', 'type', { text }); },
+    // The breadcrumb Undo / Redo pair: shown, and which side can be pressed.
+    editorUndo: () => { const b = E.undoBox; return b ? { shown: !b.hidden, undo: !b.children[0].disabled, redo: !b.children[1].disabled } : null; },
     text: () => (E.editor && E.editor.getModel() ? E.editor.getValue() : null),
     github: GHT.dt,
     terminal: {
