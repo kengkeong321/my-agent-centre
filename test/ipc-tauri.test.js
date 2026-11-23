@@ -48,7 +48,7 @@ const FIELD_CRATE = {
   terminals: 'dt-proc', flutter: 'dt-proc', mirror: 'dt-proc', notify: 'dt-proc', mcp_live: 'dt-proc',
   folders: 'dt-fs', explorer: 'dt-fs', search: 'dt-fs', attachments: 'dt-fs', watcher: 'dt-fs', send_queue: 'dt-fs',
   git: 'dt-git', github: 'dt-git', avatars: 'dt-git',
-  chats: 'dt-claude', bridge: 'dt-claude', usage: 'dt-claude', updates: 'dt-claude', vscode: 'dt-claude', engines: 'dt-claude', codex: 'dt-codex', peer: 'dt-codex',
+  chats: 'dt-claude', bridge: 'dt-claude', usage: 'dt-claude', vscode: 'dt-claude', engines: 'dt-claude', codex: 'dt-codex', peer: 'dt-codex',
 };
 
 const haveTauri = fs.existsSync(path.join(TAURI, 'src', 'ipc.rs'));

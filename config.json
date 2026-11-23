@@ -42,6 +42,12 @@
     "autoUpdate": true
   },
 
+  "_enginesHelp": "The Claude Code and Codex command lines. autoUpdate = when a newer release is out (checked at launch and every 6 hours), install it by itself once no chat of that engine is in a turn; its idle chats resume on their next message. After an update a What's new pop-up shows the release notes and a link to the official changelog. Settings can override this per machine.",
+  "engines": {
+    "claude": { "autoUpdate": true },
+    "codex": { "autoUpdate": true }
+  },
+
   "_chatsHelp": "Chats run by this app. Each live chat is one claude.exe with its own MCP servers and database connections. idleCloseMinutes = an idle chat's process is closed after this many minutes (1-240); its next message resumes the same session. maxLive = the most chat processes at once (1-50); opening one more closes the least recently used idle chat, and if every chat is busy the new one is refused until one finishes.",
   "chats": {
     "idleCloseMinutes": 10,

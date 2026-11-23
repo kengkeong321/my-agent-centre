@@ -50,6 +50,12 @@ watch what each one is doing, live, chat with a session from the app, and browse
   VS Code extension and VS Code itself; a dot at the bottom of the activity bar means something can be
   updated. A new VS Code is downloaded into VS Code's own update cache and installed beside the running
   copy by itself; restart VS Code to switch, or let the app do it from the Updates window.
+- **Updates Claude Code and Codex by themselves.** At launch and every 6 hours the app looks for a newer
+  Claude Code or Codex command line and installs it with no click, once no chat of that engine is in a
+  turn (idle chats resume on their next message). Turn it off per engine in Settings → Update Claude Code /
+  Codex automatically. After either one updates, by the app or by itself, a What's new pop-up lists the
+  release notes of every version since the last one, with a button to the official changelog; Settings →
+  What's new in Claude Code / Codex opens it again.
 
 ## Access
 
@@ -107,6 +113,9 @@ The app's network calls are:
 
 - `downloads.claude.ai`, for Claude Code's newest version and its download.
 - `chatgpt.com` / `releases.openai.com` (Codex's installer) and `registry.npmjs.org` (Codex's newest version).
+- What's new release notes, only after a version change or from Settings: Claude Code's `CHANGELOG.md`
+  (`raw.githubusercontent.com/anthropics/claude-code`) and Codex's GitHub releases
+  (`api.github.com/repos/openai/codex/releases`, no token).
 - VS Code's update service (`update.code.visualstudio.com`), plus the download of a new VS Code setup.
 - The Visual Studio Marketplace, for the Claude extension's latest version (only when VS Code is installed).
 - The app's own update check, to the releases repository on GitHub (installed copies only; not
@@ -162,6 +171,7 @@ Edit that copy, then use **Settings → Reload config**.
 | `watcher` | Look-back window, which sources to watch (`vscode`, `cli`, `sdk`), and a regex for ignored projects. |
 | `ui` | How long before a quiet agent shows "waiting" (`idleSeconds`; a thinking agent waits `staleMinutes`), history length. |
 | `vscode` | `autoUpdate`: download and install new stable VS Code releases by themselves (Windows user setup only; the app never closes VS Code on its own). Settings can override it per machine. |
+| `engines` | `claude.autoUpdate`, `codex.autoUpdate`: install a newer Claude Code / Codex command line by itself (checked at launch and every 6 hours; waits while a chat of that engine is in a turn). Settings can override it per machine. |
 
 For example, to give your own agents (`~/.claude/agents/my-api.md`, `my-qa.md`) their own colour and
 badge, and pin two project folders:

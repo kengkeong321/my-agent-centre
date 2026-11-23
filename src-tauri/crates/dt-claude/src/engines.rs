@@ -11,15 +11,26 @@
 //! A switched-off engine is not probed and its newest release is not looked up; its entry in the status is
 //! { enabled: false }. One engine always stays on.
 //!
-//! Events: 'changed' (the status), 'progress' ({ engine, text }).
+//! Auto update (Settings → Auto update, per engine; config.json "engines.<engine>.autoUpdate", default on):
+//! checked at launch and every 6 hours. A newer release installs by itself once no chat of that engine is in
+//! a turn; its idle chat processes close first (each resumes on its next message) and no new one starts
+//! until the install ends. A failed install, or one that leaves the version unchanged, waits an hour.
+//!
+//! What's new: every probe records each engine's version (engine-versions.json). A newer version than the
+//! last one seen leaves a news entry { from, to, shown } the page pops up once, whoever updated the CLI
+//! (this app, the CLI's own updater, or a manual update). Release notes: engine_news.
+//!
+//! Events: 'changed' (the status), 'progress' ({ engine, text }), 'news' ({ claude?, codex? }).
 use crate::claude::{cmp_version, resolve_claude, Runtime};
+use crate::engine_news::{self, Seen, Sources};
 use crate::vscode::{http_client, installer_signature};
 use dt_core::{dirs, CallResult, Emitter};
 use serde_json::{json, Value};
 use sha2::Digest;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use tokio::task::AbortHandle;
 
 const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases";
 const CODEX_INSTALL: &str = "https://chatgpt.com/codex/install.ps1";
@@ -30,6 +41,13 @@ pub const CODEX_MIN: &str = "0.170.0";
 const SANDBOX_MIN: [(u32, u32); 2] = [(26100, 9278), (26200, 9278)];
 const PROBE_MS: u64 = 20_000;
 const INSTALL_MS: u64 = 10 * 60 * 1000;
+const POLL_MS: u64 = 6 * 60 * 60 * 1000;
+const FOCUS_RECHECK_MS: u64 = 60 * 60 * 1000;
+/// After a failed automatic install.
+const AUTO_RETRY_MS: u64 = 60 * 60 * 1000;
+/// While a chat is in a turn, or the other engine is installing.
+const WAIT_MS: u64 = 2 * 60 * 1000;
+const ENGINES: [&str; 2] = ["claude", "codex"];
 
 // ───── Codex binary ────────────────────────────────────────────────────
 /// Codex's own install folder, then the standalone package, then PATH. The Codex desktop app's copy (a
@@ -164,6 +182,38 @@ fn windows_build() -> (u32, u32) {
 }
 // ─────────────────────────────────────────────────────────
 
+// ───── Auto update rule ────────────────────────────────────────────────────
+#[derive(Debug, PartialEq, Eq)]
+pub enum Auto {
+    /// Nothing to do (off, not installed, up to date, Settings not read yet, or waiting after a failure).
+    Skip,
+    /// An update is due but a chat is in a turn or another install runs: look again in a few minutes.
+    Wait,
+    Install,
+}
+
+/// One engine's entry of the status → what the auto updater does now.
+pub fn auto_step(entry: &Value, auto_on: bool, prefs_ready: bool, failed_at: u64, now: u64, install_busy: bool, chat_busy: bool) -> Auto {
+    let t = |k: &str| entry[k] == json!(true);
+    if !prefs_ready || !auto_on || !t("enabled") || !t("installed") || !t("available") || t("busy") {
+        return Auto::Skip;
+    }
+    if failed_at > 0 && now.saturating_sub(failed_at) < AUTO_RETRY_MS {
+        return Auto::Skip;
+    }
+    if install_busy || chat_busy {
+        return Auto::Wait;
+    }
+    Auto::Install
+}
+
+/// The page's Settings over config.json "engines" → whether this engine updates by itself (default on).
+pub fn auto_on(config: &Value, prefs: &Value, engine: &str) -> bool {
+    let pick = |v: &Value| v[engine]["autoUpdate"].as_bool();
+    pick(prefs).or_else(|| pick(config)).unwrap_or(true)
+}
+// ─────────────────────────────────────────────────────────
+
 // ───── Engine switch ────────────────────────────────────────────────────
 /// engines.json → which engines are on: [claude, codex]. Missing, unreadable, or both off → both on.
 pub fn parse_switch(text: &str) -> [bool; 2] {
@@ -197,18 +247,64 @@ struct State {
     on: [bool; 2],
     /// engines.json; None until load() (the tests keep it in memory).
     file: Option<PathBuf>,
+    /// The user folder (engine-versions.json, engine-notes-*.json); None until load().
+    dir: Option<PathBuf>,
+    seen: Seen,
+    /// Settings → Auto update: { claude: { autoUpdate }, codex: { autoUpdate } }.
+    prefs: Value,
+    prefs_ready: bool,
+    auto_failed_at: [u64; 2],
+    checked_at: u64,
+    timer: Option<AbortHandle>,
+    retry: [Option<AbortHandle>; 2],
+    /// The newest release an automatic install ran for that left the version unchanged.
+    noop_latest: [Option<String>; 2],
+    /// start() ran: automatic installs are allowed (never in tests or a screenshot run).
+    auto_allowed: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { busy: None, latest: [None, None], latest_at: [0, 0], errors: [None, None], on: [true, true], file: None }
+        State {
+            busy: None,
+            latest: [None, None],
+            latest_at: [0, 0],
+            errors: [None, None],
+            on: [true, true],
+            file: None,
+            dir: None,
+            seen: Seen::default(),
+            prefs: json!({}),
+            prefs_ready: false,
+            auto_failed_at: [0, 0],
+            checked_at: 0,
+            timer: None,
+            retry: [None, None],
+            noop_latest: [None, None],
+            auto_allowed: false,
+        }
     }
+}
+
+/// () => config.json "engines".
+pub type ConfigFn = Arc<dyn Fn() -> Value + Send + Sync>;
+/// (engine, on): pause that engine's chats for an update, or let them start again.
+pub type PauseFn = Arc<dyn Fn(&str, bool) + Send + Sync>;
+
+/// What the app lends the updater: whether an engine has a chat in a turn, and the pause that closes its idle
+/// chat processes and keeps new ones from starting while its CLI is replaced (true), then lets them start (false).
+pub struct Hooks {
+    pub busy: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub pause: PauseFn,
 }
 
 struct Inner {
     emitter: Emitter,
     st: Mutex<State>,
     http: reqwest::Client,
+    get_config: OnceLock<ConfigFn>,
+    hooks: OnceLock<Hooks>,
+    sources: Mutex<Sources>,
 }
 
 #[derive(Clone)]
@@ -235,16 +331,44 @@ fn idx(engine: &str) -> Option<usize> {
 
 impl Engines {
     pub fn new(emitter: Emitter) -> Self {
-        Engines { inner: Arc::new(Inner { emitter, st: Mutex::new(State::default()), http: http_client() }) }
+        Engines {
+            inner: Arc::new(Inner {
+                emitter,
+                st: Mutex::new(State::default()),
+                http: http_client(),
+                get_config: OnceLock::new(),
+                hooks: OnceLock::new(),
+                sources: Mutex::new(Sources::default()),
+            }),
+        }
     }
 
-    /// Reads engines.json in `dir` and keeps saving there. Called once at startup, before any poller starts.
+    /// () => config.json "engines" ({ claude: { autoUpdate }, codex: { autoUpdate } }).
+    pub fn set_config(&self, f: ConfigFn) {
+        let _ = self.inner.get_config.set(f);
+    }
+
+    pub fn set_hooks(&self, h: Hooks) {
+        let _ = self.inner.hooks.set(h);
+    }
+
+    /// Test aid: where release notes are read from.
+    #[doc(hidden)]
+    pub fn set_sources(&self, s: Sources) {
+        *self.inner.sources.lock().unwrap() = s;
+    }
+
+    /// Reads engines.json and engine-versions.json in `dir` and keeps saving there. Called once at startup,
+    /// before any poller starts.
     pub fn load(&self, dir: &Path) {
         let file = dir.join("engines.json");
         let on = parse_switch(&std::fs::read_to_string(&file).unwrap_or_default());
+        let seen = Seen::parse(&std::fs::read_to_string(dir.join("engine-versions.json")).unwrap_or_default());
         let mut st = self.inner.st.lock().unwrap();
         st.on = on;
         st.file = Some(file);
+        st.dir = Some(dir.to_path_buf());
+        st.seen = seen;
     }
 
     /// Whether this engine is switched on ("claude" / "codex"; any other name is off).
@@ -359,9 +483,258 @@ impl Engines {
         let [lc, lx] = self.latest(force).await;
         let (claude, codex) = tokio::join!(self.entry("claude", lc), self.entry("codex", lx));
         let s = json!({ "claude": claude, "codex": codex });
+        self.observe(&s);
         self.inner.emitter.emit("changed", s.clone());
         s
     }
+
+    // ───── What's new ────────────────────────────────────────────────────
+    /// Records each installed engine's version; a newer one than last seen leaves news and emits 'news'.
+    fn observe(&self, s: &Value) {
+        let news = {
+            let mut st = self.inner.st.lock().unwrap();
+            let mut changed = false;
+            let mut fresh = false;
+            for e in ENGINES {
+                let v = s[e]["version"].as_str().unwrap_or("");
+                if s[e]["installed"] != json!(true) || v.is_empty() {
+                    continue;
+                }
+                changed |= st.seen.doc["seen"][e].as_str() != Some(v);
+                fresh |= st.seen.observe(e, v).is_some();
+            }
+            if changed {
+                Self::save_seen(&st);
+            }
+            fresh.then(|| Self::news_of(&st))
+        };
+        if let Some(n) = news {
+            self.inner.emitter.emit("news", n);
+        }
+    }
+
+    fn save_seen(st: &State) {
+        if let Some(d) = &st.dir {
+            let _ = std::fs::write(d.join("engine-versions.json"), serde_json::to_string_pretty(&st.seen.doc).unwrap_or_default());
+        }
+    }
+
+    /// The news entries of the engines that are on: { claude?: { from, to, shown }, codex?: … }.
+    fn news_of(st: &State) -> Value {
+        let mut n = st.seen.news();
+        if let Some(o) = n.as_object_mut() {
+            for (i, e) in ENGINES.iter().enumerate() {
+                if !st.on[i] {
+                    o.remove(*e);
+                }
+            }
+        }
+        n
+    }
+
+    /// engines:newsShown → true for the one window that claims an unshown entry (it pops up there only).
+    fn news_shown(&self, engine: &str) -> Value {
+        let mut st = self.inner.st.lock().unwrap();
+        let claimed = st.seen.mark_shown(engine);
+        if claimed {
+            Self::save_seen(&st);
+        }
+        json!(claimed)
+    }
+
+    /// engines:notes { engine } → the release notes of the engine's last change here (or of the version it
+    /// runs, when it never changed here). The last success is kept on disk per engine.
+    async fn notes(&self, engine: &str) -> Value {
+        if idx(engine).is_none() {
+            return json!({ "ok": false, "error": format!("Unknown engine: {engine}"), "versions": [] });
+        }
+        let (entry, current, dir) = {
+            let st = self.inner.st.lock().unwrap();
+            (st.seen.news()[engine].clone(), st.seen.doc["seen"][engine].as_str().map(String::from), st.dir.clone())
+        };
+        let (from, to) = match (entry["to"].as_str(), current) {
+            (Some(t), _) => (entry["from"].as_str().map(String::from), t.to_string()),
+            (None, Some(c)) => (None, c),
+            (None, None) => {
+                let url = engine_news::page_url(engine, "");
+                return json!({ "ok": false, "engine": engine, "error": "No version seen yet.", "versions": [], "url": url });
+            }
+        };
+        if let Some(v) = dir.as_deref().and_then(|d| engine_news::cached(d, engine, from.as_deref(), &to)) {
+            return v;
+        }
+        let src = self.inner.sources.lock().unwrap().clone();
+        let v = engine_news::fetch(&self.inner.http, &src, engine, from.as_deref(), &to).await;
+        // Kept only once the notes name `to`: right after a release the changelog may not list it yet.
+        let has_to = v["versions"].as_array().is_some_and(|a| a.iter().any(|x| x["version"].as_str() == Some(to.as_str())));
+        if let (Some(d), true) = (dir, v["ok"] == json!(true) && has_to) {
+            let _ = std::fs::write(engine_news::cache_file(&d, engine), v.to_string());
+        }
+        v
+    }
+    // ─────────────────────────────────────────────────────────
+
+    // ───── Auto update ────────────────────────────────────────────────────
+    /// A status, then whatever auto update is due. `force` asks for the newest releases again.
+    pub async fn poll(&self, force: bool) -> Value {
+        let s = self.status(force).await;
+        self.inner.st.lock().unwrap().checked_at = crate::approvals::now_ms();
+        self.maybe_auto(&s);
+        s
+    }
+
+    fn chat_busy(&self, engine: &str) -> bool {
+        self.inner.hooks.get().is_some_and(|h| (h.busy)(engine))
+    }
+
+    fn pause(&self, engine: &str, on: bool) {
+        if let Some(h) = self.inner.hooks.get() {
+            (h.pause)(engine, on);
+        }
+    }
+
+    fn maybe_auto(&self, s: &Value) {
+        let config = self.inner.get_config.get().map(|f| f()).unwrap_or(Value::Null);
+        for (i, e) in ENGINES.iter().enumerate() {
+            let chat_busy = self.chat_busy(e);
+            let step = {
+                let st = self.inner.st.lock().unwrap();
+                let on = auto_on(&config, &st.prefs, e);
+                let ready = st.prefs_ready && st.auto_allowed;
+                // The installer already ran for this release and left the version as it was: wait for a newer one.
+                if st.noop_latest[i].is_some() && s[*e]["latest"].as_str() == st.noop_latest[i].as_deref() {
+                    continue;
+                }
+                auto_step(&s[*e], on, ready, st.auto_failed_at[i], crate::approvals::now_ms(), st.busy.is_some(), chat_busy)
+            };
+            match step {
+                Auto::Skip => {}
+                Auto::Wait => self.retry_later(i),
+                Auto::Install => {
+                    let (me, e) = (self.clone(), e.to_string());
+                    tokio::spawn(async move { me.auto_install(&e).await });
+                }
+            }
+        }
+    }
+
+    /// Looks again in WAIT_MS (one pending look per engine).
+    fn retry_later(&self, i: usize) {
+        let mut st = self.inner.st.lock().unwrap();
+        if st.retry[i].is_some() {
+            return;
+        }
+        let me = self.clone();
+        st.retry[i] = Some(
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(WAIT_MS)).await;
+                me.inner.st.lock().unwrap().retry[i] = None;
+                me.poll(false).await;
+            })
+            .abort_handle(),
+        );
+    }
+
+    /// Installs with the engine's chats paused. A failure waits AUTO_RETRY_MS; an install that leaves the
+    /// version unchanged is not tried again until a newer release is out (a release feed ahead of the
+    /// installer would otherwise close the engine's idle chats at every check).
+    async fn auto_install(&self, engine: &str) {
+        let Some(i) = idx(engine) else { return };
+        let before = self.inner.st.lock().unwrap().seen.doc["seen"][engine].as_str().map(String::from);
+        let r = self.guarded_install(engine).await;
+        if r["retry"] == json!(true) {
+            self.retry_later(i);
+            return;
+        }
+        let after = r["status"][engine]["version"].as_str().map(String::from);
+        let mut st = self.inner.st.lock().unwrap();
+        if r["ok"] != json!(true) || after.is_none() {
+            st.auto_failed_at[i] = crate::approvals::now_ms();
+        } else if after == before {
+            st.noop_latest[i] = r["status"][engine]["latest"].as_str().map(String::from);
+        }
+    }
+
+    /// engines:update and the auto update. The install slot is taken first; then this engine's idle chat
+    /// processes close and none start while its CLI is replaced. The pause is lifted before the slot is let
+    /// go, so an install queued behind this one never has its own pause lifted. Another install running, or
+    /// a chat that entered a turn meanwhile, puts it off ({ ok: false, retry: true }).
+    async fn guarded_install(&self, engine: &str) -> Value {
+        let i = match self.claim(engine) {
+            Ok(i) => i,
+            Err(v) => return v,
+        };
+        self.pause(engine, true);
+        if self.chat_busy(engine) {
+            self.pause(engine, false);
+            self.inner.st.lock().unwrap().busy = None;
+            return json!({ "ok": false, "retry": true, "error": "A chat is running. Update once it finishes." });
+        }
+        self.status(false).await;
+        tokio::time::sleep(Duration::from_millis(800)).await; // closed processes let go of the exe
+        let res = self.do_install(engine, true).await;
+        self.pause(engine, false);
+        self.finish(i, &res);
+        self.answer(res).await
+    }
+
+    /// Settings → Auto update. The first call (the page has read its Settings) runs the first check, so a
+    /// switched-off auto update is never overridden by the defaults at launch.
+    pub fn set_prefs(&self, p: &Value) {
+        let first = {
+            let mut st = self.inner.st.lock().unwrap();
+            st.prefs = if p.is_object() { p.clone() } else { json!({}) };
+            let first = !st.prefs_ready;
+            st.prefs_ready = true;
+            first
+        };
+        let me = self.clone();
+        tokio::spawn(async move {
+            me.poll(first).await;
+        });
+    }
+
+    /// The 6-hourly check. The first one runs when the page sends its Settings (set_prefs).
+    pub fn start(&self) {
+        let me = self.clone();
+        let t = tokio::spawn(async move {
+            let every = Duration::from_millis(POLL_MS);
+            let mut iv = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            loop {
+                iv.tick().await;
+                let m = me.clone();
+                tokio::spawn(async move { m.poll(true).await });
+            }
+        });
+        let mut st = self.inner.st.lock().unwrap();
+        st.timer = Some(t.abort_handle());
+        st.auto_allowed = true;
+    }
+
+    /// Re-checks when the last check is over an hour old (never before the first one: set_prefs runs that).
+    pub fn on_focus(&self) {
+        let (checked, ready) = {
+            let st = self.inner.st.lock().unwrap();
+            (st.checked_at, st.prefs_ready)
+        };
+        if ready && checked > 0 && crate::approvals::now_ms().saturating_sub(checked) > FOCUS_RECHECK_MS {
+            let me = self.clone();
+            tokio::spawn(async move { me.poll(true).await });
+        }
+    }
+
+    pub fn stop(&self) {
+        let mut st = self.inner.st.lock().unwrap();
+        if let Some(t) = st.timer.take() {
+            t.abort();
+        }
+        for r in st.retry.iter_mut() {
+            if let Some(t) = r.take() {
+                t.abort();
+            }
+        }
+    }
+    // ─────────────────────────────────────────────────────────
 
     fn progress(&self, engine: &str, text: &str) {
         self.inner.emitter.emit("progress", json!({ "engine": engine, "text": text }));
@@ -442,17 +815,45 @@ impl Engines {
     /// install and update share one path: Claude's `update` subcommand for an installed CLI, else a fresh
     /// install; Codex's installer is also its updater.
     async fn install(&self, engine: &str, update: bool) -> Value {
-        let Some(i) = idx(engine) else { return json!({ "ok": false, "error": format!("Unknown engine: {engine}") }) };
-        {
-            let mut st = self.inner.st.lock().unwrap();
-            if st.busy.is_some() {
-                return json!({ "ok": false, "error": "Another install is running. Let it finish first." });
-            }
-            st.busy = Some(engine.into());
-            st.errors[i] = None;
-        }
+        let i = match self.claim(engine) {
+            Ok(i) => i,
+            Err(v) => return v,
+        };
         self.status(false).await;
-        let res = match (engine, update) {
+        let res = self.do_install(engine, update).await;
+        self.finish(i, &res);
+        self.answer(res).await
+    }
+
+    /// Takes the one install slot for `engine`, or gives the answer for when another install holds it.
+    fn claim(&self, engine: &str) -> Result<usize, Value> {
+        let Some(i) = idx(engine) else { return Err(json!({ "ok": false, "error": format!("Unknown engine: {engine}") })) };
+        let mut st = self.inner.st.lock().unwrap();
+        if st.busy.is_some() {
+            return Err(json!({ "ok": false, "retry": true, "error": "Another install is running. Let it finish first." }));
+        }
+        st.busy = Some(engine.into());
+        st.errors[i] = None;
+        Ok(i)
+    }
+
+    /// Lets the install slot go and keeps the result's error for the status.
+    fn finish(&self, i: usize, res: &Result<(), String>) {
+        let mut st = self.inner.st.lock().unwrap();
+        st.busy = None;
+        st.errors[i] = res.clone().err();
+    }
+
+    async fn answer(&self, res: Result<(), String>) -> Value {
+        let s = self.status(true).await;
+        match res {
+            Ok(()) => json!({ "ok": true, "status": s }),
+            Err(e) => json!({ "ok": false, "error": e, "status": s }),
+        }
+    }
+
+    async fn do_install(&self, engine: &str, update: bool) -> Result<(), String> {
+        match (engine, update) {
             ("claude", true) => match resolve_claude().filter(|r| r.from != "VS Code extension") {
                 Some(rt) => match run(&rt.path, &["update"], INSTALL_MS).await {
                     Some((true, _)) => Ok(()),
@@ -463,16 +864,6 @@ impl Engines {
             },
             ("claude", false) => self.install_claude().await,
             _ => self.install_codex().await,
-        };
-        {
-            let mut st = self.inner.st.lock().unwrap();
-            st.busy = None;
-            st.errors[i] = res.clone().err();
-        }
-        let s = self.status(true).await;
-        match res {
-            Ok(()) => json!({ "ok": true, "status": s }),
-            Err(e) => json!({ "ok": false, "error": e, "status": s }),
         }
     }
 
@@ -517,8 +908,15 @@ impl Engines {
         Ok(match name {
             "engines:status" => self.status(args.first().and_then(|a| a.get("force")).and_then(Value::as_bool).unwrap_or(false)).await,
             "engines:install" => self.install(engine, false).await,
-            "engines:update" => self.install(engine, true).await,
+            "engines:update" => self.guarded_install(engine).await,
             "engines:login" => self.login(engine),
+            "engines:prefs" => {
+                self.set_prefs(args.first().unwrap_or(&Value::Null));
+                json!(true)
+            }
+            "engines:news" => Self::news_of(&self.inner.st.lock().unwrap()),
+            "engines:newsShown" => self.news_shown(engine),
+            "engines:notes" => self.notes(engine).await,
             "engines:logout" => self.logout(engine).await,
             _ => return Err(format!("No handler registered for '{name}'")),
         })
@@ -551,6 +949,124 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         std::fs::write(app.join(exe), "").unwrap();
         assert_ne!(resolve_codex_in(home.path(), Some(lad.path()), || None).unwrap().path, app.join(exe));
+    }
+
+    #[test]
+    fn auto_update_installs_only_when_due_and_waits_for_busy_chats() {
+        let due = json!({ "enabled": true, "installed": true, "available": true, "busy": false });
+        let now = 10 * AUTO_RETRY_MS;
+        assert_eq!(auto_step(&due, true, true, 0, now, false, false), Auto::Install);
+        // Settings not read yet, or switched off: never.
+        assert_eq!(auto_step(&due, true, false, 0, now, false, false), Auto::Skip);
+        assert_eq!(auto_step(&due, false, true, 0, now, false, false), Auto::Skip);
+        // A chat in a turn, or another install: look again soon.
+        assert_eq!(auto_step(&due, true, true, 0, now, false, true), Auto::Wait);
+        assert_eq!(auto_step(&due, true, true, 0, now, true, false), Auto::Wait);
+        // A failure an hour ago or less waits; older lets it try again.
+        assert_eq!(auto_step(&due, true, true, now - 60_000, now, false, false), Auto::Skip);
+        assert_eq!(auto_step(&due, true, true, now - AUTO_RETRY_MS - 1, now, false, false), Auto::Install);
+        for k in ["enabled", "installed", "available"] {
+            let mut e = due.clone();
+            e[k] = json!(false);
+            assert_eq!(auto_step(&e, true, true, 0, now, false, false), Auto::Skip, "{k}");
+        }
+        let mut e = due.clone();
+        e["busy"] = json!(true);
+        assert_eq!(auto_step(&e, true, true, 0, now, false, false), Auto::Skip);
+    }
+
+    #[test]
+    fn auto_update_defaults_on_and_settings_win_over_config() {
+        assert!(auto_on(&Value::Null, &json!({}), "claude"));
+        assert!(!auto_on(&json!({ "codex": { "autoUpdate": false } }), &json!({}), "codex"));
+        assert!(auto_on(&json!({ "codex": { "autoUpdate": false } }), &json!({ "codex": { "autoUpdate": true } }), "codex"));
+        assert!(!auto_on(&json!({}), &json!({ "claude": { "autoUpdate": false } }), "claude"));
+    }
+
+    #[tokio::test]
+    async fn a_newer_version_leaves_news_once_and_shown_sticks_across_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = dt_core::Recorder::new();
+        let e = Engines::new(rec.clone());
+        e.load(d.path());
+        let st = |v: &str| json!({ "claude": { "installed": true, "version": v }, "codex": { "installed": false } });
+        e.observe(&st("2.1.310"));
+        assert!(rec.named("news").is_empty());
+        e.observe(&st("2.1.330"));
+        assert_eq!(rec.named("news").len(), 1);
+        e.observe(&st("2.1.330"));
+        assert_eq!(rec.named("news").len(), 1);
+        let n = Engines::news_of(&e.inner.st.lock().unwrap());
+        assert_eq!(n["claude"], json!({ "from": "2.1.310", "to": "2.1.330", "shown": false }));
+        e.news_shown("claude");
+        let again = Engines::new(dt_core::Recorder::new());
+        again.load(d.path());
+        assert_eq!(Engines::news_of(&again.inner.st.lock().unwrap())["claude"]["shown"], true);
+        // An engine switched off hides its news.
+        again.inner.st.lock().unwrap().on = [false, true];
+        assert!(Engines::news_of(&again.inner.st.lock().unwrap()).get("claude").is_none());
+    }
+
+    type Calls = Arc<Mutex<Vec<(String, bool)>>>;
+
+    /// Engines whose hooks record every pause call and report `busy` as the chats' state.
+    fn hooked(busy: bool) -> (Engines, Calls) {
+        let e = Engines::new(dt_core::Recorder::new());
+        let calls: Calls = Arc::new(Mutex::new(vec![]));
+        let c = calls.clone();
+        e.set_hooks(Hooks { busy: Arc::new(move |_: &str| busy), pause: Arc::new(move |k: &str, on: bool| c.lock().unwrap().push((k.into(), on))) });
+        (e, calls)
+    }
+
+    #[tokio::test]
+    async fn an_update_behind_another_install_never_touches_the_pause() {
+        let (e, calls) = hooked(false);
+        e.inner.st.lock().unwrap().busy = Some("claude".into());
+        let r = e.guarded_install("codex").await;
+        assert_eq!(r["retry"], true, "{r}");
+        assert!(calls.lock().unwrap().is_empty(), "the running install keeps its pause");
+        assert_eq!(e.inner.st.lock().unwrap().busy.as_deref(), Some("claude"), "and its slot");
+    }
+
+    #[tokio::test]
+    async fn a_chat_in_a_turn_puts_the_update_off_and_lets_the_slot_go() {
+        let (e, calls) = hooked(true);
+        let r = e.guarded_install("claude").await;
+        assert_eq!(r["retry"], true, "{r}");
+        assert_eq!(*calls.lock().unwrap(), [("claude".to_string(), true), ("claude".to_string(), false)]);
+        assert!(e.inner.st.lock().unwrap().busy.is_none());
+    }
+
+    #[tokio::test]
+    async fn notes_are_cached_only_once_they_name_the_new_version() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let log = Arc::new(Mutex::new(String::from("## 2.1.320\n\n- old\n")));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let served = log.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let body = served.lock().unwrap().clone();
+                let mut buf = vec![0u8; 8192];
+                let _ = s.read(&mut buf).await;
+                let r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(r.as_bytes()).await;
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        let e = Engines::new(dt_core::Recorder::new());
+        e.load(d.path());
+        e.set_sources(Sources { claude_raw: format!("http://127.0.0.1:{port}/c"), codex_api: String::new() });
+        let st = |v: &str| json!({ "claude": { "installed": true, "version": v }, "codex": {} });
+        e.observe(&st("2.1.320"));
+        e.observe(&st("2.1.330"));
+        let v = e.notes("claude").await;
+        assert_eq!((v["ok"].clone(), v["versions"].as_array().unwrap().len()), (json!(true), 0));
+        assert!(!engine_news::cache_file(d.path(), "claude").exists(), "not published yet: asked again next time");
+        *log.lock().unwrap() = "## 2.1.330\n\n- new\n\n## 2.1.320\n\n- old\n".into();
+        let v = e.notes("claude").await;
+        assert_eq!(v["versions"][0]["version"], "2.1.330");
+        assert!(engine_news::cache_file(d.path(), "claude").exists());
     }
 
     #[test]

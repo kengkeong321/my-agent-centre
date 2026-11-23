@@ -18,13 +18,14 @@ use dt_core::{chat_rules, dirs, CallResult, Emitter};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 
 pub const NOT_INSTALLED: &str = "Codex is not installed. Open Get started to install it.";
+pub const UPDATING: &str = "Codex is updating. Send again in a moment.";
 pub const NOT_SIGNED_IN: &str = "Codex is not signed in. Open Get started to sign in.";
 /// Codex's config key for the Windows sandbox implementation (elevated | unelevated | mxc).
 pub const WINDOWS_SANDBOX_KEY: &str = "windows.sandbox";
@@ -223,6 +224,8 @@ struct Inner {
     owners: Mutex<HashMap<String, String>>,
     sandbox: Mutex<Option<String>>,
     limits: Mutex<(Map<String, Value>, u64)>,
+    /// Codex is being updated: no new app-server starts until the update ends (dt_claude::engines).
+    paused: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -248,6 +251,7 @@ impl CodexChats {
                 owners: Mutex::new(HashMap::new()),
                 sandbox: Mutex::new(None),
                 limits: Mutex::new((Map::new(), 0)),
+                paused: AtomicBool::new(false),
             }),
         }
     }
@@ -310,6 +314,25 @@ impl CodexChats {
         let ids: Vec<String> = lock(&self.inner.chats).iter().map(|c| c.id.clone()).collect();
         for id in ids {
             self.inner.close(&id, false, None);
+        }
+    }
+
+    /// A chat of this module is in a turn (peer and headless asks included).
+    pub fn any_busy(&self) -> bool {
+        lock(&self.inner.chats).iter().any(|c| c.st().busy)
+    }
+
+    /// Codex update: on = every idle chat's app-server closes the way the idle timeout closes it (its next
+    /// message resumes the thread on the new codex.exe) and no new app-server starts until off. Busy chats
+    /// are left running.
+    pub fn pause_for_update(&self, on: bool) {
+        self.inner.paused.store(on, Ordering::SeqCst);
+        if !on {
+            return;
+        }
+        let idle: Vec<String> = lock(&self.inner.chats).iter().filter(|c| !c.st().busy).map(|c| c.id.clone()).collect();
+        for id in idle {
+            self.inner.close(&id, false, Some("idle"));
         }
     }
 
@@ -426,6 +449,9 @@ impl Inner {
     // ───── Runtime ────────────────────────────────────────────────────
     /// The binary and its version, or the error the page shows. The version gate runs before anything starts.
     async fn runtime(&self) -> Result<Runtime, String> {
+        if self.paused.load(Ordering::SeqCst) {
+            return Err(UPDATING.into());
+        }
         let r = lock(&self.resolver).clone();
         let Some(mut rt) = r() else { return Err(NOT_INSTALLED.into()) };
         if rt.version.is_empty() {

@@ -53,7 +53,7 @@ pub struct Windows {
     pub validate: OnceLock<Validate>,
     /// explorer.withinReal(root, rel): { ok, root, rel, abs } or { ok:false, error }.
     pub within_real: OnceLock<WithinReal>,
-    /// Window focus: updates / vscode / usage / mcpLive onFocus.
+    /// Window focus: vscode / usage / mcpLive onFocus.
     pub on_focus: OnceLock<Hook>,
     /// config.ui.minimizeToTray, read on close.
     pub minimize_to_tray: OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,

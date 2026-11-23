@@ -1462,7 +1462,7 @@ impl Git {
     /// → { ok, repo, files, dirs, branch, detached, oid }: branch / detached / oid are HEAD (the Explorer
     /// header's branch chip; branch is null on a detached HEAD, oid null before the first commit); files maps a path under dir (posix, lower-case) to its letter (badge_of);
     /// dirs the same for folders, where I is an ignored folder and any other letter is the strongest among
-    /// its children. Entries elsewhere in the repository are left out. Not a repository, or no git:
+    /// its children (a deleted child counts as M: the folder itself is still on disk). Entries elsewhere in the repository are left out. Not a repository, or no git:
     /// { ok: true, repo: null, files: {}, dirs: {}, reason }. Read-only and outside the write queue;
     /// GIT_OPTIONAL_LOCKS=0 (run) keeps status from rewriting .git/index, which the Explorer's watcher
     /// would otherwise see as a change and ask for another status: a loop.
@@ -1500,14 +1500,16 @@ impl Git {
             if code == "I" {
                 continue; // ignored entries do not colour their folders
             }
+            // A folder on disk is never deleted: a deletion inside it shows as a change (M), not a strikethrough.
+            let up = if code == "D" { "M" } else { code };
             let parts: Vec<&str> = key.split('/').collect();
             for n in (1..parts.len()).rev() {
                 let anc = parts[..n].join("/");
                 let cur = dirs.get(&anc).and_then(Value::as_str).map(str::to_string);
                 match cur {
-                    Some(c) if c != "I" && badge_rank(code) <= badge_rank(&c) => {}
+                    Some(c) if c != "I" && badge_rank(up) <= badge_rank(&c) => {}
                     _ => {
-                        dirs.insert(anc, json!(code));
+                        dirs.insert(anc, json!(up));
                     }
                 }
             }

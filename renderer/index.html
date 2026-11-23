@@ -122,6 +122,8 @@
     <label class="menu-row"><span>Use Claude Code</span><input id="chkEngine-claude" type="checkbox"></label>
     <label class="menu-row"><span>Use Codex</span><input id="chkEngine-codex" type="checkbox"></label>
     <label class="menu-row"><span>Let Claude and Codex call each other</span><input id="chkPeer" type="checkbox"></label>
+    <label class="menu-row"><span>Update Claude Code automatically</span><input id="chkAuto-claude" type="checkbox"></label>
+    <label class="menu-row"><span>Update Codex automatically</span><input id="chkAuto-codex" type="checkbox"></label>
     <label class="menu-row"><span>Update VS Code automatically</span><input id="chkVscodeAuto" type="checkbox"></label>
     <label class="menu-row" title="Prompts from VS Code and terminal sessions show here as cards; the host keeps showing them too"><span>Answer VS Code / terminal prompts here</span><input id="chkBridge" type="checkbox"></label>
     <div id="bridgeInfo" class="menu-row small muted bridge-info"></div>
@@ -131,7 +133,9 @@
     <button id="btnEngines" class="menu-item"><span class="grow"><span>Claude and Codex</span><span id="engineInfo" class="sub"></span></span></button>
     <button id="btnCheckApp" class="menu-item"><span class="grow"><span>Check for app update</span><span id="appUpdateInfo" class="sub"></span></span></button>
     <button id="btnCheckUpdate" class="menu-item"><span class="grow"><span>Check for Claude update</span><span id="updateInfo" class="sub"></span></span></button>
+    <button id="btnNews-claude" class="menu-item">What's new in Claude Code</button>
     <button id="btnCheckCodex" class="menu-item"><span class="grow"><span>Check for Codex update</span><span id="codexUpdateInfo" class="sub"></span></span></button>
+    <button id="btnNews-codex" class="menu-item">What's new in Codex</button>
     <button id="btnCheckVscode" class="menu-item"><span class="grow"><span>Check for VS Code update</span><span id="vscodeInfo" class="sub"></span></span></button>
     <hr>
     <div id="aboutInfo" class="menu-row small muted menu-note"></div>
@@ -397,6 +401,7 @@
 <script src="lib/chat-rules.js"></script>
 <script src="lib/banner-model.js"></script>
 <script src="lib/term-command.js"></script>
+<script src="lib/whats-new.js"></script>
 <script src="markdown.js"></script>
 <script src="ui.js"></script>
 <script src="github.js"></script>

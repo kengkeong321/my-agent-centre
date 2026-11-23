@@ -1,6 +1,6 @@
 //! Chats driven from the app through claude.exe (the Agent SDK's protocol,
-//! claude_stream.rs). The Claude binary is looked up on every session start, newest VS Code extension
-//! first, so an extension upgrade is picked up without a rebuild.
+//! claude_stream.rs). The Claude binary is the native Claude CLI (%USERPROFILE%/.local/bin), looked up on
+//! every session start, so a `claude update` is picked up without a restart.
 //!
 //! Events (all windows): 'chat' (the page's chat:event), 'permission', 'permission-done', 'auto-allowed'
 //! (approvals.rs, re-emitted under the same names) and 'rate-limit' (usage.rs re-reads /usage).
@@ -201,17 +201,6 @@ fn from_extensions_in(home: &Path) -> Option<Runtime> {
     best
 }
 
-fn from_path() -> Option<Runtime> {
-    let out = dt_core::proc::std_command(if cfg!(windows) { "where" } else { "which" }).arg("claude").output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let found: Vec<&str> = text.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
-    let p = found.iter().find(|x| x.to_lowercase().ends_with(".exe")).or(found.first())?;
-    Some(Runtime { path: PathBuf::from(p), version: String::new(), from: "PATH".into() })
-}
-
 /// Where Anthropic's native installer puts the CLI (%USERPROFILE%\.local\bin), checked by absolute path:
 /// the app keeps the PATH it started with, so a CLI installed while it runs is not on it.
 fn from_local_bin_in(home: &Path) -> Option<Runtime> {
@@ -219,16 +208,18 @@ fn from_local_bin_in(home: &Path) -> Option<Runtime> {
     bin.is_file().then(|| Runtime { path: bin, version: String::new(), from: "Claude CLI".into() })
 }
 
-/// Extension first (users with VS Code keep today's binary), then PATH, then the native install folder.
-fn resolve_in(home: &Path, path: impl FnOnce() -> Option<Runtime>) -> Option<Runtime> {
-    from_extensions_in(home).or_else(path).or_else(|| from_local_bin_in(home))
+/// The one binary chats run: the native Claude CLI. The VS Code extension's copy and any other `claude` on
+/// PATH are not used (from_extensions only reports the extension's version for the Updates window).
+fn resolve_in(home: &Path) -> Option<Runtime> {
+    from_local_bin_in(home)
 }
 
 pub fn resolve_claude() -> Option<Runtime> {
-    resolve_in(&dirs::home(), from_path)
+    resolve_in(&dirs::home())
 }
 
 const NOT_FOUND: &str = "Claude is not installed. Open Get started to install it.";
+const UPDATING: &str = "Claude Code is updating. Send again in a moment.";
 
 /// What "Default" means for a folder: model and effort from user, then project, then local settings.
 pub fn defaults(cwd: Option<&str>) -> Value {
@@ -422,6 +413,8 @@ struct Inner {
     owners: Mutex<HashMap<String, String>>,
     /// The Claude engine switch: off, no folder gets a prewarmed process.
     prewarm_on: AtomicBool,
+    /// Claude Code is being updated: no new claude.exe starts until the update ends (engines.rs).
+    paused: AtomicBool,
 }
 
 /// (cwd, chat id) → the `--mcp-config` value ({ mcpServers }) giving a chat the peer tools, or None.
@@ -495,6 +488,7 @@ impl Chats {
                 waiters: Mutex::new(HashMap::new()),
                 owners: Mutex::new(HashMap::new()),
                 prewarm_on: AtomicBool::new(true),
+                paused: AtomicBool::new(false),
             }
         });
         Chats { inner }
@@ -660,6 +654,30 @@ impl Chats {
         self.inner.drop_spare();
     }
 
+    /// A chat of this module is in a turn (headless asks included).
+    pub fn any_busy(&self) -> bool {
+        lock(&self.inner.st).chats.iter().any(|c| c.st().busy)
+    }
+
+    /// Claude Code update: on = every idle chat process closes the way the idle timeout closes it (its next
+    /// message resumes the session on the new claude.exe), probes and the prewarmed process close, and no
+    /// new process starts until off. Busy chats are left running.
+    pub fn pause_for_update(&self, on: bool) {
+        self.inner.paused.store(on, Ordering::SeqCst);
+        if !on {
+            return;
+        }
+        let idle: Vec<String> = lock(&self.inner.st).chats.iter().filter(|c| !c.st().busy).map(|c| c.id.clone()).collect();
+        for id in idle {
+            self.inner.close(&id, false, Some("idle"));
+        }
+        let keys: Vec<String> = lock(&self.inner.st).probes.keys().cloned().collect();
+        for k in keys {
+            self.inner.drop_probe(&k);
+        }
+        self.inner.drop_spare();
+    }
+
     /// IPC: the chat:* channels the app routes to this module (the send queue's chat:queue*
     /// channels belong to the send queue, which calls send()).
     pub async fn call(&self, name: &str, args: &[Value], _window: &str) -> CallResult {
@@ -708,13 +726,30 @@ impl Inner {
         self.emitter.emit("chat", ev);
     }
 
+    /// The CLI to start a process with; None while an update runs (see `not_found`).
     fn resolve(&self) -> Option<Runtime> {
+        if self.paused.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.resolve_any()
+    }
+
+    /// The CLI, update or not: for reading where it is, never for starting it.
+    fn resolve_any(&self) -> Option<Runtime> {
         let r = lock(&self.resolver).clone();
         r()
     }
 
+    fn not_found(&self) -> &'static str {
+        if self.paused.load(Ordering::SeqCst) {
+            UPDATING
+        } else {
+            NOT_FOUND
+        }
+    }
+
     fn runtime(&self) -> Value {
-        match self.resolve() {
+        match self.resolve_any() {
             Some(r) => {
                 let mut o = json!({ "ok": true });
                 if let (Some(o), Value::Object(m)) = (o.as_object_mut(), r.to_json()) {
@@ -844,7 +879,7 @@ impl Inner {
     fn store_catalog(&self, rt: Option<&Runtime>, cwd: &str, models: Option<Value>, commands: &Value, quiet: bool) -> bool {
         let rt = match rt {
             Some(r) => r.clone(),
-            None => match self.resolve() {
+            None => match self.resolve_any() {
                 Some(r) => r,
                 None => return false,
             },
@@ -1039,7 +1074,7 @@ impl Inner {
             self.touch(&chat, true);
             return Ok(json!({ "ok": true, "chatId": chat.id }));
         }
-        let Some(rt) = self.resolve() else { return Ok(json!({ "ok": false, "error": NOT_FOUND })) };
+        let Some(rt) = self.resolve() else { return Ok(json!({ "ok": false, "error": self.not_found() })) };
         let cwd = req.get("cwd").filter(|c| truthy(c)).map(|c| js_str(Some(c)));
         let Some(v) = cwd.clone().filter(|c| Path::new(c).exists()) else {
             return Ok(json!({ "ok": false, "error": format!("Folder not found: {}", cwd.unwrap_or_else(|| "(none)".into())) }));
@@ -1388,8 +1423,12 @@ impl Inner {
                 self.end_stream(&chat);
                 self.touch(&chat, false);
                 let is_error = m.get("is_error").is_some_and(truthy);
-                let error = if is_error {
-                    let joined = m.get("errors").and_then(Value::as_array).map(|e| e.iter().map(|x| js_str(Some(x))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+                // A turn the user stopped (Stop, Esc, a mid-turn prompt) ends "aborted_streaming" / "aborted_tools":
+                // the user's own action, not a failure, so no error banner.
+                let aborted = m.get("terminal_reason").and_then(Value::as_str).is_some_and(|r| r.starts_with("aborted_"));
+                let error = if is_error && !aborted {
+                    // The CLI's "[ede_diagnostic] result_type=… stop_reason=…" line is internal noise.
+                    let joined = m.get("errors").and_then(Value::as_array).map(|e| e.iter().map(|x| js_str(Some(x))).filter(|s| !s.trim_start().starts_with("[ede_diagnostic]")).collect::<Vec<_>>().join("\n")).unwrap_or_default();
                     if !joined.is_empty() {
                         json!(joined)
                     } else if m.get("result").is_some_and(truthy) {
@@ -1590,7 +1629,7 @@ impl Inner {
                 return Ok(have.q.clone());
             }
         }
-        let Some(rt) = self.resolve() else { return Err(NOT_FOUND.into()) };
+        let Some(rt) = self.resolve() else { return Err(self.not_found().into()) };
         let (input, rx) = Input::new();
         let dir = cwd.filter(|c| !c.is_empty() && Path::new(c).exists()).map(PathBuf::from).unwrap_or_else(dirs::home);
         let q = Query::spawn(

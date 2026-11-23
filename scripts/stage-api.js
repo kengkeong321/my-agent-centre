@@ -138,14 +138,6 @@ window.stage = {
     remote: call('mcplive:remote'),
     onUpdate: on('mcplive:update'),
   },
-  update: {
-    status: call('update:status'),
-    check: call('update:check'),
-    run: call('update:run'),
-    onStatus: on('update:status'),
-    onProgress: on('update:progress'),
-    onInstalled: on('update:installed'),
-  },
   // This app itself: background download from GitHub releases, restart to install.
   appUpdate: {
     status: call('app-update:status'),
@@ -173,8 +165,16 @@ window.stage = {
     login: call('engines:login'),
     logout: call('engines:logout'),
     setEnabled: call('engines:setEnabled'),
+    // Settings → Update … automatically: { claude: { autoUpdate }, codex: { autoUpdate } }.
+    prefs: call('engines:prefs'),
+    // What's new: the entry a version change left ({ claude?: { from, to, shown }, codex? }), marking one
+    // shown, and the release notes of an engine's last change.
+    news: call('engines:news'),
+    newsShown: call('engines:newsShown'),
+    notes: call('engines:notes'),
     onChanged: on('engines:changed'),
     onProgress: on('engines:progress'),
+    onNews: on('engines:news'),
   },
   // VS Code itself: detect, check the update service, stage an update, restart VS Code.
   vscode: {

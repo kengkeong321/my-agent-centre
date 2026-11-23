@@ -216,3 +216,25 @@ async fn rate_limits_read_through_a_short_lived_app_server() {
     assert!(r["resetsAt"].as_str().unwrap().ends_with("+00:00"));
     assert_eq!(t.wrote("account/rateLimits/read").len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_pause_closes_idle_chats_and_starts_no_app_server() {
+    let t = T::new("chat.jsonl", "0.170.0", &[]);
+    let r = t.chats.send(&json!({ "prompt": "Reply with the word ok and nothing else.", "cwd": t.cwd })).await;
+    let chat_id = r["chatId"].as_str().unwrap().to_string();
+    until("the first result", || t.of_type("result").len() == 1).await;
+    assert!(!t.chats.any_busy());
+
+    t.chats.pause_for_update(true);
+    let closed = t.of_type("closed");
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0]["chatId"], chat_id.as_str());
+    assert_eq!(closed[0]["reason"], "idle", "closed the way the idle timeout closes it, so it resumes");
+    assert_eq!(t.chats.state(), json!([]));
+    let r = t.chats.send(&json!({ "prompt": "hi", "cwd": t.cwd })).await;
+    assert_eq!(r["ok"], false);
+    assert_eq!(r["error"], dt_codex::chats::UPDATING);
+    t.chats.pause_for_update(false);
+    let r = t.chats.send(&json!({ "prompt": "hi", "cwd": "Z:/no/such/folder" })).await;
+    assert_ne!(r["error"], dt_codex::chats::UPDATING, "sends start again after the pause: {r}");
+}

@@ -47,12 +47,13 @@ fn v1_reference(stdout: &str, repo: &str, root: &str) -> Value {
         if code == "I" {
             continue;
         }
+        let up = if code == "D" { "M" } else { code };
         let parts: Vec<&str> = key.split('/').collect();
         for n in (1..parts.len()).rev() {
             let anc = parts[..n].join("/");
             let cur = dirs.get(&anc).and_then(Value::as_str).map(str::to_string);
-            if cur.as_deref().map(|c| c == "I" || rank(code) > rank(c)).unwrap_or(true) {
-                dirs.insert(anc, json!(code));
+            if cur.as_deref().map(|c| c == "I" || rank(up) > rank(c)).unwrap_or(true) {
+                dirs.insert(anc, json!(up));
             }
         }
     }
@@ -140,11 +141,17 @@ async fn status_map_on_a_scratch_repository() {
     assert_eq!(sub["dirs"], json!({ "deep": "M" }));
     assert_eq!(json!({ "files": sub["files"], "dirs": sub["dirs"] }), v1_reference(&v1, &repo, &npath::join(&dir, "src")));
 
-    // A deletion outranks a modification in the same folder.
+    // A deletion colours its folders as a change, never as deleted: the folders are still on disk.
     std::fs::remove_file(npath::join(&dir, "src\\b.txt")).unwrap();
     let d = g.status_map(&dir).await;
-    assert_eq!(d["dirs"]["src"], "D");
+    assert_eq!(d["files"]["src/b.txt"], "D");
+    assert_eq!(d["dirs"]["src"], "M");
     assert_eq!(d["dirs"]["src/deep"], "M");
+    std::fs::remove_file(npath::join(&dir, "src\\deep\\a.txt")).unwrap();
+    let d = g.status_map(&dir).await;
+    assert_eq!(d["files"]["src/deep/a.txt"], "D");
+    assert_eq!(d["dirs"]["src"], "M");
+    assert_eq!(d["dirs"]["src/deep"], "M"); // only a deletion inside: still M, not D
 
     // No index rewrite: status ran without optional locks, so nothing is left behind.
     assert!(!exists(&dir, ".git/index.lock"));

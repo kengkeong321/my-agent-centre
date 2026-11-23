@@ -119,24 +119,20 @@ fn from_extensions_takes_the_newest_with_a_binary() {
 }
 
 #[test]
-fn resolve_order_is_extension_then_path_then_local_bin() {
+fn resolve_uses_only_the_native_cli() {
     let home = tempfile::tempdir().unwrap();
     let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
-    let on_path = || Some(Runtime { path: r"C:\p\claude.exe".into(), version: String::new(), from: "PATH".into() });
-    assert!(resolve_in(home.path(), || None).is_none());
-    // Native install only, empty PATH: found by absolute path.
-    let local = home.path().join(".local").join("bin");
-    std::fs::create_dir_all(&local).unwrap();
-    std::fs::write(local.join(exe), "").unwrap();
-    let r = resolve_in(home.path(), || None).unwrap();
-    assert_eq!((r.from.as_str(), r.path.clone()), ("Claude CLI", local.join(exe)));
-    // PATH wins over the native folder.
-    assert_eq!(resolve_in(home.path(), on_path).unwrap().from, "PATH");
-    // The VS Code extension wins over both.
+    // A VS Code extension binary alone is not used.
     let ext = home.path().join(".vscode").join("extensions").join("anthropic.claude-code-2.1.9-win32-x64").join("resources").join("native-binary");
     std::fs::create_dir_all(&ext).unwrap();
     std::fs::write(ext.join(exe), "").unwrap();
-    assert_eq!(resolve_in(home.path(), on_path).unwrap().from, "VS Code extension");
+    assert!(resolve_in(home.path()).is_none());
+    // The native install is, even with the extension present.
+    let local = home.path().join(".local").join("bin");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join(exe), "").unwrap();
+    let r = resolve_in(home.path()).unwrap();
+    assert_eq!((r.from.as_str(), r.path.clone()), ("Claude CLI", local.join(exe)));
 }
 
 #[test]

@@ -267,7 +267,7 @@ async fn a_cli_that_exits_with_an_error_reports_its_code_and_stderr() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn live_chat_session_against_the_real_cli() {
-    let real = real_claude().expect("the Claude VS Code extension");
+    let real = real_claude().expect("the Claude CLI in ~/.local/bin");
     let root = std::env::temp_dir().join("dt-rec");
     let cwd = root.join("cwd-rust");
     std::fs::create_dir_all(&cwd).unwrap();

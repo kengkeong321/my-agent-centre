@@ -117,7 +117,6 @@ pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Valu
         c if c.starts_with("bridge:") => app.bridge.call(c, &args, &from).await,
         c if c.starts_with("usage:") => app.usage.call(c, &args, &from).await,
         c if c.starts_with("mcplive:") => app.mcp_live.call(c, &args, &from).await,
-        c if c.starts_with("update:") => app.updates.call(c, &args, &from).await,
         // Signed out: that engine's chats here stop too (Claude's close_all also ends probes and the
         // prewarmed process, so no spare runs on signed out).
         "engines:logout" => {

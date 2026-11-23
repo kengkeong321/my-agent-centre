@@ -22,7 +22,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use sha2::Digest;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::AbortHandle;
 
@@ -302,7 +302,6 @@ struct Inner {
     get_config: Arc<dyn Fn() -> Value + Send + Sync>,
     st: Mutex<State>,
     http: reqwest::Client,
-    updates_running: OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 #[derive(Clone)]
@@ -323,14 +322,8 @@ impl VsCode {
                 get_config,
                 st: Mutex::new(State { phase: "idle".into(), ..Default::default() }),
                 http: http_client(),
-                updates_running: OnceLock::new(),
             }),
         }
-    }
-
-    /// vscode:update waits while the Claude extension upgrade runs (the app checks updates.running).
-    pub fn set_updates_running(&self, f: Arc<dyn Fn() -> bool + Send + Sync>) {
-        let _ = self.inner.updates_running.set(f);
     }
 
     pub fn phase(&self) -> String {
@@ -1203,13 +1196,7 @@ impl VsCode {
             "vscode:status" => self.status(false).await,
             "vscode:install" => self.install_fresh().await,
             "vscode:check" => self.poll(true).await,
-            "vscode:update" => {
-                if self.inner.updates_running.get().is_some_and(|f| f()) {
-                    json!({ "ok": false, "error": "Wait for the Claude extension upgrade to finish first." })
-                } else {
-                    self.update(true).await
-                }
-            }
+            "vscode:update" => self.update(true).await,
             "vscode:restart" => self.restart().await,
             "vscode:prefs" => {
                 let p = args.first().filter(|p| truthy(p)).cloned().unwrap_or(json!({}));
@@ -1321,11 +1308,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_call_guards_and_fake_none_hide_vscode() {
-        // DT_FAKE_VSCODE=none is read per call; set only in this test's process-wide env is racy, so the
-        // guard path is checked instead: an extension upgrade in progress refuses vscode:update.
+        // DT_FAKE_VSCODE=none is read per call; set only in this test's process-wide env is racy, so only
+        // the unknown-channel guard is checked here.
         let v = VsCode::new(Recorder::new(), Arc::new(|| json!({})));
-        v.set_updates_running(Arc::new(|| true));
-        assert_eq!(v.call("vscode:update", &[], "main").await.unwrap(), json!({ "ok": false, "error": "Wait for the Claude extension upgrade to finish first." }));
         assert_eq!(v.phase(), "idle");
         assert!(v.call("vscode:nope", &[], "main").await.is_err());
     }

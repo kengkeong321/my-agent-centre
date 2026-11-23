@@ -1002,13 +1002,20 @@ body.github-window .editor { grid-column: 1 / -1; }
 .eng-acct b { color: var(--text); font-weight: 600; }
 .upd-notes { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; display: flex; flex-direction: column; gap: 2px; }
 .upd-log { margin: 0; max-height: 180px; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; }
-.upd-log:empty::before { content: "Running the VS Code command line…"; color: var(--muted); }
+.upd-log:empty::before { content: "Starting…"; color: var(--muted); }
+/* What's new: one section per released version, newest first; the body scrolls, the changelog button stays. */
+.sheet.pop.wn { max-height: 82vh; }
+.wn-body { overflow: auto; min-height: 0; flex: 1; gap: 14px; padding-right: 4px; }
+.wn-ver > h4 { margin: 0 0 4px; font-size: 13.5px; color: var(--text); text-transform: none; letter-spacing: 0; }
+.wn-ver .md-body h4, .wn-ver .md-body h5 { font-size: 11.5px; margin: 6px 0 2px; }
+.wn-ver .md-body { font-size: 12.5px; }
+.wn-foot { display: flex; justify-content: flex-end; flex-shrink: 0; }
+.wn-foot:empty { display: none; }
 .upd-ok { background: color-mix(in srgb, var(--ok) 14%, var(--surface)); color: var(--ok); border-radius: 8px; padding: 8px 12px; font-weight: 650; }
 .upd-acts { display: flex; gap: 8px; justify-content: flex-end; }
 /* Get started / engine cards: an install with no percentage, and the Main engine choice. */
 .ubar .track i.indet { width: 35%; animation: indet 1.2s ease-in-out infinite alternate; }
 @keyframes indet { from { margin-left: 0; } to { margin-left: 65%; } }
-.upd-log.eng-log:empty::before { content: "Starting…"; }
 .main-engine { justify-content: flex-start; align-items: center; gap: 14px; padding: 2px 4px; }
 .main-engine .radio { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .main-engine .radio:has(input:disabled) { opacity: .5; cursor: default; }
@@ -1136,7 +1143,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .ex-row.g-M .ex-name, .ex-row.g-M .ex-badge, .ex-row.g-R .ex-name, .ex-row.g-R .ex-badge { color: var(--git-modified); }
 .ex-row.g-U .ex-name, .ex-row.g-U .ex-badge, .ex-row.g-A .ex-name, .ex-row.g-A .ex-badge { color: var(--git-added); }
 .ex-row.g-D .ex-name, .ex-row.g-D .ex-badge { color: var(--git-deleted); }
-.ex-row.g-D .ex-name { text-decoration: line-through; }
+.ex-row.g-D:not(.dir) .ex-name { text-decoration: line-through; }
 .ex-row.g-C .ex-name, .ex-row.g-C .ex-badge { color: var(--git-conflict); }
 .ex-row.g-I .ex-name { color: var(--git-ignored); }
 .ex-row.g-I .ex-ic { opacity: .55; }

@@ -54,7 +54,6 @@ pub struct App {
     pub send_queue: dt_fs::send_queue::SendQueue,
     pub bridge: dt_claude::bridge::Bridge,
     pub usage: dt_claude::usage::Usage,
-    pub updates: dt_claude::updates::Updates,
     pub vscode: dt_claude::vscode::VsCode,
     pub engines: dt_claude::engines::Engines,
     pub codex: dt_codex::CodexChats,
@@ -103,14 +102,6 @@ fn usage_events(e: &str) -> Option<&'static str> {
 fn mcp_events(e: &str) -> Option<&'static str> {
     (e == "update").then_some("mcplive:update")
 }
-fn update_events(e: &str) -> Option<&'static str> {
-    match e {
-        "status" => Some("update:status"),
-        "progress" => Some("update:progress"),
-        "installed" => Some("update:installed"),
-        _ => None,
-    }
-}
 fn vscode_events(e: &str) -> Option<&'static str> {
     match e {
         "status" => Some("vscode:status"),
@@ -130,6 +121,7 @@ fn engine_events(e: &str) -> Option<&'static str> {
     match e {
         "changed" => Some("engines:changed"),
         "progress" => Some("engines:progress"),
+        "news" => Some("engines:news"),
         _ => None,
     }
 }
@@ -232,16 +224,29 @@ impl App {
             let send_queue = dt_fs::send_queue::SendQueue::new(user_dir.join("send-queue.json"), chats.send_fn(), dt_fs::send_queue::SETTLE_MS, sink(&windows, queue_events));
             let bridge = dt_claude::bridge::Bridge::for_chats(sink(&windows, bridge_events), user_dir.clone(), &chats, get_config.clone(), &version);
             let usage = dt_claude::usage::Usage::new(sink(&windows, usage_events), chats.clone());
-            let updates = dt_claude::updates::Updates::new(sink(&windows, update_events));
             let vscode = dt_claude::vscode::VsCode::new(sink(&windows, vscode_events), {
                 let w = weak.clone();
                 Arc::new(move || w.upgrade().map(|a| a.config.lock().unwrap().config["vscode"].clone()).unwrap_or(Value::Null))
             });
-            dt_claude::updates::link(&updates, &vscode);
             let engines = dt_claude::engines::Engines::new(sink(&windows, engine_events));
             // Codex chats share the Claude chats' Approvals, so one chat:reply answers either engine's cards.
             let codex = dt_codex::CodexChats::new(Arc::new(CodexSink(weak.clone(), sink(&windows, codex_events))), get_config.clone());
             codex.set_approvals(chats.approvals());
+            // The CLI auto update: config.json "engines", and each engine's chats to wait for and pause.
+            engines.set_config({
+                let w = weak.clone();
+                Arc::new(move || w.upgrade().map(|a| a.config.lock().unwrap().config["engines"].clone()).unwrap_or(Value::Null))
+            });
+            engines.set_hooks(dt_claude::engines::Hooks {
+                busy: {
+                    let (c, x) = (chats.clone(), codex.clone());
+                    Arc::new(move |e: &str| if e == "claude" { c.any_busy() } else { x.any_busy() })
+                },
+                pause: {
+                    let (c, x) = (chats.clone(), codex.clone());
+                    Arc::new(move |e: &str, on: bool| if e == "claude" { c.pause_for_update(on) } else { x.pause_for_update(on) })
+                },
+            });
             // Codex threads join the sessions list and the office through the watcher's own event path.
             let codex_history = dt_codex::CodexHistory::new(Arc::new(WatcherSink(weak.clone())), codex.clone());
             // ask_codex / ask_claude: each engine's chats can call the other (served once start() binds).
@@ -274,7 +279,6 @@ impl App {
                 send_queue,
                 bridge,
                 usage,
-                updates,
                 vscode,
                 engines,
                 codex,
@@ -315,8 +319,8 @@ impl App {
             let _ = windows.on_focus.set(Arc::new(move || {
                 if let Some(a) = a.upgrade() {
                     let _rt = tauri::async_runtime::handle().inner().enter();
-                    a.updates.on_focus();
                     a.vscode.on_focus();
+                    a.engines.on_focus();
                     a.usage.on_focus();
                     a.mcp_live.on_focus();
                 }
@@ -364,9 +368,11 @@ impl App {
             let a = Arc::clone(&app);
             tauri::async_runtime::spawn(async move { a.bridge.start().await });
         }
-        app.updates.start();
         app.self_update.start();
         app.vscode.start();
+        if !crate::devshot::active() {
+            app.engines.start();
+        }
         app.usage.start();
         app.mcp_live.start();
         app.attachments.prune();
@@ -375,12 +381,11 @@ impl App {
 
     // ───── Engine switch ────────────────────────────────────────────────────
     /// Hands the engine switch to every module it stops. Claude off: no usage poller (and its kept process
-    /// closes), no extension update check, no prewarmed process. Either engine off: no peer tools. History
+    /// closes), no prewarmed process. Either engine off: no peer tools. History
     /// polling and the chats themselves are left alone, so an old session of either engine still runs.
     fn apply_engines(&self) {
         let (claude, codex) = (self.engines.on("claude"), self.engines.on("codex"));
         self.usage.set_enabled(claude);
-        self.updates.set_enabled(claude);
         self.chats.set_enabled(claude);
         self.peer.set_engines_on(claude && codex);
         // A waiting prewarmed process was started with the peer tools of before.
@@ -556,7 +561,7 @@ impl App {
         let _rt = tauri::async_runtime::handle().inner().enter();
         self.windows.set_quitting();
         // Order: sendQueue, watcher, explorerWatchers, bridge, chats, flutter, terminals, mirror,
-        // updates, selfUpdate, vscode, usage, mcpLive.
+        // selfUpdate, vscode, usage, mcpLive.
         self.send_queue.stop();
         self.watcher.stop();
         self.explorer.stop();
@@ -565,9 +570,9 @@ impl App {
         self.flutter.stop_all();
         self.terminals.kill_all();
         self.mirror.stop_all();
-        self.updates.stop();
         self.self_update.stop();
         self.vscode.stop();
+        self.engines.stop();
         self.usage.stop();
         self.mcp_live.stop();
         self.self_update.install_on_quit();

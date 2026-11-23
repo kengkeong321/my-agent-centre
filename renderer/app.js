@@ -158,6 +158,15 @@
     return ((S.cfg && S.cfg.vscode) || {}).autoUpdate !== false;
   };
   const sendVsPrefs = () => window.stage.vscode.prefs({ autoUpdate: vsPref() });
+  // And for the Claude Code and Codex CLIs: config.json "engines.<engine>.autoUpdate", Settings overrides.
+  const engineAutoPref = (k) => {
+    const v = store.get(`engines.${k}.autoUpdate`, null);
+    if (v != null) return v;
+    return (((S.cfg && S.cfg.engines) || {})[k] || {}).autoUpdate !== false;
+  };
+  const sendEnginePrefs = () => window.stage.engines.prefs({
+    claude: { autoUpdate: engineAutoPref('claude') }, codex: { autoUpdate: engineAutoPref('codex') },
+  }).catch(() => {});
 
   function stateDef(name) {
     const d = S.cfg.states[name];
@@ -2717,30 +2726,27 @@
     setText(u.runtime, r.ok ? `Claude ${r.version || ''} · ${r.from}` : r.error);
     u.runtime.title = r.ok ? r.path : '';
     toggle(u.runtime, 'err', !r.ok);
-    if (U.status && U.status.available && engineOn('claude')) {
-      u.runtime.append(' ', el('button', { class: 'link upd', title: `Upgrade to ${U.status.latest}`, onclick: () => openUpdates() }, `⬆ ${U.status.latest}`));
+    const cli = EN.status && EN.status.claude;
+    if (cli && cli.available && engineOn('claude')) {
+      u.runtime.append(' ', el('button', { class: 'link upd', title: `Update to ${cli.latest}`, onclick: () => openUpdates() }, `⬆ ${cli.latest}`));
     }
   }
 
-  // ───── Updates: Claude extension and VS Code ────────────────────────────────────────────────────
-  // Two watchers in the main process. updates.rs compares the Marketplace's newest Claude extension
-  // with the newest installed one and upgrades through VS Code's CLI. vscode.rs asks VS Code's update
-  // service about VS Code itself, downloads and installs a new one beside the running copy (by itself when
-  // Settings allow it) and restarts VS Code only when asked. Either lights the dot in the activity bar;
-  // both show as cards in the Updates pop-up.
-  const U = { status: null, log: null };
+  // ───── Updates: this app and VS Code ────────────────────────────────────────────────────
+  // Two watchers in the main process. selfupdate.rs downloads this app's next release. vscode.rs asks VS
+  // Code's update service about VS Code itself, downloads and installs a new one beside the running copy (by
+  // itself when Settings allow it) and restarts VS Code only when asked. Either lights the dot in the
+  // activity bar; both show as cards in the Updates pop-up.
   const V = { status: null, card: null };
   const AU = { status: null, card: null }; // this app itself (selfupdate.rs)
   const KIND_LABEL = { user: 'user setup', system: 'system setup', archive: 'zip' };
 
   function renderUpdateBadge() {
-    const u = U.status || {};
     const v = V.status || {};
     const a = AU.status || {};
     const b = $('#btnUpdate');
     const lines = [
       a.ready ? `Dev Tool ${a.ready} downloaded · restart to install` : null,
-      u.available && engineOn('claude') ? `Claude ${u.latest} available · installed ${u.installed}` : null,
       v.staged ? `VS Code ${v.staged.version || 'update'} downloaded · restart VS Code to finish`
         : v.available ? `VS Code ${v.latest.version} available · installed ${v.version}` : null,
     ].filter(Boolean);
@@ -2750,25 +2756,6 @@
       b.title = `${lines.join('\n')}\nClick to open Updates`;
       b.setAttribute('aria-label', lines.join('. '));
     }
-  }
-
-  function onUpdateStatus(s) {
-    U.status = s;
-    renderUpdateBadge();
-    renderClaudeUpdateInfo();
-    renderRuntime();
-  }
-
-  function onUpdateProgress(text) {
-    if (!U.log) return;
-    U.log.append(String(text));
-    U.log.scrollTop = U.log.scrollHeight;
-  }
-
-  function onUpdateInstalled({ to }) {
-    UI.banner(`Claude updated to ${to} — new chats use it.`, { key: 'update', severity: 'info', clearAfter: 8000 });
-    C.runtimeAt = 0;
-    ensureRuntime();
   }
 
   function vsInfoText(s) {
@@ -2924,67 +2911,78 @@
     renderAppCard(AU.card, AU.status);
     V.card = el('section', { class: 'upd-card' });
     renderVsCard(V.card, V.status);
-    const ext = el('section', { class: 'upd-card' }, el('h4', { text: 'Claude extension' }), extCardBody());
     // Claude Code and Codex are not here: their updates, sign-in and switches live in Settings and Get started.
     const sheet = el('div', { class: 'sheet pop upd', role: 'dialog', 'aria-label': 'Updates' },
       el('header', {}, el('b', { text: 'Updates' }), el('span', { class: 'grow' }), el('button', { class: 'btn sm', onclick: closePopup }, 'Close')),
-      el('div', { class: 'pop-body upd-cards' }, AU.card, engineOn('claude') ? ext : null, V.card));
-    const ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov && !U.log) closePopup(); } }, sheet);
+      el('div', { class: 'pop-body upd-cards' }, AU.card, V.card));
+    const ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov) closePopup(); } }, sheet);
     document.body.append(ov);
     const first = sheet.querySelector('.btn.primary:not([disabled])');
     if (first) first.focus();
   }
 
-  // The Claude extension card: the upgrade question with a live log of VS Code's CLI, or the state.
-  function extCardBody() {
-    const s = U.status || {};
-    const body = el('div', { class: 'pop-body' });
-    if (!s.available) {
-      const noVs = !(V.status && V.status.found);
-      body.append(el('p', { class: 'upd-q', text: s.installed ? `Claude extension ${s.installed} is up to date.` : noVs ? 'Needs VS Code.' : 'The Claude extension is not installed in VS Code.' }));
-      if (s.error && !s.latest && !noVs) body.append(el('div', { class: 'pop-err', text: `Couldn't check: ${s.error}` }));
-      return body;
-    }
-    const log = el('pre', { class: 'upd-log', hidden: true });
-    const go = el('button', { class: 'btn primary', disabled: !s.canUpgrade, onclick: () => run() }, 'Upgrade');
-    const later = el('button', { class: 'btn', onclick: closePopup }, 'Later');
-    const run = async () => {
-      go.disabled = true;
-      later.disabled = true;
-      setText(go, 'Upgrading…');
-      go.prepend(el('span', { class: 'spin' }), ' ');
-      log.hidden = false;
-      log.textContent = '';
-      U.log = log;
-      const r = await window.stage.update.run();
-      U.log = null;
-      later.disabled = false;
-      setText(later, 'Close');
-      for (const n of body.querySelectorAll('.upd-ok, .pop-err')) n.remove();
-      if (r.ok) {
-        go.hidden = true;
-        body.prepend(el('div', { class: 'upd-ok', text: `✓ Updated to ${r.to}${r.from && r.from !== r.to ? ` (was ${r.from})` : ''}` }));
-        C.runtimeAt = 0;
-        ensureRuntime();
-        onUpdateStatus(await window.stage.update.status());
-      } else {
-        go.disabled = false;
-        setText(go, 'Try again');
-        body.prepend(el('div', { class: 'pop-err', text: r.error }));
-      }
-    };
-    body.append(...[
-      el('p', { class: 'upd-q', text: `Upgrade the Claude VS Code extension from ${s.installed || '?'} to ${s.latest || '?'}?` }),
-      el('ul', { class: 'upd-notes' },
-        el('li', { text: 'New chats in this app use the new version straight away.' }),
-        el('li', { text: 'Chats already running keep their version until they end.' }),
-        el('li', { text: 'Open VS Code windows pick it up after “Developer: Reload Window”.' })),
-      s.published ? el('div', { class: 'muted small', text: `Published ${new Date(s.published).toLocaleString()}` }) : null,
-      s.canUpgrade ? null : el('div', { class: 'pop-err', text: 'The VS Code command line (code) was not found. In VS Code run “Shell Command: Install \'code\' command in PATH”, then try again.' }),
-      log,
-      el('div', { class: 'upd-acts' }, go, later),
-    ].filter(Boolean));
-    return body;
+  // ─────────────────────────────────────────────────────────
+
+  // ───── What's new: Claude Code and Codex release notes after an update ────────────────────────────────────────────────────
+  // engines.rs leaves one news entry per engine when its CLI version goes up (whoever updated it); the
+  // first main window to claim an unshown one (engines:newsShown) pops it up, once. Settings → What's new
+  // reopens the last one any time.
+  // Notes come from engines:notes (the official changelogs, read in the main process).
+  const WN = { queue: [], open: null, claimed: new Set() };
+
+  function onEngineNews(news) {
+    if (K.solo) return;
+    for (const k of WhatsNew.pending(news, engineOn)) if (WN.open !== k && !WN.queue.includes(k)) WN.queue.push(k);
+    whatsNewNext();
+  }
+
+  // One at a time, and never over another pop-up or page: waits until the screen is free. An entry is
+  // claimed once (engines:newsShown answers true in one window only), then waits here until it can show.
+  function whatsNewNext() {
+    if (WN.open || !WN.queue.length) return;
+    if (document.querySelector('.overlay')) { setTimeout(whatsNewNext, 3000); return; }
+    const k = WN.queue[0];
+    const claim = WN.claimed.has(k) ? Promise.resolve(true) : window.stage.engines.newsShown({ engine: k }).catch(() => false);
+    claim.then((mine) => {
+      if (mine !== true) { WN.queue = WN.queue.filter((x) => x !== k); whatsNewNext(); return; }
+      WN.claimed.add(k);
+      if (WN.open || document.querySelector('.overlay')) { setTimeout(whatsNewNext, 3000); return; }
+      WN.queue = WN.queue.filter((x) => x !== k);
+      openWhatsNew(k);
+    });
+  }
+
+  function openWhatsNew(k) {
+    closePopup();
+    WN.open = k;
+    const head = el('b', { text: WhatsNew.title(k) });
+    const body = el('div', { class: 'pop-body wn-body' }, UI.skeleton('activity', 4));
+    const foot = el('div', { class: 'wn-foot' });
+    const close = () => { closePopup(); };
+    const sheet = el('div', { class: 'sheet pop wn', role: 'dialog', 'aria-label': "What's new" },
+      el('header', {}, head, el('span', { class: 'grow' }), el('button', { class: 'btn sm', onclick: close }, 'Close')),
+      body, foot);
+    const ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov) close(); } }, sheet);
+    ov._cancel = close;
+    // The overlay is removed by closePopup, Escape or a click outside: the next queued engine follows.
+    new MutationObserver((_, mo) => {
+      if (ov.isConnected) return;
+      mo.disconnect();
+      if (WN.open === k) WN.open = null;
+      setTimeout(whatsNewNext, 300);
+    }).observe(document.body, { childList: true });
+    document.body.append(ov);
+    window.stage.engines.notes({ engine: k }).catch((err) => ({ ok: false, error: err.message, versions: [] })).then((r) => {
+      if (!ov.isConnected) return;
+      setText(head, WhatsNew.title(k, r.from, r.to));
+      const parts = (r.versions || []).map((v) => el('section', { class: 'wn-ver' },
+        el('h4', { text: v.version }),
+        el('div', { class: 'md-body', html: Markdown.render(v.markdown || '') })));
+      const note = WhatsNew.footNote(r);
+      body.replaceChildren(...parts, ...(note ? [el('div', { class: r.ok ? 'pop-note' : 'pop-err', text: note })] : []));
+      const url = r.url;
+      foot.replaceChildren(url ? el('button', { class: 'btn primary', onclick: () => window.open(url) }, 'View full changelog') : '');
+    });
   }
   // ─────────────────────────────────────────────────────────
 
@@ -3082,12 +3080,8 @@
     card.replaceChildren(...kids);
   }
 
-  // Settings rows. "Check for Claude update" follows the claude.exe chats run: the VS Code extension's when
-  // there is one, else the Claude CLI. "Check for Codex update" is the Codex CLI (manual updates only).
-  function claudeUsesExtension() {
-    const c = EN.status && EN.status.claude;
-    return c ? c.from === 'VS Code extension' : !!(U.status && U.status.installed);
-  }
+  // Settings rows. "Check for Claude update" is the Claude CLI chats run (never the VS Code extension's copy).
+  // "Check for Codex update" is the Codex CLI (manual updates only).
   function cliUpdateText(e, k) {
     if (!e) return '';
     if (e.busy) return 'Updating…';
@@ -3100,12 +3094,7 @@
   function renderClaudeUpdateInfo() {
     const info = $('#updateInfo');
     if (!info) return;
-    const s = U.status;
-    if (!claudeUsesExtension()) { setText(info, cliUpdateText(EN.status && EN.status.claude, 'claude')); return; }
-    if (!s) return;
-    setText(info, s.available ? `${s.latest} available · installed ${s.installed}`
-      : s.error && !s.latest ? `Couldn't check: ${s.error}`
-        : s.installed ? `Up to date · ${s.installed}` : 'The Claude extension is not installed in VS Code');
+    setText(info, cliUpdateText(EN.status && EN.status.claude, 'claude'));
   }
   // "Claude and Codex": sign-in state and the Main engine (versions live in the update rows).
   function engineSummary() {
@@ -3152,7 +3141,10 @@
       }
     }
     const rows = { claude: $('#btnCheckUpdate'), codex: $('#btnCheckCodex') };
-    for (const k of ENGINES) if (rows[k] && rows[k].hidden !== !engineOn(k)) rows[k].hidden = !engineOn(k);
+    for (const k of ENGINES) {
+      const auto = $(`#chkAuto-${k}`);
+      for (const r of [rows[k], $(`#btnNews-${k}`), auto && auto.closest('label')]) if (r && r.hidden !== !engineOn(k)) r.hidden = !engineOn(k);
+    }
     const peer = $('#chkPeer');
     if (peer) {
       const both = ENGINES.every(engineOn);
@@ -3163,6 +3155,7 @@
 
   function onEnginesChanged(s) {
     EN.status = s;
+    renderRuntime(); // its ⬆ link follows the CLI's update state
     // Lists read while Claude was off or not ready came back empty: the next use loads them again.
     for (const v of C.lists.values()) if (!v.loading && !v.commands.length) v.at = 0;
     renderEngines();
@@ -6981,6 +6974,11 @@
     const auto = $('#chkVscodeAuto');
     auto.checked = vsPref();
     auto.onchange = () => { store.set('vscode.autoUpdate', auto.checked); sendVsPrefs(); };
+    for (const k of ENGINES) {
+      const box = $(`#chkAuto-${k}`);
+      box.checked = engineAutoPref(k);
+      box.onchange = () => { store.set(`engines.${k}.autoUpdate`, box.checked); sendEnginePrefs(); };
+    }
     const br = $('#chkBridge');
     br.checked = !!(B.status && B.status.enabled);
     br.disabled = !(B.status && B.status.running);
@@ -6990,7 +6988,6 @@
     const v = V.status;
     $('#aboutInfo').replaceChildren(...[
       el('div', { text: `Version ${i.version}` }),
-      U.status && U.status.installed ? el('div', { text: `Claude extension ${U.status.installed}` }) : null,
       v && v.found && v.version ? el('div', { text: `VS Code ${v.version} (${KIND_LABEL[v.kind] || v.kind})` }) : null,
       el('div', { text: `Config: ${i.configPath}` }),
     ].filter(Boolean));
@@ -7111,13 +7108,10 @@
     };
     $('#btnCheckUpdate').addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (!claudeUsesExtension()) { checkCli('claude', '#updateInfo'); return; }
-      setText($('#updateInfo'), 'Checking…');
-      const s = await window.stage.update.check();
-      onUpdateStatus(s);
-      if (s.available) { closeMenus(); openUpdates(); }
+      checkCli('claude', '#updateInfo');
     });
     $('#btnCheckCodex').addEventListener('click', (e) => { e.stopPropagation(); checkCli('codex', '#codexUpdateInfo'); });
+    for (const k of ENGINES) $(`#btnNews-${k}`).addEventListener('click', () => { closeMenus(); openWhatsNew(k); });
     $('#btnCheckApp').addEventListener('click', async (e) => {
       e.stopPropagation();
       setText($('#appUpdateInfo'), 'Checking…');
@@ -7260,20 +7254,17 @@
     window.stage.flutter.onState(onFlutterState);
     window.stage.flutter.onDevicesChanged(() => { if (F.live) devicesSoon(); });
     window.stage.mirror.onState(onMirrorState);
-    window.stage.update.onStatus(onUpdateStatus);
-    window.stage.update.onProgress(onUpdateProgress);
-    window.stage.update.onInstalled(onUpdateInstalled);
     window.stage.appUpdate.onStatus(onAppUpdateStatus);
     window.stage.vscode.onStatus(onVsStatus);
     window.stage.vscode.onProgress(onVsProgress);
     window.stage.vscode.onInstalled(onVsInstalled);
     window.stage.engines.onChanged(onEnginesChanged);
     window.stage.engines.onProgress(onEnginesProgress);
+    window.stage.engines.onNews(onEngineNews);
     window.stage.bridge.onStatus(onBridgeStatus);
     window.stage.explorer.onChanged(onExplorerChanged);
     wireTerminal(); // before the first renderShell, which may start a shell
     window.stage.onKey(keyCommand);
-    window.stage.update.status().then(onUpdateStatus);
     window.stage.vscode.status().then(onVsStatus);
     window.stage.appUpdate.status().then(onAppUpdateStatus);
     window.stage.engines.status().then((s) => { onEnginesChanged(s); maybeGetStarted(); }).catch(() => {});
@@ -7289,6 +7280,8 @@
     applyInfo(info);
     sendNotifyPrefs();
     sendVsPrefs();
+    sendEnginePrefs(); // the first one also starts the engines' update check
+    window.stage.engines.news().then(onEngineNews).catch(() => {});
     window.stage.codex.setPeer({ enabled: store.get('peer.enabled', true) }).catch(() => {});
     // Clicking a toast brings the window up on that session, leaving a project filter that hides it.
     window.stage.onFocusSession(({ key }) => {

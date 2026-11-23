@@ -12,9 +12,9 @@ pub fn fake_exe() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_dt-fake-claude"))
 }
 
-/// The real CLI of the newest VS Code extension (live tests only).
+/// The real Claude CLI chats run (live tests only).
 pub fn real_claude() -> Option<PathBuf> {
-    dt_claude::claude::from_extensions().map(|r| r.path)
+    dt_claude::claude::resolve_claude().map(|r| r.path)
 }
 
 /// Child environment for a replay: the fake plays `fixture`; `args_out` receives the spawn header and

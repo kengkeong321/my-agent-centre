@@ -137,7 +137,8 @@ async fn a_chat_from_prewarm_to_interrupt() {
     assert_eq!(t.chats.interrupt(&json!({ "sessionId": sid })).await, json!({ "ok": true }));
     until("the interrupted result", || t.chat_events()[n..].iter().any(|e| e["type"] == "result")).await;
     let r = t.chat_events()[n..].iter().find(|e| e["type"] == "result").cloned().unwrap();
-    assert!(r["error"].as_str().unwrap().contains("ede_diagnostic"), "{r}");
+    // The CLI's errors are only its "[ede_diagnostic] …" line; a user's stop is no error banner.
+    assert_eq!(r["error"], Value::Null, "{r}");
 
     // What the CLI was sent: the claimed spare's settings calls, the turn, the card's answer, the interrupt.
     let w = t.written();
@@ -219,4 +220,39 @@ async fn with_claude_off_the_lists_start_no_process() {
     let l = t.chats.call("chat:lists", &[Value::Null], "main").await.unwrap();
     assert_eq!(l["models"].as_array().unwrap().len(), 6);
     assert!(!t.headers().is_empty(), "the spawn header is recorded, so the empty check above means something");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_pause_closes_idle_chats_and_starts_no_new_process() {
+    let work = tempfile::tempdir().unwrap();
+    let fixture = work.path().join("fixture.jsonl");
+    derived(&["initialize", "set_model", "apply_flag_settings", "set_permission_mode", "interrupt"], &fixture);
+    let t = T::new(&fixture);
+    let cwd = work.path().display().to_string();
+    t.chats.lists(Some(&cwd)).await.unwrap();
+    let r = t.chats.send(&json!({ "cwd": cwd, "prompt": "Use the Write tool …", "model": "haiku", "effort": "low", "ultracode": true, "mode": "plan" })).await.unwrap();
+    let chat_id = r["chatId"].as_str().unwrap().to_string();
+    until("the permission card", || !t.rec.named("permission").is_empty()).await;
+    assert!(t.chats.any_busy(), "a chat in a turn is busy");
+    let card = t.rec.named("permission")[0].clone();
+    t.chats.reply(&json!({ "reqId": card["reqId"], "decision": "allow" }));
+    until("the chat goes idle", || t.chat_events().iter().any(|e| e["type"] == "idle")).await;
+    assert!(!t.chats.any_busy());
+
+    t.chats.pause_for_update(true);
+    let closed = t.chat_events().into_iter().find(|e| e["type"] == "closed").expect("closed");
+    assert_eq!(closed["chatId"], json!(chat_id));
+    assert_eq!(closed["reason"], "idle", "closed the way the idle timeout closes it, so it resumes");
+    assert!(t.chats.state().as_array().unwrap().is_empty());
+    let spawned = t.headers().len();
+    let r = t.chats.send(&json!({ "cwd": cwd, "prompt": "hi" })).await.unwrap();
+    assert_eq!(r["ok"], false);
+    assert!(r["error"].as_str().unwrap().contains("updating"), "{r}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(t.headers().len(), spawned, "no process started while paused");
+    // Where the CLI is still answers (the page's runtime chip does not flip to not installed).
+    assert_eq!(t.chats.runtime()["ok"], true);
+    t.chats.pause_for_update(false);
+    let l = t.chats.call("chat:lists", &[Value::Null], "main").await.unwrap();
+    assert_eq!(l["ok"], true, "{l}");
 }
