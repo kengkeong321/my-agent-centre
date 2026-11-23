@@ -173,5 +173,38 @@
   banner.get = (key) => (bannerModel ? bannerModel.get(key) : null);
   // ─────────────────────────────────────────────────────────
 
-  window.UI = { $, el, closeCtx, onCloseMenus, clamp, menu, sheet, confirm, ask, form, banner };
+  // ───── Skeleton ────────────────────────────────────────────────────
+  // A placeholder shaped like the rows that will replace it, shown where a list or pane waits for data.
+  // skeleton(kind, n): kind is commits | diff | menu | repos | prs | activity | mcp; n rows.
+  // Bar widths follow a fixed pattern by row index, so a redraw draws the same picture.
+  // Screen readers hear "Loading" once; the bars themselves are hidden from them.
+  const SKEL_W = [72, 54, 86, 63, 45, 78, 58, 68];
+  const SKEL_MS = 1600; // one shimmer sweep; keep equal to .sk-bar's animation duration in styles.css
+  const SKEL_ROWS = { commits: 8, diff: 14, menu: 6, repos: 6, prs: 4, activity: 6, mcp: 2 };
+  function skeleton(kind, n) {
+    const bar = (w, cls) => el('i', { class: cls ? `sk-bar ${cls}` : 'sk-bar', style: `width:${w}%` });
+    const w = (i, k = 0) => SKEL_W[(i + k) % SKEL_W.length];
+    const row = (i) => {
+      switch (kind) {
+        case 'commits': return el('div', { class: 'sk-row' }, el('i', { class: 'sk-bar sk-av' }),
+          el('div', { class: 'sk-col' }, bar(w(i)), bar(w(i, 3) / 2, 'sk-sm')));
+        case 'diff': return el('div', { class: 'sk-row' }, bar(i % 5 === 4 ? 0 : w(i, 2) * 0.9));
+        case 'repos': return el('div', { class: 'sk-row' }, el('i', { class: 'sk-bar sk-sq' }), bar(w(i) * 0.7));
+        case 'menu': return el('div', { class: 'sk-row' }, bar(w(i) * 0.8));
+        default: return el('div', { class: 'sk-row' }, // prs, activity, mcp: a title line over a detail line
+          el('div', { class: 'sk-col' }, bar(w(i) * 0.75), bar(w(i, 4), 'sk-sm')));
+      }
+    };
+    const rows = [];
+    for (let i = 0; i < (n || SKEL_ROWS[kind] || 4); i++) rows.push(row(i));
+    // A negative delay starts the shimmer where a skeleton made earlier is now, so one rebuilt on a poll
+    // carries on instead of jumping back to the start.
+    const phase = `--sk-d:-${Math.round(performance.now() % SKEL_MS)}ms`;
+    return el('div', { class: `skel skel-${kind}`, role: 'status', 'aria-busy': 'true', style: phase },
+      el('span', { class: 'sr-only', text: 'Loading' }),
+      el('div', { class: 'sk-rows', 'aria-hidden': 'true' }, ...rows));
+  }
+  // ─────────────────────────────────────────────────────────
+
+  window.UI = { $, el, closeCtx, onCloseMenus, clamp, menu, sheet, confirm, ask, form, banner, skeleton };
 })();

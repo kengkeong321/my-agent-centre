@@ -405,9 +405,9 @@ window.GitHubTab = function install(app) {
     if (G.view === 'history') {
       if (G.hsel.size > 1) { setText($('#ghDiffPath'), ''); ghMultiMsg(); return; }
       const c = G.commit;
-      if (!c && G.cmp) { setText($('#ghDiffPath'), ''); ghDiffMsg(G.cmp.loading ? 'Loading…' : 'No commits', null, G.cmp.loading ? '' : G.cmp.tab === 'behind' ? `${G.info && G.info.branch ? G.info.branch : 'This branch'} has every commit of ${G.cmp.branch}.` : `${G.info && G.info.branch ? G.info.branch : 'This branch'} has no commits that ${G.cmp.branch} lacks.`); return; }
+      if (!c && G.cmp) { setText($('#ghDiffPath'), ''); if (G.cmp.loading) { ghDiffSkel(); return; } ghDiffMsg('No commits', null, G.cmp.loading ? '' : G.cmp.tab === 'behind' ? `${G.info && G.info.branch ? G.info.branch : 'This branch'} has every commit of ${G.cmp.branch}.` : `${G.info && G.info.branch ? G.info.branch : 'This branch'} has no commits that ${G.cmp.branch} lacks.`); return; }
       if (!c) { setText($('#ghDiffPath'), ''); ghDiffMsg(G.log && !G.log.loading ? 'No commits yet.' : ''); return; }
-      if (!c.files) { ghDiffMsg('Loading…'); return; }
+      if (!c.files) { ghDiffSkel(); return; }
       const f = c.files.find((x) => x.path === c.file);
       if (!f) { setText($('#ghDiffPath'), ''); ghDiffMsg('No files changed in this commit.'); return; }
       show({ mode: 'commit', sha: c.sha, path: f.path, oldPath: f.oldPath, status: f.status });
@@ -415,9 +415,9 @@ window.GitHubTab = function install(app) {
     }
     const s = G.sel;
     if (s && s.kind === 'stash') {
-      if (!G.stash) { ghLoadStash(); ghDiffMsg('Loading…'); return; }
+      if (!G.stash) { ghLoadStash(); ghDiffSkel(); return; }
       const f = G.stash.files && G.stash.files.find((x) => x.path === G.stash.file);
-      if (!f) { ghDiffMsg(G.stash.files ? 'The stash has no files.' : 'Loading…'); return; }
+      if (!f) { if (G.stash.files) ghDiffMsg('The stash has no files.'); else ghDiffSkel(); return; }
       show({ mode: 'stash', sha: G.stash.ref, path: f.path, oldPath: f.oldPath, status: f.status });
       return;
     }
@@ -494,10 +494,21 @@ window.GitHubTab = function install(app) {
     const sig = JSON.stringify([text, sub, key, !!G.busy, (actions || []).map((a) => [a.label, !!a.primary])]);
     if (m.dataset.sig === sig) return;
     m.dataset.sig = sig;
+    m.classList.remove('gh-diffmsg-skel');
     m.replaceChildren(
       text ? el('p', { class: 'gh-dm-t', text }) : null,
       sub ? el('p', { class: 'muted small', text: sub }) : null,
       actions && actions.length ? el('div', { class: 'row' }, ...actions.map((a) => el('button', { class: `btn sm${a.primary ? ' primary' : ''}`, disabled: !!G.busy, onclick: a.run }, a.label))) : null);
+  }
+  // The diff pane while a commit, stash or branch comparison loads: code-line bars from the top left.
+  function ghDiffSkel() {
+    G.diffKey = null;
+    ghPaneShow('msg');
+    const m = $('#ghDiffMsg');
+    if (m.dataset.sig === 'skel') return;
+    m.dataset.sig = 'skel';
+    m.classList.add('gh-diffmsg-skel');
+    m.replaceChildren(UI.skeleton('diff'));
   }
   function ghDiffEditor(m) {
     if (G.de) return G.de;
@@ -974,8 +985,8 @@ window.GitHubTab = function install(app) {
       C ? [C.branch, C.tab, C.loading, C.ahead.map((c) => c.sha).join(), C.behind.map((c) => c.sha).join()] : null]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
-    if (C && C.loading) { box.replaceChildren(el('div', { class: 'gh-none', text: 'Loading…' })); return; }
-    if (!L && !C) { box.replaceChildren(el('div', { class: 'gh-none', text: 'Loading…' })); return; }
+    if (C && C.loading) { box.replaceChildren(UI.skeleton('commits')); return; }
+    if (!L && !C) { box.replaceChildren(UI.skeleton('commits')); return; }
     const unpushed = (sha) => !C && L.unpushed.has(sha);
     const rows = ghVisibleCommits().map((c) => {
       const on = G.hsel.has(c.sha);
@@ -1000,7 +1011,7 @@ window.GitHubTab = function install(app) {
         const other = (C.tab === 'behind' ? C.ahead : C.behind).length; // point across only when the other tab has something
         rows.push(el('div', { class: 'gh-none', text: G.hfilter.trim() && C[C.tab].length ? 'No commits match.' : other ? 'No commits here — see the other tab.' : 'No commits.' }));
       }
-    } else if (L.loading) rows.push(el('div', { class: 'gh-none', text: 'Loading…' }));
+    } else if (L.loading) rows.push(UI.skeleton('commits', rows.length ? 3 : 8)); // more commits load under the ones shown
     else if (!L.commits.length) rows.push(el('div', { class: 'gh-none', text: 'No commits yet.' }));
     else if (G.hfilter.trim()) {
       if (!rows.length) rows.push(el('div', { class: 'gh-none', text: 'No commits match.' }));
@@ -1108,7 +1119,7 @@ window.GitHubTab = function install(app) {
     const d = dock && dock.getBoundingClientRect();
     const docked = d && d.width > 0 && d.height > 0;
     const filter = el('input', { type: 'search', class: 'gh-drop-filter', placeholder: placeholder || 'Filter', 'aria-label': placeholder || 'Filter', spellcheck: 'false' });
-    const list = el('div', { class: 'gh-drop-list' }, el('div', { class: 'gh-none', text: 'Loading…' }));
+    const list = el('div', { class: 'gh-drop-list' }, UI.skeleton('menu'));
     const style = docked
       ? `left:${Math.round(d.left)}px;top:${Math.round(d.top)}px;width:${Math.round(d.width)}px;height:${Math.round(d.height)}px`
       : `left:${Math.round(r.left)}px;top:${Math.round(r.bottom + 4)}px`;
@@ -1452,7 +1463,7 @@ window.GitHubTab = function install(app) {
       el('span', { class: 'grow' }, GR.login ? el('span', {}, 'GitHub: ', el('b', { text: GR.login })) : el('span', { text: 'GitHub' })),
       el('button', { class: 'btn sm', title: 'Load the list again from GitHub', disabled: GR.loading, onclick: (e) => { e.stopPropagation(); reload(true); } }, 'Refresh'));
     out.push(acct);
-    if (GR.loading && !GR.data) { out.push(el('div', { class: 'gh-remote-msg', text: 'Loading GitHub repositories…' })); return out; }
+    if (GR.loading && !GR.data) { out.push(UI.skeleton('repos')); return out; }
     if (GR.error) out.push(el('div', { class: 'gh-remote-msg', text: GR.error }));
     if (!GR.data) return out;
     for (const g of GR.data.groups) {
@@ -2862,7 +2873,7 @@ window.GitHubTab = function install(app) {
     const base = P.base ? P.base.replace(/^[^/]+\//, '') : '';
     setText($('#ghDiffPath'), '');
     if (!P.base) { ghDiffMsg('Could not find a default branch to compare against.', null, 'Select a base branch above.'); return; }
-    if (P.loading) { ghDiffMsg('Loading…'); return; }
+    if (P.loading) { ghDiffSkel(); return; }
     const r = P.r;
     if (!r || !r.ok) { ghDiffMsg((r && r.error) || 'Could not compare the branches.'); return; }
     if (r.unrelated) { ghDiffMsg('There are no changes.', null, `${base} and ${cur} are entirely different commit histories.`); return; }
@@ -2916,7 +2927,7 @@ window.GitHubTab = function install(app) {
     const out = [el('div', { class: 'gh-acct' }, el('span', { class: 'grow' }, 'Pull requests in ', ghB(full)),
       el('button', { class: 'btn sm', title: 'Refresh the list of pull requests', 'aria-label': 'Refresh the list of pull requests', disabled: !!(P && P.loading), onclick: (e) => { e.stopPropagation(); G.prChecks.clear(); ghPRLoad(true).then(redraw); redraw(); } }, 'Refresh'))];
     const none = (title, sub, link) => el('div', { class: 'gh-pr-none' }, el('p', { class: 'gh-dm-t', text: title }), sub ? el('p', { class: 'muted small' }, ...sub) : null, link || null);
-    if (!P || (P.loading && !P.r)) { out.push(none('Hang tight', ['Loading pull requests as fast as I can!'])); return out; }
+    if (!P || (P.loading && !P.r)) { out.push(UI.skeleton('prs')); return out; }
     const r = P.r;
     if (!r.ok && r.signedOut) {
       out.push(none('You are not signed in to GitHub', [r.error]));

@@ -1483,7 +1483,7 @@
       S.activity.model = null;
       S.activity.stick = true;
       if (S.ui && S.ui.tab !== 'chat' && !A.solo) { S.ui.tab = 'chat'; saveShell(); }
-      S.activity.view = el('div', { class: 'empty', text: 'Loading activity…' });
+      S.activity.view = UI.skeleton('activity');
       loadActivity(s);
     } else if (!s) {
       S.activity.key = null;
@@ -3644,6 +3644,9 @@
     const st = isStartKey(S.selected) && C.starting.get(S.selected.slice(START.length));
     // A starting chat has no session id yet: its folder's New session screen is what reopens.
     const chat = st ? SessionModel.savedChat(null, null, st.cwd) : SessionModel.savedChat(S.selected, s && s.project, C.newFor);
+    // The page's own URL follows too, so Ctrl+R reopens this chat rather than the one it launched with.
+    const search = WindowKind.reloadSearch(location.search, { filter: K.remembersFolder ? S.project : null, chat });
+    if (search !== location.search) history.replaceState(history.state, '', search);
     const sig = JSON.stringify(chat);
     if (sig === C.reported) return;
     C.reported = sig;
@@ -6827,7 +6830,7 @@
     setText($('#pathError'), hint || '');
     $('#pathError').style.color = hint ? 'var(--muted)' : '';
     const list = $('#knownList');
-    list.replaceChildren(el('div', { class: 'small muted menu-note', text: 'Loading…' }));
+    list.replaceChildren(UI.skeleton('menu', 5));
     S.known = await window.stage.folders.known();
     const kindLabel = { recent: 'recent', repo: 'config', claude: 'has sessions' };
     // Each row has a × that removes the folder from this list (folders.rs hide). Config repos and
@@ -7467,7 +7470,7 @@
     const st = MM.state || { sessions: [] };
     const out = [];
     if (st.error) out.push(el('div', { class: 'pop-err', text: `Last scan failed: ${st.error}` }));
-    if (!st.sessions.length) out.push(el('div', { class: 'muted', text: st.loading ? 'Scanning…' : 'No MCP server process is running on this computer.' }));
+    if (!st.sessions.length) out.push(st.loading ? UI.skeleton('mcp') : el('div', { class: 'muted', text: 'No MCP server process is running on this computer.' }));
     for (const s of st.sessions) {
       out.push(el('div', { class: 'mcp-group' },
         el('h4', { text: `${s.label} · claude.exe ${s.pid} · since ${s.created ? fmtClock(s.created) : '—'}` }),

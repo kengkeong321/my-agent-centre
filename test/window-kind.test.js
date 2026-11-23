@@ -141,3 +141,17 @@ test('fromSearch: a window reopened at launch carries its saved filter and chat'
   const plain = WindowKind.fromSearch('');
   assert.deepEqual([plain.restore, plain.filter, plain.sessionFolder, plain.newIn], [false, null, null, null]);
 });
+
+test('reloadSearch: Ctrl+R reopens the chat shown now, not the one the window launched with', () => {
+  // Launched on an old session, now on a New session screen: the reload carries newIn, no session.
+  const launched = '?restore=1&filter=C%3A%5Crepo&session=sdk%7Cold&sessionFolder=C%3A%5Crepo';
+  const s = WindowKind.reloadSearch(launched, { filter: 'C:\\repo', chat: { session: null, sessionFolder: null, newIn: 'C:\\repo' } });
+  const k = WindowKind.fromSearch(s);
+  assert.deepEqual([k.id, k.restore, k.filter, k.session, k.sessionFolder, k.newIn], ['main', true, 'C:\\repo', null, null, 'C:\\repo']);
+  // On a session now: that session, and the filter follows the folder the window is on.
+  const t = WindowKind.fromSearch(WindowKind.reloadSearch('', { filter: 'C:\\b', chat: { session: 'sdk|new', sessionFolder: 'C:\\b\\app', newIn: null } }));
+  assert.deepEqual([t.restore, t.filter, t.session, t.sessionFolder, t.newIn], [true, 'C:\\b', 'sdk|new', 'C:\\b\\app', null]);
+  // Folder window: keeps its folder, drops one-shot opening asks (new, open) and the launch session.
+  const f = WindowKind.fromSearch(WindowKind.reloadSearch('?project=C%3A%5Cb&new=1&open=C%3A%5Cb%5Cx.txt&session=sdk%7Cold', { filter: 'C:\\b', chat: { newIn: 'C:\\b' } }));
+  assert.deepEqual([f.id, f.project, f.restore, f.newSession, f.open, f.session, f.filter, f.newIn], ['folder', 'C:\\b', true, false, null, null, null, 'C:\\b']);
+});

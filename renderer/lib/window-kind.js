@@ -93,5 +93,20 @@
     });
   }
 
-  return { fromSearch, ids: Object.freeze(Object.keys(KINDS)) };
+  // The query string a main or folder window reloads into (Ctrl+R): the reopen-at-launch form
+  // (&restore=1) carrying the chat it shows now, so a reload lands where the user was instead of on the
+  // chat the window opened with. view and project (the window's kind and folder) are kept; one-shot
+  // opening asks (new, open) and the old chat are dropped. filter is the main window's folder filter.
+  // chat = SessionModel.savedChat(...): { session, sessionFolder, newIn }.
+  function reloadSearch(search, { filter = null, chat = {} } = {}) {
+    const q = new URLSearchParams(search || '');
+    const out = new URLSearchParams();
+    for (const k of ['view', 'project']) if (q.get(k)) out.set(k, q.get(k));
+    out.set('restore', '1');
+    if (!out.get('project') && filter) out.set('filter', filter);
+    for (const k of ['session', 'sessionFolder', 'newIn']) if (chat[k]) out.set(k, chat[k]);
+    return `?${out}`;
+  }
+
+  return { fromSearch, reloadSearch, ids: Object.freeze(Object.keys(KINDS)) };
 });
