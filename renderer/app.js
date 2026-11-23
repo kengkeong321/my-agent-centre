@@ -4351,7 +4351,7 @@
   // (clean / pub get / run) and the device log stream (flutter logs) — each with its own buffer.
   // Mirror opens the selected Android device in a scrcpy window.
   const F = {
-    on: false, detect: new Map(), detectAt: new Map(), known: null, knownAt: 0, knownLoading: false, logs: new Map(), running: new Map(), logsOn: new Set(), exit: new Map(), runOn: new Map(),
+    on: false, detect: new Map(), detectAt: new Map(), roots: new Map(), known: null, knownAt: 0, knownLoading: false, logs: new Map(), running: new Map(), logsOn: new Set(), exit: new Map(), runOn: new Map(),
     mirrors: new Set(), mirrorRestart: new Map(), devices: null, loadingDevices: false, view: store.get('flutterView', 'run'), ui: null,
     // normPath -> the folder as main named it, so a running folder stays in the folder menu.
     paths: new Map(),
@@ -4377,7 +4377,28 @@
   function flutterCwd() {
     const base = explorerRoot();
     const picked = store.get(flutterPickKey(base), '');
-    return { base, cwd: picked || base || null };
+    const root = base ? flutterRoot(base) : null;
+    return { base, root, cwd: picked || root || base || null };
+  }
+  // The Flutter project a folder sits in: the folder itself or the nearest parent with a pubspec.yaml,
+  // so a chat opened in lib works on its app. null when there is none, undefined while still looking.
+  function flutterRoot(base) {
+    const k = normPath(base);
+    if (F.roots.has(k)) return F.roots.get(k);
+    F.roots.set(k, undefined);
+    (async () => {
+      let p = base;
+      let root = null;
+      for (let i = 0; i < 8; i++) {
+        try { if ((await window.stage.flutter.detect(p)).ok) { root = p; break; } } catch { break; }
+        const up = Paths.parent(p);
+        if (Paths.same(up, p)) break;
+        p = up;
+      }
+      F.roots.set(k, root);
+      renderFlutter();
+    })();
+    return undefined;
   }
   // What main says is alive in a folder. A reloaded page finds its running projects again this way.
   function flutterNoteLive(k, cwd, r) {
@@ -4420,7 +4441,7 @@
     if (F.ui) flutterFolderOptions(F.ui, true);
   }
   function flutterFolderOptions(u, force) {
-    const { base, cwd } = flutterCwd();
+    const { base, root, cwd } = flutterCwd();
     const list = [];
     const seen = new Set();
     // Folders can run side by side; each one's state shows after its name so you can go back to it.
@@ -4431,8 +4452,10 @@
       return F.logsOn.has(k) ? ' · logs' : '';
     };
     const add = (p, label) => { const k = normPath(p); if (!p || seen.has(k)) return; seen.add(k); list.push({ p, label: label + state(k) }); };
-    if (base) add(base, `${baseName(base)} (this folder)`);
-    if (cwd) add(cwd, baseName(cwd));
+    // The open folder shows as the Flutter project it sits in, under that project's name. A folder in no
+    // Flutter project gets no entry.
+    if (root) add(root, ((F.known || []).find((f) => Paths.same(f.path, root)) || {}).name || baseName(root));
+    if (cwd && !Paths.same(cwd, base)) add(cwd, baseName(cwd));
     for (const f of F.known || []) add(f.path, f.name);
     for (const [k, p] of F.paths) if (F.running.has(k) || F.logsOn.has(k)) add(p, baseName(p));
     const sig = JSON.stringify([list, normPath(cwd)]);
@@ -4443,14 +4466,14 @@
     u.folder.value = cwd || '';
   }
   async function flutterPickFolder(v) {
-    const { base } = flutterCwd();
+    const { base, root } = flutterCwd();
     let p = v;
     if (v === '__browse__') {
       const r = await window.stage.folders.pick(F.ui && F.ui.cwd);
       if (!r || !r.ok) { flutterFolderOptions(F.ui, true); return; }
       p = r.path;
     }
-    if (base) store.set(flutterPickKey(base), normPath(p) === normPath(base) ? '' : p);
+    if (base) store.set(flutterPickKey(base), Paths.same(p, base) || Paths.same(p, root) ? '' : p);
     flutterFolderOptions(F.ui, true);
     renderFlutter();
   }
