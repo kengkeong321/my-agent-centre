@@ -2,7 +2,7 @@
 // of test/transcript.test.js.
 use dt_logic::classify::Class;
 use dt_logic::interpret::{interpret, new_session_state};
-use dt_logic::transcript::{feed, new_transcript, view, Tools, Transcript};
+use dt_logic::transcript::{feed, new_transcript, running_of, view, Sub, Tools, Transcript};
 use serde_json::{json, Value};
 
 fn classify(tool: &str, _: &Value) -> Class {
@@ -169,6 +169,122 @@ fn nests_a_subagent_under_its_call_and_a_nested_subagent_under_that_one() {
     assert_eq!(v["items"][0]["children"][0]["id"], json!("spawn2"));
     assert_eq!(v["items"][0]["children"][0]["children"][0]["text"], json!("deep result"));
 }
+
+// ───── Running background tasks ────────────────────────────────────────────────────
+fn at(sec: u32, mut rec: Value) -> Value {
+    rec["timestamp"] = json!(format!("2026-10-02T10:{:02}:{:02}.000Z", sec / 60, sec % 60));
+    rec
+}
+fn launched(call: &str, id: &str) -> Value {
+    user(json!([tool_result(call, json!([{ "type": "text", "text": format!("Async agent launched successfully. (internal)\nagentId: {id} (internal ID)") }]), false)]), json!({}))
+}
+fn resumed(call: &str, id: &str) -> Value {
+    user(json!([tool_result(call, json!(format!(r#"{{"success":true,"message":"Resuming agent x","resumedAgentId":"{id}"}}"#)), false)]), json!({}))
+}
+fn over(ids: &[&str]) -> String {
+    let ids: String = ids.iter().map(|i| format!("<task-id>{i}</task-id>\n")).collect();
+    format!("<task-notification>\n{ids}<status>completed</status>\n</task-notification>")
+}
+fn agent_call(id: &str) -> Value {
+    a(json!([tool_use(id, "Agent", json!({ "subagent_type": "bantu-qa", "description": "Analyze", "prompt": "go" }))]))
+}
+fn sub<'a>(id: &'a str, call: &str, t: &'a Transcript) -> Sub<'a> {
+    Sub { id, call: Some(call.into()), agent_type: "bantu-qa".into(), desc: "Analyze".into(), transcript: t }
+}
+fn ids(v: &[Value]) -> Vec<&str> {
+    v.iter().map(|r| r["id"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn a_background_agent_runs_until_it_reports_back_in_any_of_three_records() {
+    let start = [at(0, agent_call("c1")), at(1, launched("c1", "ag1"))];
+    let ends = [
+        at(60, u(&over(&["ag1"]))),
+        at(60, queued(json!(over(&["ag1"])), "task-notification", T0)),
+        at(60, json!({ "type": "queue-operation", "operation": "enqueue", "content": over(&["ag1"]) })),
+    ];
+    for end in &ends {
+        let mut tools = Tools::default();
+        let mut main = fed(&start, &mut tools);
+        let steps = fed(&[at(2, a(json!([tool_use("s1", "Read", json!({}))]))), at(30, a(json!([tool_use("s2", "Bash", json!({ "command": "flutter analyze" }))])))], &mut tools);
+        let run = running_of(&main, &[sub("ag1", "c1", &steps)], &tools);
+        assert_eq!(ids(&run), vec!["ag1"]);
+        let r = &run[0];
+        assert_eq!((r["call"].clone(), r["type"].clone(), r["desc"].clone(), r["agent"].clone()), (json!("c1"), json!("bantu-qa"), json!("Analyze"), json!(true)));
+        assert_eq!(r["items"].as_array().unwrap().iter().map(|i| i["id"].clone()).collect::<Vec<_>>(), vec![json!("s1"), json!("s2")]);
+        assert_eq!(r["last"].as_i64().unwrap() - r["ts"].as_i64().unwrap(), 29_000, "its newest step");
+        feed(&mut main, &jsonl(&[end.clone()]), &mut tools, &classify);
+        assert!(running_of(&main, &[sub("ag1", "c1", &steps)], &tools).is_empty(), "{end}");
+    }
+}
+
+#[test]
+fn an_agent_with_no_file_yet_is_named_by_its_call_and_a_foreground_one_is_not_listed() {
+    let mut tools = Tools::default();
+    let main = fed(&[agent_call("c0"), user(json!([tool_result("c0", json!("the report"), false)]), json!({})), agent_call("c1"), launched("c1", "ag1")], &mut tools);
+    let run = running_of(&main, &[], &tools);
+    assert_eq!(ids(&run), vec!["ag1"]);
+    assert_eq!((run[0]["type"].clone(), run[0]["desc"].clone(), run[0]["items"].clone(), run[0]["agent"].clone()), (json!("bantu-qa"), json!("Analyze"), json!([]), json!(true)));
+}
+
+#[test]
+fn a_resumed_agent_runs_again_under_its_first_call() {
+    let mut tools = Tools::default();
+    let mut main = fed(&[at(0, agent_call("c1")), at(10, user(json!([tool_result("c1", json!("report"), false)]), json!({}))), at(12, a(json!([tool_use("m1", "SendMessage", json!({ "to": "bantu-qa" }))]))), at(12, resumed("m1", "ag1"))], &mut tools);
+    let steps = fed(&[at(5, a(json!([tool_use("s1", "Read", json!({}))])))], &mut tools);
+    let run = running_of(&main, &[sub("ag1", "c1", &steps)], &tools);
+    assert_eq!((run[0]["id"].clone(), run[0]["call"].clone(), run[0]["tool"].clone()), (json!("ag1"), json!("c1"), json!("Agent")));
+    feed(&mut main, &jsonl(&[at(20, u(&over(&["ag1"])))]), &mut tools, &classify);
+    assert!(running_of(&main, &[sub("ag1", "c1", &steps)], &tools).is_empty());
+    // A second resume after that end, then its own end.
+    feed(&mut main, &jsonl(&[at(30, resumed("m2", "ag1"))]), &mut tools, &classify);
+    assert_eq!(ids(&running_of(&main, &[sub("ag1", "c1", &steps)], &tools)), vec!["ag1"]);
+    feed(&mut main, &jsonl(&[at(40, u(&over(&["ag1"])))]), &mut tools, &classify);
+    assert!(running_of(&main, &[sub("ag1", "c1", &steps)], &tools).is_empty());
+}
+
+#[test]
+fn an_agent_a_queued_message_resumed_runs_while_it_writes_after_its_end() {
+    let mut tools = Tools::default();
+    let mut main = fed(&[at(0, agent_call("c1")), at(1, launched("c1", "ag1")), at(20, u(&over(&["ag1"])))], &mut tools);
+    let steps = fed(&[at(25, a(json!([tool_use("s1", "Read", json!({}))])))], &mut tools);
+    assert_eq!(ids(&running_of(&main, &[sub("ag1", "c1", &steps)], &tools)), vec!["ag1"]);
+    feed(&mut main, &jsonl(&[at(40, u(&over(&["ag1"])))]), &mut tools, &classify);
+    assert!(running_of(&main, &[sub("ag1", "c1", &steps)], &tools).is_empty());
+}
+
+#[test]
+fn background_commands_and_workflows_run_too_and_one_notice_can_end_several() {
+    let mut tools = Tools::default();
+    let mut main = fed(
+        &[
+            at(0, a(json!([tool_use("b1", "Bash", json!({ "command": "npm run dev", "description": "Start the server" })), tool_use("w1", "Workflow", json!({ "name": "audit" }))]))),
+            at(2, user(json!([tool_result("w1", json!("Workflow launched in background. Task ID: wf9\nSummary: audit"), false)]), json!({}))),
+            at(1, user(json!([tool_result("b1", json!("Command running in background with ID: bg7. Output is being written to: x"), false)]), json!({}))),
+        ],
+        &mut tools,
+    );
+    let run = running_of(&main, &[], &tools);
+    assert_eq!(ids(&run), vec!["bg7", "wf9"], "oldest start first");
+    assert_eq!((run[0]["type"].clone(), run[0]["desc"].clone(), run[0]["agent"].clone()), (json!("Bash"), json!("Start the server"), json!(false)));
+    feed(&mut main, &jsonl(&[at(60, u(&over(&["bg7", "wf9"])))]), &mut tools, &classify);
+    assert!(running_of(&main, &[], &tools).is_empty());
+}
+
+#[test]
+fn a_task_a_subagent_started_is_listed_and_either_file_may_end_it() {
+    for in_main in [false, true] {
+        let mut tools = Tools::default();
+        let mut main = fed(&[at(0, agent_call("c1")), at(1, launched("c1", "ag1"))], &mut tools);
+        let mut outer = fed(&[at(2, agent_call("c2")), at(3, launched("c2", "ag2"))], &mut tools);
+        let inner = fed(&[at(4, a(json!([tool_use("s1", "Read", json!({}))])))], &mut tools);
+        assert_eq!(ids(&running_of(&main, &[sub("ag1", "c1", &outer), sub("ag2", "c2", &inner)], &tools)), vec!["ag1", "ag2"]);
+        let end = jsonl(&[at(20, u(&over(&["ag2"])))]);
+        feed(if in_main { &mut main } else { &mut outer }, &end, &mut tools, &classify);
+        assert_eq!(ids(&running_of(&main, &[sub("ag1", "c1", &outer), sub("ag2", "c2", &inner)], &tools)), vec!["ag1"]);
+    }
+}
+// ─────────────────────────────────────────────────────────
 
 #[test]
 fn plans_carry_their_approval_status_and_an_unshown_plan_file_is_a_draft() {

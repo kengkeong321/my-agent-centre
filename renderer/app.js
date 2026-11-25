@@ -127,7 +127,7 @@
     sources: new Set((() => { const v = store.get('sources', ['vscode', 'cli', 'sdk', 'codex']); if (!store.get('sources.sdk', false)) { store.set('sources.sdk', true); if (!v.includes('sdk')) v.push('sdk'); store.set('sources', v); } if (!store.get('sources.codex', false)) { store.set('sources.codex', true); if (!v.includes('codex')) v.push('codex'); store.set('sources', v); } return v; })()),
     search: '',
     // stick: the chat pane follows the newest item until the user scrolls up.
-    activity: { key: null, view: null, timer: null, busy: false, again: false, open: new Set(), plans: [], sql: [], model: null, stick: true, work: null },
+    activity: { key: null, view: null, timer: null, busy: false, again: false, open: new Set(), plans: [], sql: [], running: [], model: null, stick: true, work: null },
     chatExpand: !!store.get('chatExpand', false), // chat tool and thinking rows start open (title-row toggle)
     ui: null, // shell: which side view is open and which editor tab is active (see Shell)
     popup: null, // 'plan' | 'sql' while that page is open as a pop-up
@@ -263,7 +263,7 @@
     PERF.renders++;
     reportChat();
     const now = Date.now();
-    S.nextChangeAt = Math.min(SessionModel.nextChange(sm(now), S.sessions), now + SAFETY_MS);
+    S.nextChangeAt = Math.min(SessionModel.nextChange(sm(now), S.sessions), ChatRules.runningChange(S.activity.running, now, bgLimits()), now + SAFETY_MS);
     const list = visibleSessions(now);
     renderSessionList(list, now);
     renderStage(list, now);
@@ -1489,6 +1489,7 @@
       S.activity.open = new Map();
       S.activity.plans = [];
       S.activity.sql = [];
+      S.activity.running = [];
       S.activity.model = null;
       S.activity.stick = true;
       if (S.ui && S.ui.tab !== 'chat' && !A.solo) { S.ui.tab = 'chat'; saveShell(); }
@@ -1497,6 +1498,7 @@
     } else if (!s) {
       S.activity.key = null;
       S.activity.view = null;
+      S.activity.running = [];
     }
     $('#stage').dataset.sig = '';
     renderPanel();
@@ -1591,7 +1593,13 @@
     const now = Date.now();
     for (const n of document.querySelectorAll('#panelView [data-run-since]')) setText(n, fmtDur(now - Number(n.dataset.runSince)));
   }
-  const isRunning = (it, now) => it.role === 'tool' && !it.done && it.ts && now - it.ts < RUNNING_MAX_MS;
+  // When a call last did something: an agent's newest step, however deep.
+  const lastStepTs = (it) => {
+    const kids = it.children || [];
+    return kids.length ? Math.max(it.ts || 0, lastStepTs(kids[kids.length - 1])) : it.ts || 0;
+  };
+  // it.bg: a background task still running, though its call's result came back at launch.
+  const isRunning = (it, now) => it.role === 'tool' && (it.bg || (!it.done && it.ts && now - lastStepTs(it) < RUNNING_MAX_MS));
   // The newest call still running under an Agent row, the deepest one when a subagent runs its own.
   function runningStep(kids, now) {
     for (let i = kids.length - 1; i >= 0; i--) {
@@ -1603,24 +1611,25 @@
   function toolRow(it, now) {
     const def = stateDef(it.state);
     const running = isRunning(it, now);
-    const status = it.error ? 'err' : it.done ? 'ok' : running ? 'run' : 'stale';
+    const status = it.error ? 'err' : running ? 'run' : it.done ? 'ok' : 'stale';
     const kids = it.children || [];
     const label = it.desc || it.text || '';
     const input = inputNode(it);
     // A running Agent row names its current step, so the work shows while the row is closed.
     const step = running && kids.length ? runningStep(kids, now) : null;
-    const stepText = step ? [step.tool, step.desc || step.text].filter(Boolean).join(': ') : '';
+    const stepText = step ? [step.tool, step.desc || step.text].filter(Boolean).join(': ') : it.agent ? 'Thinking…' : '';
     const d = el('details', { class: `tool tl ${status}`, style: `--accent:${def.color}` },
       el('summary', { title: [{ ok: 'Finished', err: 'Failed', run: 'Running', stale: 'No result' }[status], it.ts ? fmtClock(it.ts) : null].filter(Boolean).join(' · ') },
         el('span', { class: 'nm', text: it.tool }),
         el('span', { class: 'dt', text: label, title: it.text && it.text !== label ? it.text : label }),
-        step ? el('span', { class: 'step', text: stepText, title: stepText }) : null,
-        running ? sinceNode((step || it).ts) : null),
+        stepText ? el('span', { class: 'step', text: stepText, title: stepText }) : null,
+        running ? sinceNode(step ? step.ts : it.agent ? it.last : it.ts) : null),
       input ? el('div', { class: 'io-block' }, el('div', { class: 'lbl', text: 'IN' }), input) : null,
       resultNode(it),
       kids.length ? el('div', { class: 'subs' }, kids.map((k, i) => itemNode(k, `${it.id}/${i}`, now, kids[i + 1]))) : null);
-    // Running subagents stay open so their work is visible without clicking; errors open too.
-    d.open = isOpen(it.id, S.chatExpand || (running && kids.length > 0) || it.error);
+    // Running subagents stay open so their work is visible without clicking; errors open too. A background
+    // one stays closed: it runs while the chat goes on, and its row at the end names its step.
+    d.open = isOpen(it.id, S.chatExpand || (running && kids.length > 0 && !it.bg) || it.error);
     remember(d, it.id);
     return d;
   }
@@ -1669,7 +1678,11 @@
     if (!w) return;
     const t = chatTarget();
     const c = liveChat(t);
-    const on = !!(t && t.s) && ((c && c.busy) || sessionStatus(t.s, now) === 'live') && !pendingFor(t.sessionId);
+    const bg = t && t.s && S.activity.key === t.s.key ? bgTasks(now) : [];
+    const box = w.parentNode;
+    // A task dropped for being quiet too long: its row goes, and its call's own row stops spinning.
+    if (t && t.s && box && box._key === t.s.key && box._bg && box._bg.children.length !== bg.length) { paintBg(box); scheduleActivityReload(); }
+    const on = !!(t && t.s) && ((c && c.busy) || bg.length > 0 || sessionStatus(t.s, now) === 'live') && !pendingFor(t.sessionId);
     if (on && w.hidden) setText(w.querySelector('.verb'), `${VERBS[Math.floor(Math.random() * VERBS.length)]}…`);
     if (w.hidden !== !on) w.hidden = !on;
   }
@@ -1690,7 +1703,9 @@
     if (S.activity.again) { S.activity.again = false; scheduleActivityReload(); }
     S.activity.plans = r.plans || [];
     S.activity.sql = r.sql || [];
+    S.activity.running = r.running || [];
     S.activity.model = r.model || null;
+    ChatRules.markRunning(r.items || [], bgTasks(Date.now()));
     dirty();
 
     const oldBox = S.activity.view && S.activity.view.querySelector('.messages');
@@ -1902,17 +1917,59 @@
       if (tag.hidden !== !p.waiting) tag.hidden = !p.waiting;
     }
   }
-  // The stream's container sits just above the "working" line of the chat it belongs to, and the sent
-  // prompts' container between them.
+  // ── Background agents, commands and workflows still running: a row each at the chat's end until they
+  // report back (transcript.rs running_of, lib/chat-rules.js runningTasks). Their own calls finished at
+  // launch, maybe far up the chat.
+  const bgLimits = () => ({ agentMs: RUNNING_MAX_MS, taskMs: ((S.cfg && S.cfg.ui.staleMinutes) || 30) * 60000 });
+  const bgTasks = (now) => ChatRules.runningTasks(S.activity.running, now, bgLimits());
+  const toEnd = (n) => { const s = n.querySelector(':scope > .subs'); if (s) s.scrollTop = s.scrollHeight; };
+  function paintBg(box) {
+    const c = box._bg;
+    const now = Date.now();
+    const want = bgTasks(now).map(ChatRules.taskItem);
+    const have = new Map([...c.children].map((n) => [n.dataset.k, n]));
+    for (const [k, n] of have) if (!want.some((it) => it.id === k)) n.remove();
+    want.forEach((it, i) => {
+      const old = have.get(it.id);
+      const sig = `${itemSig(it)}|${it.tool}|${it.desc}|${it.last}`;
+      let n = old;
+      if (!old || old._sig !== sig) {
+        n = toolRow(it, now);
+        n.dataset.k = it.id;
+        n._sig = sig;
+        // Opened by a click: its newest steps. A row drawn open fires one toggle of its own.
+        let drawn = n.open;
+        n.addEventListener('toggle', () => { if (n.open && !drawn) toEnd(n); drawn = false; });
+        if (old) {
+          // The steps stay where the reader scrolled them, or follow the newest.
+          const s = old.querySelector(':scope > .subs');
+          const top = s && s.scrollHeight - s.scrollTop - s.clientHeight >= 40 ? s.scrollTop : null;
+          const focused = old.contains(document.activeElement);
+          old.replaceWith(n);
+          const to = n.querySelector(':scope > .subs');
+          if (to) to.scrollTop = top == null ? to.scrollHeight : top;
+          if (focused) n.querySelector('summary').focus({ preventScroll: true });
+        }
+        if (box._ro) box._ro.observe(n);
+      }
+      if (c.children[i] !== n) c.insertBefore(n, c.children[i] || null);
+    });
+    if (S.activity.stick && box._toBottom) box._toBottom();
+  }
+  // At the chat's end, above the "working" line of the chat they belong to: the stream's container, the
+  // background rows, the sent prompts.
   function placeStream(box, sessionId) {
     if (!box._stream) box._stream = el('div', { class: 'stream' });
+    if (!box._bg) box._bg = el('div', { class: 'bg-run' });
     if (!box._pending) box._pending = el('div', { class: 'pending-sent' });
     const w = workLine();
     const at = w.parentNode === box ? w : null;
     if (box._pending.parentNode !== box || box._pending.nextSibling !== at) box.insertBefore(box._pending, at);
-    if (box._stream.parentNode !== box || box._stream.nextSibling !== box._pending) box.insertBefore(box._stream, box._pending);
+    if (box._bg.parentNode !== box || box._bg.nextSibling !== box._pending) box.insertBefore(box._bg, box._pending);
+    if (box._stream.parentNode !== box || box._stream.nextSibling !== box._bg) box.insertBefore(box._stream, box._bg);
     box._streamFor = sessionId;
     paintStream(box);
+    paintBg(box);
     paintPending(box);
   }
   const paintTimers = new Map();

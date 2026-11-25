@@ -45,6 +45,37 @@ test('itemSig: changes when an item would draw differently, and only then', () =
   assert.equal(R.itemSig({ role: 'assistant', ts: 1, text: 'abc' }), 'assistant|1|3|abc');
 });
 
+test('background tasks: a row each until they end or go quiet, and their own calls draw as running', () => {
+  const agent = { id: 'a1', call: 'c1', tool: 'Agent', type: 'bantu-qa', desc: 'Analyze', agent: true, ts: 1000, last: 5000, items: [{ role: 'tool', id: 's1' }] };
+  const cmd = { id: 'b1', call: 'c2', tool: 'Bash', type: 'Bash', desc: 'Start the server', agent: false, ts: 1000, last: 1000, items: [] };
+  const limits = { agentMs: 100, taskMs: 10000 };
+  const ids = (now) => R.runningTasks([agent, cmd], now, limits).map((t) => t.id);
+  assert.deepEqual(ids(5100), ['a1', 'b1']);
+  assert.deepEqual(ids(5101), ['b1'], 'an agent quiet since its newest step');
+  assert.deepEqual(ids(11001), [], 'a command since its start');
+  assert.deepEqual(R.runningTasks(undefined, 0, limits), [], 'a Codex transcript has no list');
+  assert.deepEqual([5000, 5101, 11001].map((now) => R.runningChange([agent, cmd], now, limits)), [5101, 11001, Infinity], 'when the next one goes');
+  assert.equal(R.runningChange(undefined, 0, limits), Infinity);
+
+  const items = [
+    { role: 'user', id: 'c1' },
+    { role: 'tool', id: 'c1', done: true },
+    { role: 'tool', id: 'c9', done: true, children: [{ role: 'tool', id: 'c2', done: true }] },
+  ];
+  const before = items.map((i) => R.itemSig(i));
+  R.markRunning(items, []);
+  assert.deepEqual(items.map((i) => R.itemSig(i)), before);
+  R.markRunning(items, [agent, cmd]);
+  assert.deepEqual([items[0].bg, items[1].bg, items[2].bg, items[2].children[0].bg], [undefined, true, undefined, true]);
+  assert.equal(R.itemSig(items[0]), before[0]);
+  assert.notEqual(R.itemSig(items[1]), before[1], 'its row redraws as running');
+  assert.notEqual(R.itemSig(items[2]), before[2], 'and the row it is nested under');
+
+  const row = R.taskItem(agent);
+  assert.deepEqual([row.id, row.tool, row.desc, row.bg, row.agent, row.last, row.children.length], ['bg:a1', 'bantu-qa', 'Analyze', true, true, 5000, 1]);
+  assert.deepEqual([R.taskItem(cmd).tool, R.taskItem(cmd).agent], ['Bash', false]);
+});
+
 test('streams: deltas grow blocks, the end marks the message, the transcript\'s copy replaces it', () => {
   const st = new Map();
   assert.equal(R.applyStream(st, { type: 'delta', kind: 'text' }, 0), null, 'no session');

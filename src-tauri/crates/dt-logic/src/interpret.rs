@@ -3,7 +3,7 @@
 //! live in record_facts; they are re-exported here under their old names for transcript and the watcher.
 use crate::classify::{clip, Classify};
 use crate::js::{self, OrderedMap};
-use crate::record_facts::{background_id_of, cut_value, is_spawn_tool, pane_prompt_of, spawn_of, task_notification_id_of, AGENT_PROMPT_MAX};
+use crate::record_facts::{background_id_of, cut_value, is_spawn_tool, pane_prompt_of, spawn_of, task_notification_ids_of, AGENT_PROMPT_MAX};
 pub use crate::record_facts::{cut, prompt_of, text_of, tool_results_of};
 use serde_json::{json, Map, Value};
 
@@ -91,7 +91,7 @@ pub fn interpret(sess: &mut SessionState, agent_id: &str, rec: &Value, classify:
     if rtype == Some("attachment") {
         let a = rec.get("attachment");
         if agent_id == "main" && js::truthy(a) && js::get(a, "type").and_then(|t| t.as_str()) == Some("queued_command") {
-            if let Some(done) = task_notification_id_of(&text_of(js::get(a, "prompt"))) {
+            for done in task_notification_ids_of(&text_of(js::get(a, "prompt"))) {
                 sess.bg.delete(&done);
             }
         }
@@ -172,7 +172,7 @@ pub fn interpret(sess: &mut SessionState, agent_id: &str, rec: &Value, classify:
             return out;
         }
         if agent_id == "main" {
-            if let Some(done) = task_notification_id_of(&text_of(content)) {
+            for done in task_notification_ids_of(&text_of(content)) {
                 sess.bg.delete(&done);
             }
         }

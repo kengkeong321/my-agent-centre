@@ -292,6 +292,7 @@ fn interpret_a_typed_prompt_rides_on_its_event_cut_to_4000() {
 // ───── Background tasks ────────────────────────────────────────────────────
 const AGENT_LAUNCH: &str = "Async agent launched successfully. (This tool result is internal metadata.)\nagentId: a1b8022b1d792c2aa (internal ID - do not mention to user.)";
 const BASH_LAUNCH: &str = "Command running in background with ID: bb5z7xg0p. Output is being written to: C:\\Temp\\x.output";
+const RESUME: &str = r#"{"success":true,"message":"Resuming agent bantu-flutter","resumedAgentId":"a33d72c3e645336ba","pin":{"id":"a33d72c3e645336ba","name":"bantu-flutter"}}"#;
 const FLOW_LAUNCH: &str = "Workflow launched in background. Task ID: wegjzox2n\nSummary: audit";
 fn note(id: &str, status: &str) -> String {
     format!("<task-notification>\n<task-id>{id}</task-id>\n<output-file>C:/Temp/{id}.output</output-file>\n<status>{status}</status>\n<summary>done</summary>\n</task-notification>")
@@ -302,6 +303,9 @@ fn background_id_of_each_launch() {
     assert_eq!(f::background_id_of(AGENT_LAUNCH).as_deref(), Some("a1b8022b1d792c2aa"));
     assert_eq!(f::background_id_of(BASH_LAUNCH).as_deref(), Some("bb5z7xg0p"));
     assert_eq!(f::background_id_of(FLOW_LAUNCH).as_deref(), Some("wegjzox2n"));
+    assert_eq!(f::background_id_of(RESUME).as_deref(), Some("a33d72c3e645336ba"));
+    assert_eq!(f::background_id_of(r#"{"success":true,"message":"Message queued for delivery to bantu-qa","pin":{"id":"a1"}}"#), None, "still running, not started again");
+    assert_eq!(f::background_id_of(r#"the log says "resumedAgentId":"a1""#), None);
     assert_eq!(f::background_id_of("Agent finished. agentId: abc"), None);
     assert_eq!(f::background_id_of(""), None);
 }
@@ -312,6 +316,32 @@ fn task_notification_id_of_reports() {
     assert_eq!(f::task_notification_id_of(&note("bb5z7xg0p", "killed")).as_deref(), Some("bb5z7xg0p"));
     assert_eq!(f::task_notification_id_of("please read <task-id>x</task-id>"), None);
     assert_eq!(f::task_notification_id_of(""), None);
+}
+
+const STOPPED_TWO: &str = "<task-notification>\n<task-id>a1b8022b1d792c2aa</task-id>\n<task-id>bb5z7xg0p</task-id>\n<status>stopped</status>\n<summary>2 background tasks didn't finish before the previous session ended</summary>\n</task-notification>";
+
+#[test]
+fn task_notification_ids_of_names_every_task() {
+    assert_eq!(f::task_notification_ids_of(STOPPED_TWO), vec!["a1b8022b1d792c2aa", "bb5z7xg0p"]);
+    assert_eq!(f::task_notification_ids_of(&note("bb5z7xg0p", "completed")), vec!["bb5z7xg0p"]);
+    let quoting = format!("{}\n<result>it wrote <task-id>zzz</task-id></result>", note("a1", "completed"));
+    assert_eq!(f::task_notification_ids_of(&quoting), vec!["a1"], "ids in the report are not its own");
+    assert!(f::task_notification_ids_of("please read <task-id>x</task-id>").is_empty());
+}
+
+#[test]
+fn interpret_counts_a_resumed_agent_and_ends_every_task_a_notification_names() {
+    let mut sess = new_session_state();
+    let result = |id: &str, content: &str| json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "content": content }] } });
+    interpret(&mut sess, "main", &result("t1", RESUME), &classify);
+    assert_eq!(sess.bg.len(), 1);
+    interpret(&mut sess, "main", &u(&note("a33d72c3e645336ba", "completed")), &classify);
+    assert_eq!(sess.bg.len(), 0);
+    interpret(&mut sess, "main", &result("t2", AGENT_LAUNCH), &classify);
+    interpret(&mut sess, "main", &result("t3", BASH_LAUNCH), &classify);
+    assert_eq!(sess.bg.len(), 2);
+    interpret(&mut sess, "main", &u(STOPPED_TWO), &classify);
+    assert_eq!(sess.bg.len(), 0);
 }
 
 #[test]

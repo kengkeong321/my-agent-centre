@@ -1602,7 +1602,19 @@ impl Core {
                 })
                 .collect();
             let read = |p: &str| plans.get(p).cloned().flatten();
-            transcript::view(&main.transcript, &sub_list, &vb.tools, &read, limit)
+            let mut out = transcript::view(&main.transcript, &sub_list, &vb.tools, &read, limit);
+            let of_meta = |f: &ViewFile, k: &str| f.meta.as_ref().map(|m| field(m, k)).filter(|t| truthy(t)).map(node::js_string).unwrap_or_default();
+            let running: Vec<transcript::Sub> = subs
+                .iter()
+                .filter_map(|file| {
+                    let f = vb.files.get(file)?;
+                    let id = file.rsplit(['\\', '/']).next()?.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
+                    let call = Some(of_meta(f, "toolUseId")).filter(|c| !c.is_empty());
+                    Some(transcript::Sub { id, call, agent_type: of_meta(f, "agentType"), desc: of_meta(f, "description"), transcript: &f.transcript })
+                })
+                .collect();
+            out["running"] = Value::Array(transcript::running_of(&main.transcript, &running, &vb.tools));
+            out
         }
         .boxed_local()
     }

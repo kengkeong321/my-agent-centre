@@ -338,16 +338,18 @@ pub fn pane_prompt_of(input: &Value) -> String {
 // ─────────────────────────────────────────────────────────
 
 // ───── Background tasks ────────────────────────────────────────────────────
-// A tool call run in the background (Agent, Bash, Workflow) answers at once with a task id; the task's
-// end comes back later as a <task-notification> prompt naming the same id. Between the two the session
-// still has work running, so its turn ends are not the task's end.
+// A tool call run in the background (Agent, Bash, Workflow) answers at once with a task id; so does a
+// SendMessage that resumes a finished agent. The task's end comes back later as a <task-notification>
+// prompt naming the same id. Between the two the session still has work running, so its turn ends are
+// not the task's end.
 // (`\w` is ASCII in JS; `\b` an ASCII word boundary; `\s` the JS whitespace set.)
-static BG_LAUNCH_RE: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+static BG_LAUNCH_RE: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     let s = js::SPACE_CLASS;
     [
         re(&format!(r"^[{s}]*Async agent launched successfully(?s:.)*?(?-u:\b)agentId:[{s}]*([0-9A-Za-z_-]+)")),
         re(&format!(r"^[{s}]*Command running in background with ID:[{s}]*([0-9A-Za-z_-]+)")),
         re(&format!(r"^[{s}]*Workflow launched in background\. Task ID:[{s}]*([0-9A-Za-z_-]+)")),
+        re(&format!(r#"^[{s}]*\{{"success":true,(?s:.)*?"resumedAgentId":"([0-9A-Za-z_-]+)""#)),
     ]
 });
 static TASK_NOTE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -360,7 +362,26 @@ pub fn background_id_of(text: &str) -> Option<String> {
     BG_LAUNCH_RE.iter().find_map(|r| r.captures(text).and_then(|m| m.get(1)).map(|g| g.as_str().to_string()))
 }
 
-/// A user record's text -> the task id a <task-notification> reports finished, or None.
+static TASK_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
+    let s = js::SPACE_CLASS;
+    re(&format!(r"^[{s}]*<task-id>[{s}]*([0-9A-Za-z_-]+)[{s}]*</task-id>"))
+});
+
+/// A user record's text -> every task id a <task-notification> reports finished. Several when a resumed
+/// session says which tasks the process before it left unfinished.
+pub fn task_notification_ids_of(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = text;
+    let mut m = TASK_NOTE_RE.captures(rest);
+    while let Some((all, id)) = m.as_ref().and_then(|m| Some((m.get(0)?, m.get(1)?))) {
+        out.push(id.as_str().to_string());
+        rest = &rest[all.end()..];
+        m = TASK_ID_RE.captures(rest);
+    }
+    out
+}
+
+/// A user record's text -> the (first) task id a <task-notification> reports finished, or None.
 pub fn task_notification_id_of(text: &str) -> Option<String> {
     TASK_NOTE_RE.captures(text).and_then(|m| m.get(1)).map(|g| g.as_str().to_string())
 }

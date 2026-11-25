@@ -510,6 +510,30 @@ fn a_subagent_carries_its_task_parent_and_type_from_meta_and_the_agent_call() {
 }
 
 #[test]
+fn a_transcript_lists_a_background_agent_until_it_reports_back() {
+    run(async {
+        let (_d, root) = temp_root();
+        let now = node::now_ms();
+        let spawn = line(json!({ "type": "assistant", "cwd": CWD, "timestamp": iso(now), "message": { "content": [{ "type": "tool_use", "id": "ag1", "name": "Agent", "input": { "subagent_type": "Explore", "description": "scan", "prompt": "look around" } }] } }));
+        let launch = line(json!({ "type": "user", "cwd": CWD, "timestamp": iso(now + 1.0), "message": { "content": [{ "type": "tool_result", "tool_use_id": "ag1", "content": "Async agent launched successfully.\nagentId: x1 (internal ID)" }] } }));
+        let (id, file) = write_session(&root, &(user_line("go", now) + &spawn + &launch), 1000.0);
+        let sdir = node::join(&[&root, PROJECT, &id, "subagents"]);
+        std::fs::create_dir_all(&sdir).unwrap();
+        std::fs::write(node::join(&[&sdir, "agent-x1.meta.json"]), json!({ "toolUseId": "ag1", "agentType": "Explore", "description": "scan the repo" }).to_string()).unwrap();
+        std::fs::write(node::join(&[&sdir, "agent-x1.jsonl"]), bash_line("s1", now + 2.0)).unwrap();
+        let (w, _) = make_watcher(&root, json!({}), None);
+        w.scan().await;
+        let v = w.transcript(PROJECT, &id, 400).await;
+        let r = &v["running"][0];
+        assert_eq!((&r["id"], &r["call"], &r["type"], &r["desc"], &r["items"][0]["id"]), (&json!("x1"), &json!("ag1"), &json!("Explore"), &json!("scan the repo"), &json!("s1")));
+        append(&file, &user_line("<task-notification>\n<task-id>x1</task-id>\n<status>completed</status>\n</task-notification>", now + 9.0));
+        let v = w.transcript(PROJECT, &id, 400).await;
+        assert_eq!(v["running"], json!([]));
+        w.stop();
+    });
+}
+
+#[test]
 fn a_tool_result_and_an_interrupt_reach_the_bridge() {
     run(async {
         let (_d, root) = temp_root();

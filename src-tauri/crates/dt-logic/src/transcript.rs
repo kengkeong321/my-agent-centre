@@ -9,7 +9,7 @@ use crate::classify::Classify;
 use crate::interpret::{clean_reply, cut, prompt_of, text_of, tool_results_of, view_of, PROSE_RESULTS};
 use crate::js;
 use crate::jsregex::JsRegex;
-use crate::record_facts::{command_of, re};
+use crate::record_facts::{background_id_of, command_of, is_spawn_tool, re, task_notification_ids_of};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -86,6 +86,17 @@ pub struct Transcript {
     pub items: Vec<Item>,
     pub rest: Vec<u8>,
     pub model: Option<String>,
+    /// background task id -> its latest start in this file
+    pub bg: js::OrderedMap<BgTask>,
+    /// background task id -> when this file last heard that it ended
+    pub bg_ends: HashMap<String, f64>,
+}
+
+/// A background task's latest start: the call that launched (or resumed) it, and when.
+#[derive(Debug, Clone, Default)]
+pub struct BgTask {
+    pub call: String,
+    pub start: f64,
 }
 
 pub fn new_transcript() -> Transcript {
@@ -143,8 +154,42 @@ pub fn feed<'t>(t: &'t mut Transcript, bytes: &[u8], tools: &mut Tools, classify
             t.model = m.get(1).map(|g| g.as_str().to_string());
         }
         apply(&mut t.items, &o, tools, classify);
+        note_background(t, &o);
     }
     t
+}
+
+/// Keeps which background tasks this file starts and which it hears the end of. An end is in up to three
+/// records: the queue takes the notification in, then the turn gets it as a prompt or an attachment.
+fn note_background(t: &mut Transcript, o: &Value) {
+    let at = o.get("timestamp").and_then(|t| t.as_str()).and_then(js::date_parse).unwrap_or(0.0);
+    let text = match o.get("type").and_then(|t| t.as_str()) {
+        Some("user") => {
+            let results = tool_results_of(o);
+            for b in &results {
+                if let Some(id) = background_id_of(&text_of(b.get("content"))) {
+                    t.bg.set(id, BgTask { call: js::map_key(b.get("tool_use_id")), start: at });
+                }
+            }
+            if !results.is_empty() {
+                return;
+            }
+            text_of(js::get(o.get("message"), "content"))
+        }
+        Some("attachment") => {
+            let a = o.get("attachment");
+            if js::get(a, "type").and_then(|t| t.as_str()) != Some("queued_command") {
+                return;
+            }
+            text_of(js::get(a, "prompt"))
+        }
+        Some("queue-operation") if o.get("operation").and_then(|t| t.as_str()) == Some("enqueue") => text_of(o.get("content")),
+        _ => return,
+    };
+    for id in task_notification_ids_of(&text) {
+        let e = t.bg_ends.entry(id).or_insert(at);
+        *e = e.max(at);
+    }
 }
 
 /// What a local command printed (<local-command-stdout> / <local-command-stderr>): (text, error).
@@ -457,5 +502,73 @@ pub fn view(main: &Transcript, subs: &[(Option<String>, &Transcript)], tools: &T
         "sql": sql_of(items),
         "model": main.model,
     })
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Running background tasks ────────────────────────────────────────────────────
+/// One subagent file of a session: its agent id, what its meta file says (toolUseId, agentType,
+/// description; empty when not written yet), and its transcript.
+pub struct Sub<'a> {
+    pub id: &'a str,
+    pub call: Option<String>,
+    pub agent_type: String,
+    pub desc: String,
+    pub transcript: &'a Transcript,
+}
+
+/// How many of a running agent's newest steps go with it; its call's own row holds them all.
+const RUNNING_ITEMS: i64 = 40;
+
+/// When a file's newest item was written; 0 when it has none.
+fn last_ts(items: &[Item]) -> f64 {
+    items.iter().rev().filter_map(|it| lock(it).obj.get("ts").and_then(Value::as_f64)).next().unwrap_or(0.0)
+}
+
+/// The background tasks with no end yet, oldest start first: { id, call, tool, type, desc, agent, ts, last,
+/// items }. call: the tool call whose row holds the steps (a resumed agent keeps its first one); last: its
+/// newest step, or its start; items: its newest steps (an agent only). Any file of the session may start
+/// a task or hear of its end. An agent that wrote steps after its end runs again: a message queued for it
+/// resumed it. No clock here: the page drops a task that has been quiet too long.
+pub fn running_of(main: &Transcript, subs: &[Sub], tools: &Tools) -> Vec<Value> {
+    let files: Vec<&Transcript> = std::iter::once(main).chain(subs.iter().map(|s| s.transcript)).collect();
+    let mut tasks: js::OrderedMap<BgTask> = js::OrderedMap::new();
+    let mut ends: HashMap<&str, f64> = HashMap::new();
+    for t in &files {
+        for (id, b) in t.bg.iter() {
+            if tasks.get(id).map(|x| x.start < b.start).unwrap_or(true) {
+                tasks.set(id.clone(), b.clone());
+            }
+        }
+        for (id, at) in &t.bg_ends {
+            let e = ends.entry(id.as_str()).or_insert(*at);
+            *e = e.max(*at);
+        }
+    }
+    let mut out: Vec<(f64, Value)> = Vec::new();
+    for (id, b) in tasks.iter() {
+        let sub = subs.iter().find(|s| s.id == id.as_str());
+        let last = sub.map(|s| last_ts(&s.transcript.items)).unwrap_or(0.0);
+        if ends.get(id.as_str()).map(|end| b.start <= *end && last <= *end).unwrap_or(false) {
+            continue;
+        }
+        let call = sub.and_then(|s| s.call.clone()).unwrap_or_else(|| b.call.clone());
+        let of_call = |k: &str| tools.get(&call).and_then(|it| str_field(&lock(it).obj, k)).unwrap_or_default();
+        let tool = of_call("tool");
+        let agent = sub.is_some() || is_spawn_tool(&tool);
+        // An Agent call whose file is not there yet: its view's title is "type · description".
+        let title = tools
+            .get(&call)
+            .filter(|_| is_spawn_tool(&tool))
+            .and_then(|it| lock(it).obj.get("view").and_then(|v| v.get("title")).map(js::value_to_string))
+            .unwrap_or_default();
+        let pick = |list: [String; 3]| list.into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+        let kind = pick([sub.map(|s| s.agent_type.clone()).unwrap_or_default(), title.split(" · ").next().unwrap_or("").to_string(), tool.clone()]);
+        let desc = pick([sub.map(|s| s.desc.clone()).unwrap_or_default(), of_call("desc"), of_call("text")]);
+        let items: Vec<Value> = sub.map(|s| s.transcript.items[tail_start(s.transcript.items.len(), RUNNING_ITEMS)..].iter().map(item_value).collect()).unwrap_or_default();
+        let v = json!({ "id": id, "call": call, "tool": tool, "type": kind, "desc": desc, "agent": agent, "ts": js::num(b.start), "last": js::num(b.start.max(last)), "items": items });
+        out.push((b.start, v));
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter().map(|(_, v)| v).collect()
 }
 // ─────────────────────────────────────────────────────────
