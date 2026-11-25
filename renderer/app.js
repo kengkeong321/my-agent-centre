@@ -4844,7 +4844,7 @@
     nodes: new Map(), // normPath -> { path, name, entries: [...] | null, loading, error }
     expanded: new Set(), // normPath of open folders, remembered per root
     selected: null, // normPath of the highlighted row
-    git: { files: {}, dirs: {}, repo: null, head: null, busy: false, again: false, timer: null }, // head: { branch, detached, oid } for the branch chip
+    git: { files: {}, dirs: {}, ghosts: ExGhosts.build([], ''), repo: null, head: null, busy: false, again: false, timer: null }, // head: { branch, detached, oid } for the branch chip; ghosts: the deleted files (lib/ex-ghosts.js)
     edit: null, // { kind: 'create', parent, parentPath, dir } | { kind: 'rename', key, path, name }
     error: null, // why the root could not be listed
     lost: null, // why live refresh is off
@@ -4900,7 +4900,7 @@
     X.error = null;
     X.lost = null;
     X.hist.clear();
-    X.git = { ...X.git, files: {}, dirs: {}, repo: null, head: null };
+    X.git = { ...X.git, files: {}, dirs: {}, ghosts: ExGhosts.build([], ''), repo: null, head: null };
     X.ver++;
     if (!raw) { window.stage.explorer.unwatch(); return; }
     loadRoot(raw);
@@ -4959,22 +4959,32 @@
   function exToggle(p, open) {
     const k = exKey(p);
     const want = open == null ? !X.expanded.has(k) : !!open;
-    if (want) { X.expanded.add(k); const n = X.nodes.get(k); if (!n || !n.entries) loadDir(p); } else X.expanded.delete(k);
+    if (want) { X.expanded.add(k); const n = X.nodes.get(k); if ((!n || !n.entries) && !exGhost(p)) loadDir(p); } else X.expanded.delete(k);
     saveExpanded();
     X.ver++;
     dirty();
   }
 
   // The rows on screen: a depth-first walk of the expanded folders, plus the inline New File / New
-  // Folder input where it is being typed. Everything under an ignored folder is ignored too.
+  // Folder input where it is being typed. Everything under an ignored folder is ignored too. A file git
+  // reports as deleted is a ghost row at the place it had, until it is committed or restored; a folder
+  // deleted with everything in it is one ghost folder.
   function exRows() {
     const rows = [];
     const root = X.root && X.nodes.get(exKey(X.root));
     if (!root) return rows;
+    const gone = X.git.ghosts;
+    const ghost = (g, depth) => {
+      const key = exKey(g.path);
+      const open = g.dir && X.expanded.has(key);
+      rows.push({ key, path: g.path, name: g.name, dir: g.dir, depth, open, git: 'D', ghost: g });
+      if (open) for (const c of gone.in(g.rel)) ghost(c, depth + 1);
+    };
     const walk = (n, depth, inherit) => {
       if (X.edit && X.edit.kind === 'create' && X.edit.parent === exKey(n.path)) rows.push({ key: '\0new', edit: true, depth, dir: X.edit.dir });
       if (!n.entries) return;
-      for (const e of n.entries) {
+      for (const { entry: e, ghost: g } of ExGhosts.merge(n.entries, gone.in(exRel(n.path)))) {
+        if (g) { ghost(g, depth); continue; }
         const own = e.dir ? X.git.dirs[e.rel] : X.git.files[e.rel];
         const git = inherit === 'I' ? 'I' : own || null;
         const open = e.dir && X.expanded.has(e.key);
@@ -5054,6 +5064,7 @@
     toggle(row, 'dir', r.dir);
     toggle(row, 'open', r.open);
     toggle(row, 'sel', X.selected === r.key);
+    toggle(row, 'ghost', !!r.ghost);
     const editing = !!(X.edit && X.edit.kind === 'rename' && X.edit.key === r.key);
     toggle(row, 'editing', editing);
     for (const g of ['M', 'U', 'A', 'D', 'R', 'C', 'I']) toggle(row, `g-${g}`, r.git === g);
@@ -5062,7 +5073,7 @@
     row.setAttribute('aria-selected', String(X.selected === r.key));
     const name = row.querySelector('.ex-name');
     if (editing) { if (!name.querySelector('input')) name.replaceChildren(exInput(X.edit.name)); } else setText(name, r.name);
-    setText(row.querySelector('.ex-badge'), r.git && r.git !== 'I' ? (r.dir ? '•' : r.git) : '');
+    setText(row.querySelector('.ex-badge'), r.git && r.git !== 'I' ? (r.dir && !r.ghost ? '•' : r.git) : '');
     const title = r.git ? `${r.path} · ${GIT_LABEL[r.git]}` : r.path;
     if (row.title !== title) row.title = title;
   }
@@ -5100,8 +5111,8 @@
         break;
       case 'Enter': if (cur) { if (cur.dir) exToggle(cur.path); else openFile(cur.path, { pin: true, focus: true }); } break;
       case ' ': if (cur && !cur.dir) openFile(cur.path, { pin: false }); break;
-      case 'F2': if (cur) exBeginRename(cur); break;
-      case 'Delete': if (cur) exDelete(cur); break;
+      case 'F2': if (cur && !cur.ghost) exBeginRename(cur); break;
+      case 'Delete': if (cur && !cur.ghost) exDelete(cur); break;
       default: return;
     }
     e.preventDefault();
@@ -5119,7 +5130,7 @@
       const k = exKey(cur);
       X.expanded.add(k);
       const n = X.nodes.get(k);
-      if (!n || !n.entries) await loadDir(cur);
+      if ((!n || !n.entries) && !exGhost(cur)) await loadDir(cur);
     }
     saveExpanded();
     X.selected = exKey(p);
@@ -5133,18 +5144,28 @@
     if (exKey(dirPath) !== exKey(X.root)) { await exReveal(dirPath); exToggle(dirPath, true); }
   }
 
-  // The folder a header button acts on: the selected folder, the selected file's folder, or the root.
+  // The folder a header button acts on: the selected folder, the selected file's folder (for a ghost, the
+  // nearest one still on disk), or the root.
   function exSelDir() {
     const n = X.selected && X.nodes.get(X.selected);
     if (n) return n.path;
     if (X.selected) for (const node of X.nodes.values()) if (node.entries && node.entries.some((x) => x.key === X.selected)) return node.path;
-    return X.root;
+    return X.selected ? exNodeAbove(X.selected).path : X.root;
+  }
+  // The nearest listed folder above p.
+  function exNodeAbove(p) {
+    for (let k = exKey(exParent(p)); Paths.isUnder(k, X.root); k = exParent(k)) { const n = X.nodes.get(k); if (n) return n; }
+    return X.nodes.get(exKey(X.root)) || { path: X.root };
   }
   function exEntry(p) {
     const k = exKey(p);
     for (const node of X.nodes.values()) if (node.entries) { const e = node.entries.find((x) => x.key === k); if (e) return e; }
     return null;
   }
+  // The ghost at p (lib/ex-ghosts.js) when p is not on disk, else null; exDeleted: the deleted file git
+  // reports at p, whatever the listing says.
+  const exGhost = (p) => { const rel = X.root && exRel(p); const g = rel ? X.git.ghosts.get(rel) : null; return g && !exEntry(p) ? g : null; };
+  const exDeleted = (p) => { const rel = X.root && exRel(p); const g = rel ? X.git.ghosts.get(rel) : null; return g && !g.dir ? g : null; };
   function exRefresh() {
     if (!X.root) return;
     X.lost = null;
@@ -5317,8 +5338,51 @@
     }
   }
 
-  // Right-click menu, the same items as VS Code's Explorer. r is a row, or null for the root.
+  // Brings a ghost back as the last commit has it: one file, or every deleted file in a ghost folder.
+  // Git's own restore (the GitHub window's Discard), which first copies a file that turned up there
+  // meanwhile to the Recycle Bin. Edits that were staged before the file was deleted are in no commit,
+  // so losing them is asked about.
+  async function exRestore(g) {
+    const root = X.root;
+    const repo = X.git.repo;
+    if (!root || !repo || X.restoring) return false;
+    const staged = g.files.filter((f) => f.staged);
+    if (staged.length) {
+      const ok = await confirmSheet({
+        title: `Restore ${g.name}?`,
+        text: staged.length === 1 ? `${baseName(staged[0].path)} had staged changes before it was deleted. The last committed version comes back without them.` : `${staged.length} files had staged changes before they were deleted. The last committed versions come back without them.`,
+        buttons: [{ label: 'Restore', value: true, cls: 'primary' }, { label: 'Cancel', value: false }],
+      });
+      if (!ok || root !== X.root) return false;
+    }
+    X.restoring = true;
+    let r;
+    try { r = await window.stage.git.discard(repo, g.files.map((f) => ({ path: f.path, status: 'D' }))); } finally { X.restoring = false; }
+    if (G.live) ghSchedule(0);
+    if (root !== X.root) return false;
+    scheduleGit(0);
+    if (!r || !r.ok) { showBanner((r && r.error) || `Could not restore ${g.name}.`, { key: 'explorer', severity: 'warn' }); return false; }
+    showBanner('', { key: 'explorer' });
+    await loadDir(exNodeAbove(g.path).path);
+    const k = exKey(g.path);
+    for (const d of [...E.docs.values()]) if (d.key === k || d.key.startsWith(`${k}\\`)) checkDocOnDisk(d);
+    X.ver++;
+    dirty();
+    return true;
+  }
+
+  // Right-click menu, the same items as VS Code's Explorer. r is a row, or null for the root. A ghost
+  // is not on disk, so it has its own.
   function exMenu(e, r) {
+    if (r && r.ghost) {
+      const n = r.ghost.files.length;
+      UI.menu(e, [
+        { label: r.dir ? `Restore Folder (${n} file${n === 1 ? '' : 's'})` : 'Restore File', run: () => exRestore(r.ghost) }, '-',
+        { label: 'Copy Path', run: () => window.stage.copy(r.path) }, { label: 'Copy Relative Path', run: () => window.stage.copy(exRelDisplay(r.path)) },
+        '-', { label: 'Show in GitHub Window', run: () => window.stage.github.open({ project: X.git.repo }) },
+      ], { keepMenus: true });
+      return;
+    }
     const node = r || { path: X.root, name: baseName(X.root), dir: true, root: true, key: exKey(X.root) };
     const parent = node.dir ? node.path : exParent(node.path);
     UI.menu(e, [
@@ -5328,7 +5392,7 @@
       ...(node.root ? [] : ['-', { label: 'Rename…', run: () => exBeginRename(node), key: 'F2' }, { label: 'Delete', run: () => exDelete(node), key: 'Delete' }]),
     ], { keepMenus: true });
   }
-  const exMenuAt = (p) => { const row = [...$('#exTree').children].find((c) => c.dataset.k === exKey(p)); const b = row ? row.getBoundingClientRect() : { left: 60, bottom: 80 }; exMenu({ clientX: b.left + 40, clientY: b.bottom }, p ? exEntry(p) : null); };
+  const exMenuAt = (p) => { const row = [...$('#exTree').children].find((c) => c.dataset.k === exKey(p)); const b = row ? row.getBoundingClientRect() : { left: 60, bottom: 80 }; exMenu({ clientX: b.left + 40, clientY: b.bottom }, p ? exEntry(p) || (row && row._r) || null : null); };
 
   // ── Git badges: one status call per root change, after every edit here, and after disk changes
   // (debounced). A folder carries the strongest letter of its children; ignored entries grey out.
@@ -5348,11 +5412,17 @@
     if (r.ok) {
       X.git.files = r.files || {};
       X.git.dirs = r.dirs || {};
+      X.git.ghosts = ExGhosts.build(r.deleted, root);
       X.git.repo = r.repo || null;
       X.git.head = r.repo ? { branch: r.branch || null, detached: !!r.detached, oid: r.oid || null } : null;
       X.ver++;
       $('#tabs').dataset.sig = '';
       dirty();
+      // A tab on a deleted file: one opened before git answered gets its last version now, and one
+      // showing a version whose file is no longer deleted is checked against the disk.
+      for (const d of [...E.docs.values()]) {
+        if (d.kind === 'error' && d.missing && exDeleted(d.path)) { disposeDoc(d.path); loadDoc(d.path); } else if (d.gone && !exDeleted(d.path)) checkDocOnDisk(d);
+      }
     }
     if (X.git.again) { X.git.again = false; scheduleGit(300); }
   }
@@ -5367,6 +5437,8 @@
     const stale = new Set();
     if (ev.all) { stale.add(rootK); for (const k of X.expanded) stale.add(k); }
     else for (const p of ev.paths) { const pk = exKey(exParent(p)); if (pk === rootK || X.expanded.has(pk)) stale.add(pk); }
+    // A closed folder that changed is listed again when it opens, so a file deleted in it is not drawn as still there.
+    for (const k of ev.all ? X.nodes.keys() : ev.paths.map((p) => exKey(exParent(p)))) { const n = X.nodes.get(k); if (n && !stale.has(k)) n.entries = null; }
     for (const k of stale) { const n = X.nodes.get(k); if (n && n.entries) loadDir(n.path); }
     if (ev.all) for (const d of E.docs.values()) checkDocOnDisk(d);
     else for (const p of ev.paths) { const d = E.docs.get(exKey(p)); if (d) checkDocOnDisk(d); }
@@ -6029,17 +6101,24 @@
     if (d) return d;
     d = { path: p, key: k, loading: true, kind: null, model: null, view: null, saved: 0, mtimeMs: 0, size: 0, bom: false, eol: '\n', dirty: false, conflict: false, missing: false, error: null, saveError: null, dataUrl: null, sub: null, saving: false };
     E.docs.set(k, d);
-    const r = await window.stage.explorer.read(p);
+    let r = await window.stage.explorer.read(p);
     if (E.docs.get(k) !== d) return d; // closed meanwhile
+    // A file git reports as deleted opens as its last committed version, read-only (d.gone).
+    const ghost = !r.ok && r.missing ? exDeleted(p) : null;
+    if (ghost) {
+      d.gone = true;
+      r = await window.stage.git.fileAt(X.git.repo, { rev: 'HEAD', path: ghost.files[0].path });
+      if (E.docs.get(k) !== d) return d;
+    }
     if (!r.ok) { d.kind = 'error'; d.error = r.error; d.missing = !!r.missing; }
     else {
-      d.mtimeMs = r.mtimeMs;
+      d.mtimeMs = r.mtimeMs || 0;
       d.size = r.size;
       if (r.image) { d.kind = 'image'; d.dataUrl = r.dataUrl; } else if (r.binary) d.kind = 'binary'; else if (r.tooLarge) d.kind = 'large';
       else {
         d.kind = 'text';
         d.bom = !!r.bom;
-        d.eol = r.eol;
+        d.eol = d.gone ? (r.text.includes('\r\n') ? '\r\n' : '\n') : r.eol;
         try { await ensureMonaco(); } catch (e) { d.kind = 'error'; d.error = `The editor could not load: ${e.message}`; }
         if (E.docs.get(k) !== d) return d;
         if (d.kind === 'text') makeModel(d, r.text);
@@ -6085,7 +6164,7 @@
   // file changed on disk meanwhile; the notice then offers Reload or Overwrite.
   async function saveDoc(p, opts = {}) {
     const d = E.docs.get(exKey(p));
-    if (!d || d.kind !== 'text' || !d.model || d.saving) return false;
+    if (!d || d.kind !== 'text' || !d.model || d.saving || d.gone) return false;
     d.saving = true;
     const ver = d.model.getAlternativeVersionId();
     const r = await window.stage.explorer.write({ path: d.path, text: d.model.getValue(), mtimeMs: d.missing ? null : d.mtimeMs, bom: d.bom, force: !!opts.force });
@@ -6138,6 +6217,7 @@
     if (d.loading) return;
     const r = await window.stage.explorer.stat(d.path);
     if (E.docs.get(d.key) !== d) return;
+    if (d.gone) { if (r.ok) { disposeDoc(d.path); loadDoc(d.path); } return; } // the file is back
     if (!r.ok) { if (r.missing && !d.missing) { d.missing = true; renderShell(); } return; }
     if (Math.abs(r.mtimeMs - d.mtimeMs) < 1 && r.size === d.size) { if (d.missing) { d.missing = false; renderShell(); } return; }
     if (d.kind !== 'text' || !d.dirty) reloadDoc(d);
@@ -6245,7 +6325,7 @@
   // Accepts one side for the block starting at line, or for every block when line is omitted. One undo
   // step; the file is not saved, as in VS Code.
   function mergeAccept(d, side, line) {
-    if (!d.model) return;
+    if (!d.model || d.gone) return;
     const blocks = MergeConflicts.parseConflicts(d.model.getLinesContent()).filter((b) => line == null || b.start === line);
     if (!blocks.length) return;
     d.model.pushStackElement();
@@ -6373,6 +6453,7 @@
     if (ed.getModel() !== d.model) {
       for (const o of E.docs.values()) if (o.model && o.model === ed.getModel()) o.view = ed.saveViewState();
       ed.setModel(d.model);
+      ed.updateOptions({ readOnly: !!d.gone });
       if (d.view) ed.restoreViewState(d.view);
       edUndoSync();
     }
@@ -6395,8 +6476,8 @@
   }
   function viewFor(d) {
     const name = baseName(d.path);
-    const open = hasVs() ? el('button', { class: 'btn sm', onclick: () => openVsPath(d.path) }, 'Open in VS Code') : null;
-    const reveal = el('button', { class: 'btn sm', onclick: () => window.stage.explorer.reveal(d.path) }, 'Reveal in File Explorer');
+    const open = hasVs() && !d.gone ? el('button', { class: 'btn sm', onclick: () => openVsPath(d.path) }, 'Open in VS Code') : null;
+    const reveal = d.gone ? null : el('button', { class: 'btn sm', onclick: () => window.stage.explorer.reveal(d.path) }, 'Reveal in File Explorer');
     if (d.kind === 'image') return el('div', { class: 'ed-img' }, el('img', { src: d.dataUrl, alt: name }), el('div', { class: 'small muted', text: `${name} · ${fmtBytes(d.size)}` }));
     const why = d.kind === 'binary' ? 'This file is binary, so it cannot be edited here.'
       : d.kind === 'large' ? `This file is ${fmtBytes(d.size)}, larger than the editor opens here.`
@@ -6408,10 +6489,11 @@
     // Merge: blocks left, or none left in a file git still lists as conflicted (or, with no git badges,
     // that had markers here).
     const gitC = !!(X.root && X.git.files[exRel(d.path)] === 'C');
+    const ghost = d.gone ? exDeleted(d.path) : null; // null once the deletion is committed
     const merge = d.kind === 'text' && !!d.model && (nMerge > 0 || gitC || (!!d.mergeSeen && !X.git.repo));
-    const kind = d.conflict ? 'conflict' : d.missing ? 'missing' : d.saveError ? 'error' : merge ? 'merge' : null;
+    const kind = d.gone ? 'gone' : d.conflict ? 'conflict' : d.missing ? 'missing' : d.saveError ? 'error' : merge ? 'merge' : null;
     const comparing = !!(E.compare && E.compare.key === d.key);
-    const sig = kind ? `${kind}|${d.path}|${d.saveError || ''}|${comparing}|${nMerge}|${!!d.dirty}|${E.compare ? E.compare.mode || '' : ''}` : '';
+    const sig = kind ? `${kind}|${d.path}|${d.saveError || ''}|${comparing}|${nMerge}|${!!d.dirty}|${E.compare ? E.compare.mode || '' : ''}|${!!ghost}` : '';
     if (box.dataset.sig === sig) { if (box.hidden !== !kind) box.hidden = !kind; return; }
     box.dataset.sig = sig;
     box.hidden = !kind;
@@ -6420,7 +6502,9 @@
     toggle(box, 'merge', kind === 'merge');
     const btn = (label, fn, cls) => el('button', { class: `btn sm${cls ? ` ${cls}` : ''}`, onclick: fn }, label);
     // Compare leads; Overwrite is secondary, since it throws away what changed on disk.
-    if (kind === 'conflict') box.replaceChildren(el('span', { class: 'grow', text: comparing && !E.compare.mode ? 'Comparing: on disk (left) with your unsaved changes (right).' : 'This file changed on disk since you opened it.' }),
+    if (kind === 'gone') box.replaceChildren(el('span', { class: 'grow', text: 'Deleted. This is the last committed version, read-only.' }),
+      ...(ghost ? [btn('Restore File', () => { const g = exDeleted(d.path); if (g) exRestore(g); }, 'primary')] : []), btn('Close', () => closeFileTab(d.path, { force: true })));
+    else if (kind === 'conflict') box.replaceChildren(el('span', { class: 'grow', text: comparing && !E.compare.mode ? 'Comparing: on disk (left) with your unsaved changes (right).' : 'This file changed on disk since you opened it.' }),
       comparing && !E.compare.mode ? btn('Close Compare', () => { closeCompare(d.key); renderShell(); }, 'primary') : btn('Compare', () => openCompare(d), 'primary'),
       btn('Reload from disk', () => reloadDoc(d)), btn('Overwrite', () => saveDoc(d.path, { force: true })));
     else if (kind === 'merge') {
@@ -7815,8 +7899,10 @@
     flutter: { state: onFlutterState, output: appendLog, tabs: () => [...F.tabs.keys()], close: flutterTabClose, pick: flutterPickFolder, selected: () => (F.ui ? F.ui.k : null), log: () => { if (FL_DOM.raf) { cancelAnimationFrame(FL_DOM.raf); flushLog(); } return F.ui ? F.ui.log.textContent : ''; } },
     explorer: {
       root: () => X.root, expand: (p) => exToggle(p, true), reveal: exReveal, menu: (p) => exMenuAt(p), beginRename: (p) => exBeginRenameAt(p), beginCreate: (p, dir) => exBeginCreate(p, !!dir),
-      rows: () => exRows().filter((r) => !r.edit).map((r) => ({ name: r.name, depth: r.depth, dir: r.dir, git: r.git })),
+      rows: () => exRows().filter((r) => !r.edit).map((r) => ({ name: r.name, depth: r.depth, dir: r.dir, git: r.git, ghost: !!r.ghost })),
       git: () => ({ repo: X.git.repo, files: Object.keys(X.git.files).length, dirs: Object.keys(X.git.dirs).length }),
+      // Restores the ghost at p (a deleted file, or a deleted folder); resolves true when it came back.
+      restore: (p) => { const g = exGhost(p); return g ? exRestore(g) : Promise.resolve(false); },
       // Undo / Redo of the tree's own changes: undo() / redo() resolve true when the step applied.
       undo: () => exStep('undo'), redo: () => exStep('redo'),
       history: () => ({ ...X.hist.sizes(), nextUndo: ExHistory.describe(X.hist.nextUndo()), nextRedo: ExHistory.describe(X.hist.nextRedo()), buttons: { undo: !$('#exUndo').disabled, redo: !$('#exRedo').disabled } }),
@@ -7845,7 +7931,7 @@
     compare: () => { const d = S.ui && S.ui.file ? E.docs.get(exKey(S.ui.file)) : null; return d ? openCompare(d) : null; },
     comparing: () => (E.compare ? { key: E.compare.key, mode: E.compare.mode || null, shown: !$('#edDiffHost').hidden, original: E.compare.original.getValue(), modified: E.compare.modified ? E.compare.modified.getValue() : null } : null),
     cursor: () => { if (!E.editor) return null; const s = E.editor.getSelection(); return s && { line: s.startLineNumber, col: s.startColumn, endLine: s.endLineNumber, endCol: s.endColumn, text: E.editor.getModel() ? E.editor.getModel().getValueInRange(s) : '' }; },
-    editor: () => ({ loaded: !!E.monaco, file: S.ui && S.ui.file, docs: [...E.docs.values()].map((d) => ({ path: d.path, kind: d.kind, dirty: d.dirty, eol: d.eol, conflict: d.conflict, missing: d.missing })) }),
+    editor: () => ({ loaded: !!E.monaco, file: S.ui && S.ui.file, docs: [...E.docs.values()].map((d) => ({ path: d.path, kind: d.kind, dirty: d.dirty, eol: d.eol, conflict: d.conflict, missing: d.missing, gone: !!d.gone })) }),
     type: (text) => { if (E.editor) E.editor.trigger('dt', 'type', { text }); },
     // The breadcrumb Undo / Redo pair: shown, and which side can be pressed.
     editorUndo: () => { const b = E.undoBox; return b ? { shown: !b.hidden, undo: !b.children[0].disabled, redo: !b.children[1].disabled } : null; },

@@ -435,16 +435,22 @@ impl Explorer {
     // ───── Git status ────────────────────────────────────────────────────
     /// The tree's badges come from Git.statusMap (dt-git): files: rel (posix, lower-case) ->
     /// letter; dirs: the same for folders, where I is an ignored folder and any other letter is
-    /// inherited from its children. Off in settings, or no repository: empty maps and a reason.
+    /// inherited from its children. deleted: the files for the tree's ghost rows, without the names
+    /// the tree hides (exclude). Off in settings, or no repository: empty maps and a reason.
     pub async fn git_status(&self, root: &Value) -> Value {
         let path = match self.validate(root) {
             Ok(p) => p,
             Err(e) => return e,
         };
-        if !self.cfg().git_decorations {
+        let cfg = self.cfg();
+        if !cfg.git_decorations {
             return json!({ "ok": true, "repo": null, "files": {}, "dirs": {}, "reason": "off" });
         }
-        self.git.status_map(&path).await
+        let mut r = self.git.status_map(&path).await;
+        if let Some(list) = r.get_mut("deleted").and_then(Value::as_array_mut) {
+            list.retain(|d| !node::str_or_empty(field(d, "rel")).split('/').any(|n| cfg.exclude.contains(&n.to_lowercase())));
+        }
+        r
     }
     // ─────────────────────────────────────────────────────────
 
@@ -752,6 +758,27 @@ mod tests {
         on.store(false, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(x.git_status(&json!("proj")).await, json!({ "ok": true, "repo": null, "files": {}, "dirs": {}, "reason": "off" }));
         assert_eq!(git.0.lock().unwrap().len(), 1);
+    }
+
+    /// The ghost rows leave out what the tree hides: an excluded name, or anything under an excluded folder.
+    #[tokio::test]
+    async fn git_status_leaves_excluded_names_out_of_deleted() {
+        struct Deleted;
+        impl GitPort for Deleted {
+            fn status_map<'a>(&'a self, _: &'a str) -> BoxFut<'a, Value> {
+                let d = |rel: &str| json!({ "rel": rel, "path": rel, "staged": false });
+                let list = json!([d("src/a.txt"), d("Thumbs.db"), d("src/THUMBS.DB"), d("Vendor/x/b.txt"), d("vendors/c.txt")]);
+                Box::pin(async move { json!({ "ok": true, "repo": "R", "files": {}, "dirs": {}, "deleted": list }) })
+            }
+            fn run<'a>(&'a self, _: &'a str, _: &'a [&'a str]) -> BoxFut<'a, GitRun> {
+                Box::pin(async { GitRun { code: 1, ..Default::default() } })
+            }
+        }
+        let cfg = json!({ "explorer": { "exclude": ["Thumbs.db", "vendor"] } });
+        let x = Explorer::new(Arc::new(move || cfg.clone()), fixed("/r".into()), Arc::new(Deleted), Arc::new(NoShell));
+        let r = x.git_status(&json!("proj")).await;
+        let rels: Vec<&str> = r["deleted"].as_array().unwrap().iter().map(|d| d["rel"].as_str().unwrap()).collect();
+        assert_eq!(rels, ["src/a.txt", "vendors/c.txt"]);
     }
 
     /// Explorer.within guards every path the page names, and the GitHub window's "open this conflicted

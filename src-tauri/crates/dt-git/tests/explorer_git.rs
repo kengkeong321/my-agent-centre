@@ -157,6 +157,78 @@ async fn status_map_on_a_scratch_repository() {
     assert!(!exists(&dir, ".git/index.lock"));
 }
 
+/// The files behind the Explorer's ghost rows: deleted, still in HEAD, spelled as git spells them.
+#[tokio::test]
+async fn status_map_lists_the_deleted_files_head_still_has() {
+    if !has_git() {
+        return;
+    }
+    let t = Tmp::new("dt-xgit-");
+    let dir = t.path().to_string();
+    let sh = |a: &[&str]| support::sh(&dir, a);
+    let w = |n: &str, t: &str| write(&dir, n, t);
+    let rm = |n: &str| std::fs::remove_file(npath::join(&dir, n)).unwrap();
+    sh(&["init", "-q"]);
+    sh(&["config", "user.name", "Test"]);
+    sh(&["config", "user.email", "t@example.com"]);
+    sh(&["config", "commit.gpgsign", "false"]);
+    sh(&["config", "core.autocrlf", "false"]);
+    for n in ["Keep.txt", "Staged Gone.txt", "Src/Deep/Gone.txt", "Src/Edited.txt", "Src/stays.txt", "moved from.txt"] {
+        w(n, &format!("the text of {n}, long enough for git to see a rename\n"));
+    }
+    sh(&["add", "-A"]);
+    sh(&["commit", "-qm", "base"]);
+    assert_eq!(git().status_map(&dir).await["deleted"], json!([]));
+
+    sh(&["rm", "-q", "Staged Gone.txt"]); // deleted, staged
+    std::fs::remove_dir_all(npath::join(&dir, "Src\\Deep")).unwrap(); // deleted with its folder, unstaged
+    w("Src/Edited.txt", "staged edit\n");
+    sh(&["add", "Src/Edited.txt"]);
+    rm("Src\\Edited.txt"); // staged edits, then deleted
+    w("never committed.txt", "x\n");
+    sh(&["add", "never committed.txt"]);
+    rm("never committed.txt"); // AD: not in HEAD
+    w("plain.txt", "x\n");
+    rm("plain.txt"); // never tracked
+    std::fs::rename(npath::join(&dir, "moved from.txt"), npath::join(&dir, "moved to.txt")).unwrap();
+    let row = |rel: &str, path: &str, staged: bool| json!({ "rel": rel, "path": path, "staged": staged });
+    let sorted = |v: &Value| {
+        let mut l = v.as_array().unwrap().clone();
+        l.sort_by_key(|d| s(d, "rel"));
+        Value::Array(l)
+    };
+    let r = git().status_map(&dir).await;
+    assert_eq!(
+        sorted(&r["deleted"]),
+        json!([
+            row("Src/Deep/Gone.txt", "Src/Deep/Gone.txt", false),
+            row("Src/Edited.txt", "Src/Edited.txt", true),
+            row("Staged Gone.txt", "Staged Gone.txt", false),
+            row("moved from.txt", "moved from.txt", false), // a rename git has not been told about
+        ])
+    );
+    assert_eq!(r["files"]["never committed.txt"], "D"); // the badge map is unchanged
+
+    // Inside the repository: rel is from the folder, path from the repository's top.
+    let sub = git().status_map(&npath::join(&dir, "Src")).await;
+    assert_eq!(sorted(&sub["deleted"]), json!([row("Deep/Gone.txt", "Src/Deep/Gone.txt", false), row("Edited.txt", "Src/Edited.txt", true)]));
+
+    // Staged, the rename is one R entry and its old name is no longer deleted.
+    sh(&["add", "moved from.txt", "moved to.txt"]);
+    let r = git().status_map(&dir).await;
+    assert!(!r["deleted"].as_array().unwrap().iter().any(|d| d["rel"] == "moved from.txt"));
+    assert_eq!(r["files"]["moved to.txt"], "R");
+
+    // What Restore sends: discard brings each one back as HEAD has it, staged edits or not.
+    let list: Vec<Value> = r["deleted"].as_array().unwrap().iter().map(|d| json!({ "path": d["path"], "status": "D" })).collect();
+    assert_eq!(list.len(), 3);
+    let back = git().discard(&json!(dir), &json!(list)).await;
+    assert_eq!(back["ok"], true, "{back}");
+    assert!(exists(&dir, "Src/Deep/Gone.txt") && exists(&dir, "Staged Gone.txt"));
+    assert_eq!(std::fs::read_to_string(npath::join(&dir, "Src\\Edited.txt")).unwrap(), "the text of Src/Edited.txt, long enough for git to see a rename\n");
+    assert_eq!(git().status_map(&dir).await["deleted"], json!([]));
+}
+
 #[tokio::test]
 async fn status_map_names_a_detached_head() {
     if !has_git() {

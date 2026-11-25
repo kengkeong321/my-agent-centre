@@ -1160,7 +1160,10 @@ body.github-window .editor { grid-column: 1 / -1; }
 .ex-row.g-M .ex-name, .ex-row.g-M .ex-badge, .ex-row.g-R .ex-name, .ex-row.g-R .ex-badge { color: var(--git-modified); }
 .ex-row.g-U .ex-name, .ex-row.g-U .ex-badge, .ex-row.g-A .ex-name, .ex-row.g-A .ex-badge { color: var(--git-added); }
 .ex-row.g-D .ex-name, .ex-row.g-D .ex-badge { color: var(--git-deleted); }
-.ex-row.g-D:not(.dir) .ex-name { text-decoration: line-through; }
+.ex-row.g-D:not(.dir) .ex-name, .ex-row.ghost .ex-name { text-decoration: line-through; }
+/* A ghost: deleted on disk, still in the last commit. */
+.ex-row.ghost .ex-name, .ex-row.ghost .ex-ic, .ex-row.ghost .ex-chev { opacity: .7; }
+.ex-row.ghost.sel .ex-name { opacity: 1; color: color-mix(in srgb, var(--git-deleted) 60%, var(--text)); }
 .ex-row.g-C .ex-name, .ex-row.g-C .ex-badge { color: var(--git-conflict); }
 .ex-row.g-I .ex-name { color: var(--git-ignored); }
 .ex-row.g-I .ex-ic { opacity: .55; }

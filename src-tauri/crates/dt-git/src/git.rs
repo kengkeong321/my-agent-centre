@@ -1462,7 +1462,10 @@ impl Git {
     /// → { ok, repo, files, dirs, branch, detached, oid }: branch / detached / oid are HEAD (the Explorer
     /// header's branch chip; branch is null on a detached HEAD, oid null before the first commit); files maps a path under dir (posix, lower-case) to its letter (badge_of);
     /// dirs the same for folders, where I is an ignored folder and any other letter is the strongest among
-    /// its children (a deleted child counts as M: the folder itself is still on disk). Entries elsewhere in the repository are left out. Not a repository, or no git:
+    /// its children (a deleted child counts as M: the folder itself is still on disk). Entries elsewhere in the repository are left out.
+    /// deleted: the D files HEAD still has, for the tree's ghost rows: [{ rel (under dir, posix, as git spells it),
+    /// path (the same file from the repository's top), staged (edits were staged before the file went, so the index
+    /// holds more than HEAD) }]. A file added and deleted before any commit is not in HEAD and is left out. Not a repository, or no git:
     /// { ok: true, repo: null, files: {}, dirs: {}, reason }. Read-only and outside the write queue;
     /// GIT_OPTIONAL_LOCKS=0 (run) keeps status from rewriting .git/index, which the Explorer's watcher
     /// would otherwise see as a change and ask for another status: a loop.
@@ -1483,12 +1486,17 @@ impl Git {
         }
         let mut files = Map::new();
         let mut dirs = Map::new();
+        let mut deleted = Vec::new();
         let parsed = parse_status_v2(&st.stdout);
         for f in parsed.files {
             let Some(code) = badge_of(&format!("{}{}", f.x, f.y)) else { continue };
-            let rel = npath::posix(&npath::relative(&base, &npath::resolve2(&repo, &f.path))).to_lowercase();
+            let shown = npath::posix(&npath::relative(&base, &npath::resolve2(&repo, &f.path)));
+            let rel = shown.to_lowercase();
             if rel.starts_with("../") || rel == ".." || npath::is_absolute(&rel) {
                 continue; // elsewhere in the repo
+            }
+            if code == "D" && f.x != "A" && f.x != "C" {
+                deleted.push(json!({ "rel": shown, "path": f.path, "staged": f.x == "M" || f.x == "T" }));
             }
             let is_dir = f.path.ends_with('/');
             let key = if is_dir { rel.strip_suffix('/').unwrap_or(&rel).to_string() } else { rel.clone() };
@@ -1515,7 +1523,7 @@ impl Git {
             }
         }
         json!({
-            "ok": true, "repo": repo, "files": files, "dirs": dirs,
+            "ok": true, "repo": repo, "files": files, "dirs": dirs, "deleted": deleted,
             "branch": parsed.branch, "detached": parsed.detached, "oid": parsed.oid,
         })
     }
