@@ -846,18 +846,26 @@ impl Inner {
             _ => None,
         };
         let Some(q) = q else { return self.lists_from(cwd, &rt, k).await };
-        let (models, commands) = with_timeout(async { tokio::try_join!(q.supported_models(), q.supported_commands()) }, LIST_TIMEOUT_MS, "the model and command lists").await?;
+        let (models, commands) = match with_timeout(async { tokio::try_join!(q.supported_models(), q.supported_commands()) }, LIST_TIMEOUT_MS, "the model and command lists").await {
+            Ok(r) => r,
+            // The chat or spare closed before its handshake answered (another folder's prewarm replaced
+            // the spare, or the live chat was closed): a throwaway process in the folder answers instead.
+            Err(e) if e == crate::claude_stream::CLOSED => return self.lists_from(cwd, &rt, k).await,
+            Err(e) => return Err(e),
+        };
         self.store_catalog(Some(&rt), cwd.unwrap_or(""), Some(models.clone()), &commands, false);
         Ok(json!({ "models": models, "commands": commands, "defaults": defaults(cwd) }))
     }
 
-    /// No usable folder: a throwaway process in the home folder answers, as before.
+    /// A throwaway process answers: in the folder when it exists, else in the home folder. Used when no
+    /// live chat or spare can answer, or when one closed before answering.
     async fn lists_from(self: &Arc<Self>, cwd: Option<&str>, rt: &Runtime, k: String) -> Result<Value, String> {
+        let dir = cwd.filter(|c| !c.is_empty() && Path::new(c).exists()).map(PathBuf::from).unwrap_or_else(dirs::home);
         let (input, rx) = Input::new();
         let q = Query::spawn(
             rx,
             QueryOptions {
-                cwd: dirs::home(),
+                cwd: dir,
                 env: Some(self.env()),
                 path_to_claude_code_executable: rt.path.clone(),
                 setting_sources: Some(vec!["user".into(), "project".into(), "local".into()]),

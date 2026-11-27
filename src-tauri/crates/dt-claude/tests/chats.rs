@@ -256,3 +256,21 @@ async fn an_update_pause_closes_idle_chats_and_starts_no_new_process() {
     let l = t.chats.call("chat:lists", &[Value::Null], "main").await.unwrap();
     assert_eq!(l["ok"], true, "{l}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_for_two_folders_at_once_both_answer() {
+    // Folder B's prewarm replaces folder A's spare while A still waits for its handshake. A used to
+    // fail with "Query closed before response received"; now a throwaway process in A answers.
+    let work = tempfile::tempdir().unwrap();
+    let fixture = work.path().join("fixture.jsonl");
+    derived(&["initialize"], &fixture);
+    let t = T::new(&fixture);
+    let (a, b) = (work.path().join("a"), work.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let (a, b) = (a.display().to_string(), b.display().to_string());
+    let (la, lb) = tokio::join!(t.chats.lists(Some(&a)), t.chats.lists(Some(&b)));
+    let (la, lb) = (la.expect("folder a"), lb.expect("folder b"));
+    assert_eq!(la["models"].as_array().unwrap().len(), 6);
+    assert_eq!(lb["models"].as_array().unwrap().len(), 6);
+}
