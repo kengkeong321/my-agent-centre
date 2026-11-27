@@ -12,6 +12,9 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 
 pub const AGENTS: &str = "agents";
 pub const GITHUB: &str = "github";
+/// The GitHub window's own AppUserModelID: Windows groups taskbar buttons by this id, so the GitHub
+/// window gets a button of its own instead of stacking under Dev Tool (bundle id com.bantu2u.dev-tool).
+const GITHUB_AUMID: &str = "com.bantu2u.dev-tool.github";
 
 type Validate = Arc<dyn Fn(&str) -> Value + Send + Sync>;
 type WithinReal = Arc<dyn Fn(&str, &str) -> Value + Send + Sync>;
@@ -401,7 +404,9 @@ impl Windows {
                 }
                 tauri::webview::NewWindowResponse::Deny
             });
-        if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
+        // The GitHub window has its own taskbar button (set_taskbar_id below), drawn with this icon.
+        let icon_bytes: &[u8] = if label == GITHUB { include_bytes!("../icons/github-window.png") } else { include_bytes!("../icons/icon.png") };
+        if let Ok(icon) = tauri::image::Image::from_bytes(icon_bytes) {
             builder = builder.icon(icon)?;
         }
         if let (Some(x), Some(y)) = (b.x, b.y) {
@@ -410,6 +415,10 @@ impl Windows {
             builder = builder.center();
         }
         let w = builder.build()?;
+        if label == GITHUB {
+            // Before the first show(), so its very first taskbar button is already the separate one.
+            set_taskbar_id(&w, Some(GITHUB_AUMID));
+        }
         if let Some((x, y, width, height)) = phys {
             // Position first: crossing to a monitor of another scale resizes the window, then the size wins.
             let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
@@ -477,6 +486,10 @@ impl Windows {
                         }
                     }
                     AGENTS => self.save_bounds(w, false),
+                    GITHUB => {
+                        self.save_bounds(w, true);
+                        set_taskbar_id(w, None);
+                    }
                     _ => self.save_bounds(w, true),
                 }
             }
@@ -796,6 +809,43 @@ fn fill_maximized_gap(w: &WebviewWindow) {
 }
 #[cfg(not(windows))]
 fn fill_maximized_gap(_w: &WebviewWindow) {}
+
+// ───── Taskbar id ────────────────────────────────────────────────────
+// A window's own AppUserModelID splits it into a taskbar button of its own, which shows the window's
+// icon. Some(id) sets it (before the window is first shown); None clears it, which Windows requires
+// before the window is destroyed. On the main thread, like SetWindowSubclass above: from the main
+// thread itself (CloseRequested) run_on_main_thread runs at once, so the clear lands before destroy.
+#[cfg(windows)]
+fn set_taskbar_id(w: &WebviewWindow, id: Option<&'static str>) {
+    let Ok(hwnd) = w.hwnd() else { return };
+    let raw = hwnd.0 as isize;
+    let _ = w.run_on_main_thread(move || unsafe {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+        use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+        use windows::Win32::System::Variant::VT_LPWSTR;
+        use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+        use windows::Win32::UI::Shell::SHStrDupW;
+        let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(HWND(raw as *mut _)) else { return };
+        // The taskbar reads only VT_LPWSTR (PROPVARIANT::from(&str) would be VT_BSTR); an empty
+        // PROPVARIANT (VT_EMPTY) removes the id. Drop frees the copied string (PropVariantClear).
+        let mut value = PROPVARIANT::default();
+        if let Some(id) = id {
+            let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+            let Ok(copy) = SHStrDupW(PCWSTR(wide.as_ptr())) else { return };
+            let inner = &mut *value.Anonymous.Anonymous;
+            inner.vt = VT_LPWSTR;
+            inner.Anonymous.pwszVal = copy;
+        }
+        if store.SetValue(&PKEY_AppUserModel_ID, &value).is_ok() {
+            let _ = store.Commit();
+        }
+    });
+}
+#[cfg(not(windows))]
+fn set_taskbar_id(_w: &WebviewWindow, _id: Option<&'static str>) {}
+// ─────────────────────────────────────────────────────────
 
 #[cfg(windows)]
 const GAP_SUBCLASS_ID: usize = 0x4344_5447;
