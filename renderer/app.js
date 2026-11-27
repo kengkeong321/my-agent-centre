@@ -220,7 +220,7 @@
   function display(s, a, now) { return SessionModel.display(sm(now), s, a); }
 
   // A session marked inactive from its right-click menu draws as idle until newer activity arrives.
-  // Only the drawing changes: composeMode still reads rawStatus, so a busy session is never sent to twice.
+  // Only the drawing changes: composeMode still reads rawStatus, so a busy VS Code session is still handed off.
   function sessionStatus(s, now) { return SessionModel.sessionStatus(sm(now), s); }
   const isMarkedInactive = (s) => SessionModel.isMarkedInactive(store.get('inactiveSessions', {}), s);
   function markInactive(key, on) {
@@ -2264,10 +2264,9 @@
     dirty();
   }
 
-  // How sending behaves for a target: 'app' — this app runs the chat, or the session is idle, so the
-  // message goes through the SDK; 'vscode' — VS Code is busy in it, so the message is handed to VS Code;
-  // 'queue' — a terminal or another app is mid-turn and nothing can reach that process, so the message
-  // waits for the turn to end (send_queue.rs); 'locked' — something is busy in a folderless session.
+  // How sending behaves for a target: 'app' — the message goes through the SDK at once, also when a
+  // terminal or another app is mid-turn (this app resumes the session beside it); 'vscode' — VS Code is
+  // busy in it, so the message is handed to VS Code; 'locked' — something is busy in a folderless session.
   function composeMode(t) { return SessionModel.composeMode(sm(Date.now()), t, !!(t && t.s && liveChat(t))); }
 
   function composerUi() {
@@ -2625,7 +2624,6 @@
     if (held) setText(u.note, `${eng === 'codex' ? 'Codex' : 'Claude'} is waiting for your answer above.`);
     else if (mode === 'vscode') setText(u.note, 'VS Code is working in this session — sending opens it there with your message.');
     else if (noCwd) setText(u.note, 'This session has no folder, so it can’t be continued here.');
-    else if (mode === 'queue') setText(u.note, `${t.s.source === 'cli' ? 'A terminal' : 'Another app'} is working in this session — your message sends when its turn ends.`);
     const ph = mode === 'vscode' ? 'Message for VS Code…' : `Message ${eng === 'codex' ? 'Codex' : 'Claude'}… (Ctrl+L)`;
     if (u.ta.placeholder !== ph) { u.ta.placeholder = ph; u.ta.setAttribute('aria-label', ph); }
     if (u.busy.hidden !== !busy) u.busy.hidden = !busy;
@@ -2634,7 +2632,6 @@
     if (busy && empty) { icon = '■'; label = 'Stop (Esc)'; }
     else if (busy) label = `Send — ${eng === 'codex' ? 'Codex' : 'Claude'} reads it at its next step (Enter)`;
     else if (mode === 'vscode') label = 'Send to VS Code (Enter)';
-    else if (mode === 'queue') label = 'Queue — sends when that turn ends (Enter)';
     setText(u.send, icon);
     u.send.title = label;
     u.send.setAttribute('aria-label', label);
@@ -3622,12 +3619,7 @@
     updateComposer();
     let r;
     let wasBusy = false;
-    // While a session has queued messages a new one joins them, so it never overtakes them.
-    if (mode === 'queue' || (t.sessionId && queuedFor(t.sessionId).length)) {
-      const attachments = files.map(({ path, name: n, type, size }) => ({ path, name: n, type, size }));
-      r = await window.stage.chat.queueAdd({ sessionId: t.sessionId, cwd: t.cwd, prompt: text, attachments, ...chatOpts() });
-      if (r && r.ok) r.queued = true;
-    } else if (mode === 'vscode') {
+    if (mode === 'vscode') {
       setStatus('Opening VS Code…');
       // VS Code's input only takes text, so attachments travel as their paths.
       const paths = files.length ? `\n\nAttached files:\n${files.map((a) => `- ${a.path}`).join('\n')}` : '';
@@ -3648,7 +3640,6 @@
     C.drafts.delete(t.key);
     dropFiles(t.key);
     renderFiles();
-    if (r.queued) { setStatus(''); updateComposer(); return; }
     if (r.handedOff) {
       setStatus('Sent to VS Code — if it is still in the input box there, press Enter.');
       updateComposer();

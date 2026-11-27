@@ -220,17 +220,17 @@
     return ctx.now - a.ts <= (ctx.cfg.ui.staleMinutes || 30) * 60000;
   }
 
-  // How sending behaves for a target ({ key, sessionId, s }): 'app' — this app runs the chat
-  // (hasLiveChat), or the session is idle, so the message goes through the SDK; 'vscode' — VS Code is
-  // busy in it, so the message is handed to VS Code; 'queue' — a terminal or another app is in the middle
-  // of a turn, so the message waits for that turn to end (send_queue.rs); 'locked' — something is
-  // busy in a session with no folder, which can't be continued here.
+  // How sending behaves for a target ({ key, sessionId, s }): 'app' — the message goes through the SDK
+  // at once. That covers a chat this app runs (hasLiveChat), an idle session, and a terminal or another
+  // app in the middle of a turn: this app resumes the session beside it instead of waiting. 'vscode' —
+  // VS Code is busy in it, so the message is handed to VS Code; 'locked' — something is busy in a
+  // session with no folder, which can't be continued here.
   function composeMode(ctx, t, hasLiveChat) {
     if (!t || !t.s || hasLiveChat) return 'app';
     const idle = rawStatus(ctx, t.s) === 'idle' && !pendingFor(ctx.asks, t.sessionId);
     if (!t.s.project) return idle ? 'app' : 'locked';
     if (t.s.source === 'vscode') return idle ? 'app' : 'vscode';
-    return idle && !turnOpen(ctx, t.s) ? 'app' : 'queue';
+    return 'app';
   }
 
   // Folders that sessions ran in, most recently active first, without skipFolder: [{ path, ts, name }].
