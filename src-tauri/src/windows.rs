@@ -15,6 +15,8 @@ pub const GITHUB: &str = "github";
 /// The GitHub window's own AppUserModelID: Windows groups taskbar buttons by this id, so the GitHub
 /// window gets a button of its own instead of stacking under Dev Tool (bundle id com.bantu2u.dev-tool).
 const GITHUB_AUMID: &str = "com.bantu2u.dev-tool.github";
+/// Launch argument of the pinned GitHub button: start (or reach the running app) on the GitHub window only.
+pub const GITHUB_ARG: &str = "--github";
 
 type Validate = Arc<dyn Fn(&str) -> Value + Send + Sync>;
 type WithinReal = Arc<dyn Fn(&str, &str) -> Value + Send + Sync>;
@@ -46,6 +48,9 @@ struct Inner {
     closed: HashSet<String>,
     quitting: bool,
     tray: bool,
+    /// A main window opened this run. A run started on the GitHub window alone (--github) never saves
+    /// the main-window set, so the windows of the last full run still reopen.
+    had_main: bool,
 }
 
 pub struct Windows {
@@ -313,7 +318,7 @@ impl Windows {
     }
     fn write_state(&self) {
         // A screenshot run never overwrites the windows the real app reopens.
-        if crate::devshot::active() {
+        if crate::devshot::active() || !self.inner.lock().unwrap().had_main {
             return;
         }
         if let Some(list) = self.snapshot() {
@@ -417,7 +422,7 @@ impl Windows {
         let w = builder.build()?;
         if label == GITHUB {
             // Before the first show(), so its very first taskbar button is already the separate one.
-            set_taskbar_id(&w, Some(GITHUB_AUMID));
+            set_taskbar_id(&w, github_ident(&self.user_dir));
         }
         if let Some((x, y, width, height)) = phys {
             // Position first: crossing to a monitor of another scale resizes the window, then the size wins.
@@ -558,6 +563,7 @@ impl Windows {
             if primary {
                 i.primary = Some(label.clone());
             }
+            i.had_main = true;
             (primary, label)
         };
         let mut b = self.read_bounds("main", (1440.0, 900.0));
@@ -812,39 +818,83 @@ fn fill_maximized_gap(_w: &WebviewWindow) {}
 
 // ───── Taskbar id ────────────────────────────────────────────────────
 // A window's own AppUserModelID splits it into a taskbar button of its own, which shows the window's
-// icon. Some(id) sets it (before the window is first shown); None clears it, which Windows requires
-// before the window is destroyed. On the main thread, like SetWindowSubclass above: from the main
-// thread itself (CloseRequested) run_on_main_thread runs at once, so the clear lands before destroy.
+// icon. Pinning that button reads the relaunch properties set with it: without them Windows pins the
+// exe (plain icon, "Dev Tool", opens the main window).
+struct TaskbarIdent {
+    id: &'static str,
+    /// Name on the pinned button and its jump list.
+    name: &'static str,
+    /// What a click on the pinned button runs: the exe plus the window's launch argument.
+    command: String,
+    /// The pinned button's icon, "path.ico,0". The icon file must outlive the window (the pin keeps it).
+    icon: String,
+}
+
+/// The GitHub window's taskbar identity. Its icon is written to the user folder, where the pin finds it.
+fn github_ident(user_dir: &std::path::Path) -> Option<TaskbarIdent> {
+    const ICO: &[u8] = include_bytes!("../icons/github-window.ico");
+    let exe = std::env::current_exe().ok()?;
+    let ico = user_dir.join("github-window.ico");
+    if std::fs::read(&ico).ok().as_deref() != Some(ICO) {
+        if let Err(e) = std::fs::write(&ico, ICO) {
+            eprintln!("windows: writing {} failed: {e}", ico.display());
+            return None;
+        }
+    }
+    Some(TaskbarIdent {
+        id: GITHUB_AUMID,
+        name: "GitHub \u{00b7} Dev Tool",
+        command: format!("\"{}\" {GITHUB_ARG}", exe.display()),
+        icon: format!("{},0", ico.display()),
+    })
+}
+
+// Some(ident) sets the id and its relaunch properties (before the window is first shown); None clears
+// them, which Windows requires before the window is destroyed. On the main thread, like
+// SetWindowSubclass above: from the main thread itself (CloseRequested) run_on_main_thread runs at once,
+// so the clear lands before destroy.
 #[cfg(windows)]
-fn set_taskbar_id(w: &WebviewWindow, id: Option<&'static str>) {
+fn set_taskbar_id(w: &WebviewWindow, ident: Option<TaskbarIdent>) {
     let Ok(hwnd) = w.hwnd() else { return };
     let raw = hwnd.0 as isize;
     let _ = w.run_on_main_thread(move || unsafe {
         use windows::core::PCWSTR;
         use windows::Win32::Foundation::HWND;
-        use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+        use windows::Win32::Storage::EnhancedStorage::{
+            PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand, PKEY_AppUserModel_RelaunchDisplayNameResource,
+            PKEY_AppUserModel_RelaunchIconResource,
+        };
         use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
         use windows::Win32::System::Variant::VT_LPWSTR;
         use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
         use windows::Win32::UI::Shell::SHStrDupW;
         let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(HWND(raw as *mut _)) else { return };
         // The taskbar reads only VT_LPWSTR (PROPVARIANT::from(&str) would be VT_BSTR); an empty
-        // PROPVARIANT (VT_EMPTY) removes the id. Drop frees the copied string (PropVariantClear).
-        let mut value = PROPVARIANT::default();
-        if let Some(id) = id {
-            let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
-            let Ok(copy) = SHStrDupW(PCWSTR(wide.as_ptr())) else { return };
-            let inner = &mut *value.Anonymous.Anonymous;
-            inner.vt = VT_LPWSTR;
-            inner.Anonymous.pwszVal = copy;
-        }
-        if store.SetValue(&PKEY_AppUserModel_ID, &value).is_ok() {
+        // PROPVARIANT (VT_EMPTY) removes a value. Drop frees the copied string (PropVariantClear).
+        let text = |s: Option<&str>| -> PROPVARIANT {
+            let mut value = PROPVARIANT::default();
+            if let Some(s) = s {
+                let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+                if let Ok(copy) = SHStrDupW(PCWSTR(wide.as_ptr())) {
+                    let inner = &mut *value.Anonymous.Anonymous;
+                    inner.vt = VT_LPWSTR;
+                    inner.Anonymous.pwszVal = copy;
+                }
+            }
+            value
+        };
+        let i = ident.as_ref();
+        // The relaunch properties go in before the id, so the button never exists without them.
+        let _ = store.SetValue(&PKEY_AppUserModel_RelaunchCommand, &text(i.map(|i| i.command.as_str())));
+        let _ = store.SetValue(&PKEY_AppUserModel_RelaunchDisplayNameResource, &text(i.map(|i| i.name)));
+        let _ = store.SetValue(&PKEY_AppUserModel_RelaunchIconResource, &text(i.map(|i| i.icon.as_str())));
+        if store.SetValue(&PKEY_AppUserModel_ID, &text(i.map(|i| i.id))).is_ok() {
             let _ = store.Commit();
         }
     });
 }
 #[cfg(not(windows))]
-fn set_taskbar_id(_w: &WebviewWindow, _id: Option<&'static str>) {}
+fn set_taskbar_id(_w: &WebviewWindow, _ident: Option<TaskbarIdent>) {}
 // ─────────────────────────────────────────────────────────
 
 #[cfg(windows)]

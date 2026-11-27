@@ -36,10 +36,11 @@ fn main() {
         }
     }
     tauri::Builder::default()
-        // A second launch brings the main window up (or opens one when only Agents / GitHub is open).
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        // A second launch brings the main window up (or opens one when only Agents / GitHub is open);
+        // the pinned GitHub button's launch (--github) brings up the GitHub window.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(a) = app.try_state::<std::sync::Arc<app::App>>() {
-                a.second_instance();
+                a.second_instance(&args);
             }
         }))
         .plugin(tauri_plugin_dialog::init())

@@ -330,8 +330,12 @@ impl App {
         }
 
         // whenReady: reopen the main windows open last run (windows-state.json), else one on its own.
-        // A screenshot run always starts from one plain window.
-        if crate::devshot::active() || !windows.restore_mains() {
+        // A screenshot run always starts from one plain window. The pinned GitHub button (--github)
+        // starts on the GitHub window alone.
+        let github_only = std::env::args().any(|a| a == crate::windows::GITHUB_ARG);
+        if github_only {
+            windows.open_github(None);
+        } else if crate::devshot::active() || !windows.restore_mains() {
             windows.create_main(None, false, None, None)?;
         }
         if std::env::var("DT_WINDOW").as_deref() == Ok("github") {
@@ -501,11 +505,19 @@ impl App {
     }
 
 
-    pub fn second_instance(&self) {
+    /// A second launch: the pinned GitHub button (--github) brings up the GitHub window; anything else
+    /// the main window, reopening the saved ones when none is open (a run started on GitHub alone).
+    pub fn second_instance(&self, args: &[String]) {
+        if args.iter().any(|a| a == crate::windows::GITHUB_ARG) {
+            self.windows.open_github(None);
+            return;
+        }
         match self.windows.primary() {
             Some(w) => Windows::bring_up(&w),
             None => {
-                let _ = self.windows.create_main(None, false, None, None);
+                if !self.windows.restore_mains() {
+                    let _ = self.windows.create_main(None, false, None, None);
+                }
             }
         }
     }
