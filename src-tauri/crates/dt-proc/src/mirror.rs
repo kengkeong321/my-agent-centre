@@ -144,9 +144,7 @@ impl Mirror {
 
     /// audio: where the phone's sound plays. 'phone' keeps it on the phone (--no-audio), 'both' plays it on
     /// the phone and the PC (--audio-dup, Android 13+), anything else forwards it to the PC (scrcpy's default).
-    /// rotate: '90', '180' or '270' turns the mirrored picture clockwise (--display-orientation); anything else
-    /// leaves it as the phone shows it. fullscreen: true opens the window fullscreen (-f).
-    pub async fn start(&self, device_id: Option<&Value>, name: Option<&Value>, audio: Option<&Value>, rotate: Option<&Value>, fullscreen: bool) -> Value {
+    pub async fn start(&self, device_id: Option<&Value>, name: Option<&Value>, audio: Option<&Value>) -> Value {
         let id = js::string(device_id);
         if !js::truthy(device_id) || !safe_arg(&id) {
             return json!({ "ok": false, "error": "Pick an Android device first." });
@@ -162,12 +160,6 @@ impl Mirror {
             Some("phone") => args.push("--no-audio".into()),
             Some("both") => args.push("--audio-dup".into()),
             _ => {}
-        }
-        if let Some(deg @ ("90" | "180" | "270")) = rotate.and_then(Value::as_str) {
-            args.push(format!("--display-orientation={deg}"));
-        }
-        if fullscreen {
-            args.push("--fullscreen".into());
         }
         // CREATE_NO_WINDOW drops only the console scrcpy.exe would get; its SDL mirror window still shows.
         let mut cmd = dt_core::proc::command(&exe);
@@ -187,6 +179,10 @@ impl Mirror {
             match cmd.spawn() {
                 Ok(c) => {
                     procs.push(Proc { device_id: id.clone(), serial, pid: c.id() });
+                    // Rotate and fullscreen buttons on the mirror window, once it shows.
+                    if let Some(pid) = c.id() {
+                        crate::mirror_bar::attach(pid);
+                    }
                     c
                 }
                 Err(e) => return json!({ "ok": false, "error": e.to_string() }),
@@ -238,13 +234,13 @@ impl Mirror {
     }
 
     // ───── IPC ────────────────────────────────────────────────────
-    /// mirror:start ({ deviceId, name, audio, rotate, fullscreen }), mirror:stop (deviceId), mirror:running. Not `safe`.
+    /// mirror:start ({ deviceId, name, audio }), mirror:stop (deviceId), mirror:running. Not `safe`.
     pub async fn call(&self, name: &str, args: &[Value], _window: &str) -> CallResult {
         let m = name.strip_prefix("mirror:").unwrap_or(name);
         Ok(match m {
             "start" => {
                 let o = from(args.first(), "deviceId")?;
-                self.start(o.get("deviceId"), o.get("name"), o.get("audio"), o.get("rotate"), js::truthy(o.get("fullscreen"))).await
+                self.start(o.get("deviceId"), o.get("name"), o.get("audio")).await
             }
             "stop" => self.stop(&js::string(args.first())),
             "running" => self.running(),
@@ -293,8 +289,8 @@ mod tests {
     #[tokio::test]
     async fn refusals_and_calls() {
         let m = Mirror::new(Recorder::new());
-        assert_eq!(m.start(None, None, None, None, false).await, json!({ "ok": false, "error": "Pick an Android device first." }));
-        assert_eq!(m.start(Some(&json!("a;b")), None, None, None, false).await["error"], "Pick an Android device first.");
+        assert_eq!(m.start(None, None, None).await, json!({ "ok": false, "error": "Pick an Android device first." }));
+        assert_eq!(m.start(Some(&json!("a;b")), None, None).await["error"], "Pick an Android device first.");
         assert_eq!(m.stop("emulator-5554"), json!({ "ok": false }));
         assert_eq!(m.call("mirror:running", &[], "w").await.unwrap(), json!([]));
         assert_eq!(m.call("mirror:start", &[], "w").await, Err("Cannot read properties of undefined (reading 'deviceId')".into()));

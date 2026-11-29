@@ -4653,41 +4653,23 @@
       const d = device();
       if (!d) return;
       if (F.mirrors.has(d.id)) { window.stage.mirror.stop(d.id); return; }
-      const r = await window.stage.mirror.start(mirrorOpts(d));
+      const r = await window.stage.mirror.start({ deviceId: d.id, name: d.name, audio: u.sound.value });
       if (!r.ok) { setView('run'); appendLog(u.cwd, `\n${r.error}\n`, 'run'); activate('flutter'); }
     });
-    const mirrorOpts = (d) => ({ deviceId: d.id, name: d.name, audio: u.sound.value, rotate: u.rotate.value, fullscreen: u.screen.value === 'full' });
-    // scrcpy cannot switch sound, rotation or fullscreen from outside, so a change while mirroring closes
-    // the mirror and reopens it with the new settings (onMirrorState does the reopen).
-    const mirrorSetting = (sel, key) => () => {
-      store.set(key, sel.value);
+    // Where the mirrored phone's sound plays. scrcpy cannot switch it live, so a change while mirroring
+    // closes the mirror and reopens it with the new setting (onMirrorState does the reopen).
+    u.sound = el('select', { 'aria-label': 'Mirror sound', onchange: () => {
+      store.set('mirrorAudio', u.sound.value);
       const d = device();
       if (!d || !F.mirrors.has(d.id)) return;
-      F.mirrorRestart.set(d.id, mirrorOpts(d));
+      F.mirrorRestart.set(d.id, { name: d.name, audio: u.sound.value });
       window.stage.mirror.stop(d.id);
-    };
-    const mirrorSelect = (label, key, fallback, options) => {
-      const s = el('select', { 'aria-label': label }, ...options.map(([value, title, text]) => el('option', { value, title }, text)));
-      s.onchange = mirrorSetting(s, key);
-      s.value = store.get(key, fallback);
-      if (!s.value) s.value = fallback;
-      return s;
-    };
-    // Where the mirrored phone's sound plays.
-    u.sound = mirrorSelect('Mirror sound', 'mirrorAudio', 'pc', [
-      ['phone', 'Sound stays on the phone', '🔈 Sound: phone'],
-      ['pc', 'Sound plays on this PC only', '🔊 Sound: PC'],
-      ['both', 'Sound plays on the phone and this PC (Android 13+)', '🔊 Sound: both']]);
-    // How the mirrored picture is turned (scrcpy --display-orientation, clockwise).
-    u.rotate = mirrorSelect('Mirror rotation', 'mirrorRotate', '0', [
-      ['0', 'As the phone shows it', '↕ Portrait'],
-      ['270', 'Turned a quarter left', '↔ Landscape left'],
-      ['90', 'Turned a quarter right', '↔ Landscape right'],
-      ['180', 'Turned upside down', '↕ Upside down']]);
-    // Mirror in a window (maximizable) or fullscreen. F11 in the mirror switches it live too.
-    u.screen = mirrorSelect('Mirror screen', 'mirrorScreen', 'window', [
-      ['window', 'Opens in a window you can resize or maximize', '🗗 Window'],
-      ['full', 'Opens fullscreen. F11 leaves fullscreen.', '⛶ Fullscreen']]);
+    } },
+      el('option', { value: 'phone', title: 'Sound stays on the phone' }, '🔈 Sound: phone'),
+      el('option', { value: 'pc', title: 'Sound plays on this PC only' }, '🔊 Sound: PC'),
+      el('option', { value: 'both', title: 'Sound plays on the phone and this PC (Android 13+)' }, '🔊 Sound: both'));
+    u.sound.value = store.get('mirrorAudio', 'pc');
+    if (!u.sound.value) u.sound.value = 'pc';
     u.clean = btn('', 'Clean + pub get', 'flutter clean, then flutter pub get', () => act(() => window.stage.flutter.cleanGet(u.cwd), 'run'));
     u.run = btn('primary', 'Run', 'flutter run on the selected device', () => {
       const d = device();
@@ -4706,7 +4688,7 @@
       el('button', { 'data-v': 'logs', onclick: () => setView('logs') }, 'Device logs'));
     u.pill = el('span', { class: 'pill', 'aria-live': 'polite' });
     u.clear = btn('', 'Clear', 'Clear this output', () => { F.logs.set(logKey(u.k, F.view), ''); u.log.textContent = ''; logDrawn(logKey(u.k, F.view)); });
-    $('#flutterBar').replaceChildren(u.folder, u.proj, u.device, u.refresh, u.mirror, u.sound, u.rotate, u.screen, el('span', { class: 'sep' }), u.clean, u.run,
+    $('#flutterBar').replaceChildren(u.folder, u.proj, u.device, u.refresh, u.mirror, u.sound, el('span', { class: 'sep' }), u.clean, u.run,
       u.reload, u.restart, u.stop, u.logsBtn, u.pill, el('span', { class: 'grow' }), u.views, u.clear);
     u.device.addEventListener('change', updateFlutter);
     F.ui = u;
@@ -4741,10 +4723,8 @@
     setText(u.mirror, mirroring ? 'Stop mirror' : 'Mirror');
     toggle(u.mirror, 'danger', mirroring);
     u.mirror.title = android || mirroring ? (mirroring ? 'Close the mirror window' : 'Show this phone’s screen in a window (scrcpy)') : 'Mirroring works for Android devices only';
-    for (const [s, what] of [[u.sound, 'Where the phone’s sound plays'], [u.rotate, 'How the mirror is turned'], [u.screen, 'Mirror in a window or fullscreen']]) {
-      s.disabled = !android && !mirroring;
-      s.title = mirroring ? `${what}. Changing it reopens the mirror window.` : `${what}. Takes effect on the next Mirror.`;
-    }
+    u.sound.disabled = !android && !mirroring;
+    u.sound.title = mirroring ? 'Where the phone’s sound plays. Changing it reopens the mirror window.' : 'Where the phone’s sound plays while mirroring. Takes effect on the next Mirror.';
     let pill = u.ok ? 'Idle' : 'Cannot run here';
     let cls = '';
     if (running === 'run') { pill = `Running on ${F.runOn.get(u.k) || 'device'}`; cls = 'run'; }
@@ -4885,12 +4865,12 @@
 
   async function onMirrorState({ deviceId, running, error }) {
     if (running) F.mirrors.add(deviceId); else F.mirrors.delete(deviceId);
-    // A Sound, rotation or screen change while mirroring stopped this mirror on purpose: reopen it with the new settings.
+    // A Sound change while mirroring stopped this mirror on purpose: reopen it with the new setting.
     const again = !running && F.mirrorRestart.get(deviceId);
     if (again) {
       F.mirrorRestart.delete(deviceId);
       updateFlutter();
-      const r = await window.stage.mirror.start(again);
+      const r = await window.stage.mirror.start({ deviceId, name: again.name, audio: again.audio });
       if (!r.ok && F.ui) { appendLog(F.ui.cwd, `\n${r.error}\n`, 'run'); setView('run'); activate('flutter'); }
       return;
     }

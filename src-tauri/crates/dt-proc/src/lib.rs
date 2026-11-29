@@ -6,5 +6,6 @@ pub mod terminal;
 pub mod flutter;
 pub mod mcp_live;
 pub mod mirror;
+pub mod mirror_bar;
 pub mod notify;
 pub mod orphans;
