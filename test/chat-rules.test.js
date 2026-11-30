@@ -57,22 +57,10 @@ test('background tasks: a row each until they end or go quiet, and their own cal
   assert.deepEqual([5000, 5101, 11001].map((now) => R.runningChange([agent, cmd], now, limits)), [5101, 11001, Infinity], 'when the next one goes');
   assert.equal(R.runningChange(undefined, 0, limits), Infinity);
 
-  const items = [
-    { role: 'user', id: 'c1' },
-    { role: 'tool', id: 'c1', done: true },
-    { role: 'tool', id: 'c9', done: true, children: [{ role: 'tool', id: 'c2', done: true }] },
-  ];
-  const before = items.map((i) => R.itemSig(i));
-  R.markRunning(items, []);
-  assert.deepEqual(items.map((i) => R.itemSig(i)), before);
-  R.markRunning(items, [agent, cmd]);
-  assert.deepEqual([items[0].bg, items[1].bg, items[2].bg, items[2].children[0].bg], [undefined, true, undefined, true]);
-  assert.equal(R.itemSig(items[0]), before[0]);
-  assert.notEqual(R.itemSig(items[1]), before[1], 'its row redraws as running');
-  assert.notEqual(R.itemSig(items[2]), before[2], 'and the row it is nested under');
+  assert.equal(R.markRunning, undefined, 'the task\'s own call up the chat is not marked running');
 
   const row = R.taskItem(agent);
-  assert.deepEqual([row.id, row.tool, row.desc, row.bg, row.agent, row.last, row.children.length], ['bg:a1', 'bantu-qa', 'Analyze', true, true, 5000, 1]);
+  assert.deepEqual([row.id, row.tool, row.desc, row.bg, row.agent, row.ts, row.last, row.children.length], ['bg:a1', 'bantu-qa', 'Analyze', true, true, agent.ts, 5000, 1]);
   assert.deepEqual([R.taskItem(cmd).tool, R.taskItem(cmd).agent], ['Bash', false]);
 });
 

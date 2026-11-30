@@ -447,6 +447,9 @@ impl Windows {
         let me = Arc::clone(self);
         let wc = w.clone();
         w.on_window_event(move |ev| me.on_event(&wc, ev));
+        if kind_of(label) != AGENTS {
+            fit_restore_size(&w); // maximized before the handler above was attached
+        }
         Ok(w)
     }
 
@@ -456,6 +459,9 @@ impl Windows {
             WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                 self.track_normal(w);
                 self.capture(w);
+                if kind_of(&label) != AGENTS {
+                    fit_restore_size(w);
+                }
             }
             WindowEvent::Focused(true) => {
                 let _ = w.request_user_attention(None);
@@ -795,6 +801,63 @@ fn enable_app_region(w: &WebviewWindow) {
 }
 // ─────────────────────────────────────────────────────────
 
+// ───── Restore size ────────────────────────────────────────────────────
+// Dragging a maximized window by its title bar restores it to its normal size under the cursor (Windows
+// does this, with edge snap). A normal size that fills the monitor (the 1440x900 default on a small
+// screen, or a size saved while the window filled it) looks like no restore at all, so the window cannot
+// be carried to another monitor. While maximized, such a normal size becomes a share of the work area,
+// centred on it; the drag, the restore button and a double-click then all give a visibly smaller window.
+const RESTORE_FILL: f64 = 0.9;
+const RESTORE_SHARE: f64 = 0.8;
+
+/// Rects are (left, top, right, bottom) in physical pixels. `normal` is in workspace coordinates, `work`
+/// is the work area of the monitor the window is maximized on (screen coordinates), and `origin` is the
+/// primary monitor's work-area origin, which is workspace (0, 0). None: the normal size is fine as it is.
+fn restore_rect(normal: (i32, i32, i32, i32), work: (i32, i32, i32, i32), origin: (i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    let (ww, wh) = (work.2 - work.0, work.3 - work.1);
+    let (nw, nh) = (normal.2 - normal.0, normal.3 - normal.1);
+    if ww <= 0 || wh <= 0 || (nw as f64) < ww as f64 * RESTORE_FILL || (nh as f64) < wh as f64 * RESTORE_FILL {
+        return None;
+    }
+    let (w, h) = ((ww as f64 * RESTORE_SHARE).round() as i32, (wh as f64 * RESTORE_SHARE).round() as i32);
+    let left = work.0 + (ww - w) / 2 - origin.0;
+    let top = work.1 + (wh - h) / 2 - origin.1;
+    Some((left, top, left + w, top + h))
+}
+
+#[cfg(windows)]
+fn fit_restore_size(w: &WebviewWindow) {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, IsWindowVisible, IsZoomed, SetWindowPlacement, SW_HIDE, SW_SHOWNA, WINDOWPLACEMENT};
+    let Ok(hwnd) = w.hwnd() else { return };
+    let hwnd = HWND(hwnd.0 as isize as *mut _);
+    unsafe {
+        if !IsZoomed(hwnd).as_bool() {
+            return;
+        }
+        let mut p = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if GetWindowPlacement(hwnd, &mut p).is_err() {
+            return;
+        }
+        let info = |m: HMONITOR| {
+            let mut i = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            GetMonitorInfoW(m, &mut i).as_bool().then_some(i)
+        };
+        let (Some(here), Some(primary)) = (info(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)), info(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY))) else { return };
+        let n = p.rcNormalPosition;
+        let k = here.rcWork;
+        let Some((left, top, right, bottom)) = restore_rect((n.left, n.top, n.right, n.bottom), (k.left, k.top, k.right, k.bottom), (primary.rcWork.left, primary.rcWork.top)) else { return };
+        p.rcNormalPosition = RECT { left, top, right, bottom };
+        // Keeps the window maximized as it is: shown without activating it, or still hidden before its page loads.
+        p.showCmd = if IsWindowVisible(hwnd).as_bool() { SW_SHOWNA.0 as u32 } else { SW_HIDE.0 as u32 };
+        let _ = SetWindowPlacement(hwnd, &p);
+    }
+}
+#[cfg(not(windows))]
+fn fit_restore_size(_w: &WebviewWindow) {}
+// ─────────────────────────────────────────────────────────
+
 // ───── Maximized edge gap ────────────────────────────────────────────────────
 // tao keeps a maximized frameless window 1px short of every edge where an auto-hide taskbar sits, so the
 // taskbar can still slide up. It asks ABM_GETAUTOHIDEBAR, which is not per monitor: with an auto-hide
@@ -961,5 +1024,27 @@ mod tests {
         assert_eq!(query(&[("project", "C:\\a b\\c".into()), ("new", "1".into())]), "project=C%3A%5Ca%20b%5Cc&new=1");
         assert_eq!(kind_of("main-3"), "main");
         assert_eq!(kind_of("github"), "github");
+    }
+
+    #[test]
+    fn a_normal_size_that_fills_the_monitor_shrinks_on_it() {
+        let laptop = (0, 0, 1920, 1032);
+        // Saved while filling the screen: 80% of the work area, centred.
+        assert_eq!(restore_rect((0, 0, 1920, 1080), laptop, (0, 0)), Some((192, 103, 1728, 929)));
+        // The 1440x900 default at 125% is taller than the laptop screen.
+        assert_eq!(restore_rect((60, -46, 1860, 1079), laptop, (0, 0)), Some((192, 103, 1728, 929)));
+        // Maximized on the second monitor: centred there, in workspace coordinates.
+        assert_eq!(restore_rect((1920, 0, 3840, 1080), (1920, 0, 3840, 1080), (0, 0)), Some((2112, 108, 3648, 972)));
+        // A primary taskbar on the left moves workspace (0, 0).
+        assert_eq!(restore_rect((0, 0, 1872, 1080), (48, 0, 1920, 1080), (48, 0)), Some((187, 108, 1685, 972)));
+    }
+
+    #[test]
+    fn a_normal_size_with_room_is_left_alone() {
+        let laptop = (0, 0, 1920, 1032);
+        assert_eq!(restore_rect((200, 100, 1400, 900), laptop, (0, 0)), None);
+        assert_eq!(restore_rect((0, 0, 1920, 600), laptop, (0, 0)), None); // full width, half height
+        assert_eq!(restore_rect((0, 0, 900, 1032), laptop, (0, 0)), None); // snapped half
+        assert_eq!(restore_rect((0, 0, 1920, 1080), (0, 0, 0, 0), (0, 0)), None);
     }
 }

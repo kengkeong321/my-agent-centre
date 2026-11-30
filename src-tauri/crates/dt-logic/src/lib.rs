@@ -3,6 +3,7 @@
 //! process requires. No I/O beyond what the JS does (none). `js` and `jsregex` carry the JavaScript
 //! semantics (UTF-16 lengths, JSON.stringify, RegExp) the outputs depend on.
 pub mod js;
+pub mod line_index;
 pub mod jsregex;
 pub mod classify;
 pub mod interpret;

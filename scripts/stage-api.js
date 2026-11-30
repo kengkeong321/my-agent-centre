@@ -20,7 +20,7 @@ const FORWARDED = {
     'continueOp', 'undoRewrite', 'defaultBranch', 'compare', 'mergePreview', 'squashMerge', 'rebase', 'prPreview',
     'checkoutPR', 'settings', 'saveSettings', 'globalIdentity', 'setGlobalIdentity', 'avatars'],
   explorer: ['list', 'create', 'rename', 'trash', 'restore', 'read', 'stat', 'write', 'gitStatus', 'openVs', 'reveal', 'watch', 'unwatch'],
-  search: ['find', 'cancel', 'replace', 'undo'],
+  search: ['find', 'cancel', 'replace', 'undo', 'suggest', 'suggestDirty'],
   github: ['accounts', 'repos', 'localMap', 'user', 'pulls', 'checks', 'orgs'],
   term: ['create', 'write', 'resize', 'kill'],
   flutter: ['detect', 'devices', 'track', 'cleanGet', 'run', 'input', 'stop', 'logs'],

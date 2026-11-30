@@ -1598,7 +1598,8 @@
     const kids = it.children || [];
     return kids.length ? Math.max(it.ts || 0, lastStepTs(kids[kids.length - 1])) : it.ts || 0;
   };
-  // it.bg: a background task still running, though its call's result came back at launch.
+  // it.bg: a background task's row at the chat's end (ChatRules.taskItem); it runs until the task reports
+  // back. The task's own call up the chat got its result at launch, so it draws finished.
   const isRunning = (it, now) => it.role === 'tool' && (it.bg || (!it.done && it.ts && now - lastStepTs(it) < RUNNING_MAX_MS));
   // The newest call still running under an Agent row, the deepest one when a subagent runs its own.
   function runningStep(kids, now) {
@@ -1623,7 +1624,8 @@
         el('span', { class: 'nm', text: it.tool }),
         el('span', { class: 'dt', text: label, title: it.text && it.text !== label ? it.text : label }),
         stepText ? el('span', { class: 'step', text: stepText, title: stepText }) : null,
-        running ? sinceNode(step ? step.ts : it.agent ? it.last : it.ts) : null),
+        // A background task counts from its launch, not from its current step.
+        running ? sinceNode(it.bg ? it.ts : step ? step.ts : it.agent ? it.last : it.ts) : null),
       input ? el('div', { class: 'io-block' }, el('div', { class: 'lbl', text: 'IN' }), input) : null,
       resultNode(it),
       kids.length ? el('div', { class: 'subs' }, kids.map((k, i) => itemNode(k, `${it.id}/${i}`, now, kids[i + 1]))) : null);
@@ -1680,7 +1682,7 @@
     const c = liveChat(t);
     const bg = t && t.s && S.activity.key === t.s.key ? bgTasks(now) : [];
     const box = w.parentNode;
-    // A task dropped for being quiet too long: its row goes, and its call's own row stops spinning.
+    // A task dropped for being quiet too long: its row goes.
     if (t && t.s && box && box._key === t.s.key && box._bg && box._bg.children.length !== bg.length) { paintBg(box); scheduleActivityReload(); }
     const on = !!(t && t.s) && ((c && c.busy) || bg.length > 0 || sessionStatus(t.s, now) === 'live') && !pendingFor(t.sessionId);
     if (on && w.hidden) setText(w.querySelector('.verb'), `${VERBS[Math.floor(Math.random() * VERBS.length)]}…`);
@@ -1705,7 +1707,6 @@
     S.activity.sql = r.sql || [];
     S.activity.running = r.running || [];
     S.activity.model = r.model || null;
-    ChatRules.markRunning(r.items || [], bgTasks(Date.now()));
     dirty();
 
     const oldBox = S.activity.view && S.activity.view.querySelector('.messages');
@@ -4960,6 +4961,8 @@
     if (!w.ok) { X.error = w.error; X.ver++; dirty(); return; }
     X.root = w.path;
     X.lost = w.lost || null;
+    // Ghost text starts learning the folder now, so it is ready before the first keystroke.
+    if (ghostOn()) window.stage.search.suggest({ root: X.root, path: '', prefix: '' }).catch(() => {});
     X.expanded = new Set(store.get(`explorer.open.${exKey(X.root)}`, []));
     X.nodes.set(exKey(X.root), { path: X.root, name: baseName(X.root), entries: null, loading: false });
     X.ver++;
@@ -5481,6 +5484,7 @@
     if (G.live) ghSchedule(600); // the GitHub tab re-reads its status too
     if (!X.root || normPath(ev.root) !== exKey(X.root)) return;
     if (ev.lost) { X.lost = ev.lost; X.ver++; dirty(); return; }
+    if (ev.all || ev.paths.length) window.stage.search.suggestDirty({ root: X.root, paths: ev.paths, all: !!ev.all }).catch(() => {});
     const rootK = exKey(X.root);
     const stale = new Set();
     if (ev.all) { stale.add(rootK); for (const k of X.expanded) stale.add(k); }
@@ -6010,6 +6014,33 @@
     const ts = m.languages.typescript;
     if (ts) for (const d of [ts.javascriptDefaults, ts.typescriptDefaults]) d.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: true, noSuggestionDiagnostics: true });
     setupMergeLens(m);
+    setupGhostText(m);
+  }
+  // Ghost text: the rest of the line, grey, Tab to take it, Esc to drop it (lib/ghost-text.js). The open
+  // file's own lines first, so unsaved edits count, then the project's files (search:suggest, learned by
+  // the main process). Only editor tabs: the GitHub viewers and files restored from git get none.
+  function ghostOn() { return store.get('ghost.enabled', true); }
+  function ghostOpts() { return { inlineSuggest: { enabled: ghostOn(), mode: 'prefix' } }; }
+  function setupGhostText(m) {
+    m.languages.registerInlineCompletionsProvider('*', {
+      async provideInlineCompletions(model, pos, _ctx, token) {
+        const none = { items: [] };
+        if (!ghostOn()) return none;
+        const d = [...E.docs.values()].find((x) => x.model === model);
+        if (!d || d.gone) return none;
+        const prefix = GhostText.prefixAt(model.getLineContent(pos.lineNumber), pos.column);
+        if (!prefix) return none;
+        let text = GhostText.fromLines(model.getLinesContent(), pos.lineNumber - 1, prefix);
+        if (!text && X.root) {
+          const r = await window.stage.search.suggest({ root: X.root, path: d.path, prefix }).catch(() => null);
+          if (token.isCancellationRequested) return none;
+          text = r && r.ok ? r.text : null;
+        }
+        if (!text) return none;
+        return { items: [{ insertText: text, range: new m.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column) }] };
+      },
+      freeInlineCompletions() {},
+    });
   }
   function ensureEditor() {
     if (E.editor) return E.editor;
@@ -6018,6 +6049,7 @@
       model: null, theme: 'dt', automaticLayout: true, fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace', fontSize: 13, fontLigatures: true,
       minimap: { enabled: true }, renderWhitespace: 'selection', scrollBeyondLastLine: false, smoothScrolling: true, cursorBlinking: 'smooth',
       bracketPairColorization: { enabled: true }, padding: { top: 6 }, mouseWheelZoom: true, roundedSelection: false,
+      ...ghostOpts(),
     });
     // The app's shortcuts (SHORTCUTS), bound again inside Monaco, which owns the keys while it has focus.
     bindShortcuts(E.editor, m);
@@ -6298,6 +6330,7 @@
       minimap: { enabled: false }, scrollBeyondLastLine: false, renderOverviewRuler: true, renderMarginRevertIcon: true,
       hideUnchangedRegions: { enabled: true, contextLineCount: 3, minimumLineCount: 5, revealLineCount: 20 },
     });
+    E.diff.getModifiedEditor().updateOptions(ghostOpts());
     bindShortcuts(E.diff.getModifiedEditor(), m);
     return E.diff;
   }
@@ -7356,6 +7389,13 @@
     const chk = $('#chkFinished');
     chk.checked = !!pref('showFinished');
     chk.onchange = () => { store.set('showFinished', chk.checked); $('#stage').dataset.sig = ''; dirty(); };
+    const ghost = $('#chkGhost');
+    ghost.checked = ghostOn();
+    ghost.onchange = () => {
+      store.set('ghost.enabled', ghost.checked);
+      if (E.editor) E.editor.updateOptions(ghostOpts());
+      if (E.diff) E.diff.getModifiedEditor().updateOptions(ghostOpts());
+    };
     for (const k of NOTIFY_KEYS) {
       const box = $(`#chkNotify-${k}`);
       box.checked = notifyPref(k);

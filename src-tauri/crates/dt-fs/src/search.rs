@@ -10,10 +10,11 @@
 use crate::explorer::{decode_text, Explorer};
 use crate::node::{self, field, truthy};
 use crate::GitPort;
+use dt_logic::line_index::{ext_of, LineIndex};
 use dt_logic::search_query::{self as sq, GlobMatcher};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Over every file: past this the answer says limitHit.
@@ -29,7 +30,10 @@ pub const UNDO_CAP: usize = 64 * 1024 * 1024;
 const SKIP_DIRS: &[&str] = &["node_modules", "bin", "obj", "build", "dist", "out", ".dart_tool", ".gradle", ".idea", ".vs", ".next", ".nuxt", "coverage", "__pycache__", ".venv", "venv", "Pods", "packages"];
 const CASELESS: bool = true; // win32
 
-pub const CHANNELS: &[&str] = &["search:find", "search:cancel", "search:replace", "search:undo"];
+pub const CHANNELS: &[&str] = &["search:find", "search:cancel", "search:replace", "search:undo", "search:suggest", "search:suggestDirty"];
+/// Ghost text: the largest file it learns from, and how many project indexes stay in memory.
+pub const SUGGEST_MAX_BYTES: u64 = 512 * 1024;
+const SUGGEST_ROOTS: usize = 4;
 
 /// A file's text with its BOM noted, or None when it is missing, too large, binary or not UTF-8 — the
 /// same rules as Explorer.read, so Search never offers a file the editor would refuse to open.
@@ -341,11 +345,30 @@ pub struct SearchHub {
     explorer: Arc<Explorer>,
     git: Option<Arc<dyn GitPort>>,
     searches: Mutex<HashMap<String, Arc<Search>>>,
+    /// Ghost-text line indexes, one per project root, shared by every window.
+    roots: Mutex<HashMap<String, Arc<RootIndex>>>,
+    tick: AtomicU64,
+}
+
+#[derive(Default)]
+struct RootIndex {
+    idx: Mutex<LineIndex>,
+    ready: AtomicBool,
+    building: AtomicBool,
+    /// Files changed while a build ran: build once more when it ends.
+    again: AtomicBool,
+    used: AtomicU64,
+}
+
+/// Files the ghost text never learns from: minified code, source maps and lock files.
+fn learnable(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel).to_lowercase();
+    !(name.ends_with(".min.js") || name.ends_with(".map") || name.ends_with(".lock") || name == "package-lock.json")
 }
 
 impl SearchHub {
     pub fn new(explorer: Arc<Explorer>, git: Option<Arc<dyn GitPort>>) -> Self {
-        SearchHub { explorer, git, searches: Mutex::default() }
+        SearchHub { explorer, git, searches: Mutex::default(), roots: Mutex::default(), tick: AtomicU64::new(0) }
     }
 
     pub fn search_for(&self, label: &str) -> Arc<Search> {
@@ -361,8 +384,139 @@ impl SearchHub {
     }
 
     pub async fn call(&self, name: &str, args: &[Value], window: &str) -> dt_core::CallResult {
-        self.search_for(window).call(name, args, window).await
+        let req = || match node::arg(args, 0) {
+            Value::Null => json!({}),
+            v => v,
+        };
+        match name {
+            "search:suggest" => Ok(self.suggest(&req()).await),
+            "search:suggestDirty" => Ok(self.suggest_dirty(&req()).await),
+            _ => self.search_for(window).call(name, args, window).await,
+        }
     }
+
+    // ───── Ghost text ────────────────────────────────────────────────────
+    /// req: { root, path, prefix }. Answers { ok, text, building }: text is the rest of the line the
+    /// editor shows as ghost text, or null. The first call for a root starts learning its files and
+    /// answers null with building true until that is done.
+    pub async fn suggest(&self, req: &Value) -> Value {
+        let w = match self.explorer.within_of(field(req, "root"), &Value::Null) {
+            Ok(w) => w,
+            Err(e) => return e,
+        };
+        let (ri, new) = self.root_index(&w.root);
+        if new {
+            self.build(w.root.clone(), ri.clone());
+        }
+        if !ri.ready.load(Ordering::SeqCst) {
+            return json!({ "ok": true, "text": Value::Null, "building": true });
+        }
+        let ext = ext_of(&node::str_or_empty(field(req, "path")));
+        let text = ri.idx.lock().unwrap_or_else(|e| e.into_inner()).suggest(&ext, &node::str_or_empty(field(req, "prefix")));
+        json!({ "ok": true, "text": text, "building": ri.building.load(Ordering::SeqCst) })
+    }
+
+    /// req: { root, paths, all }: files changed on disk. They are learned again, or forgotten when
+    /// gone. all, a folder, or a build in progress means learning the whole root again.
+    pub async fn suggest_dirty(&self, req: &Value) -> Value {
+        let ok = json!({ "ok": true });
+        let w = match self.explorer.within_of(field(req, "root"), &Value::Null) {
+            Ok(w) => w,
+            Err(e) => return e,
+        };
+        let Some(ri) = self.roots.lock().unwrap_or_else(|e| e.into_inner()).get(&w.root).cloned() else { return ok };
+        if truthy(field(req, "all")) || ri.building.load(Ordering::SeqCst) {
+            self.build(w.root, ri);
+            return ok;
+        }
+        let mut skip = self.explorer.cfg().exclude;
+        skip.extend(SKIP_DIRS.iter().map(|s| s.to_lowercase()));
+        let mut files = Vec::new();
+        for p in field(req, "paths").as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let abs = node::resolve(&w.root, p);
+            let rel = node::relative(&w.root, &abs).replace('\\', "/");
+            if rel.is_empty() || rel.starts_with("..") || node::is_absolute(&rel) || !learnable(&rel) || rel.split('/').any(|s| skip.contains(&s.to_lowercase())) {
+                continue;
+            }
+            if std::path::Path::new(&abs).is_dir() {
+                self.build(w.root, ri);
+                return ok;
+            }
+            files.push((rel, abs));
+        }
+        let max = self.explorer.cfg().max_file_bytes.min(SUGGEST_MAX_BYTES);
+        let _ = tokio::task::spawn_blocking(move || {
+            let texts: Vec<(String, Option<String>)> = files.into_iter().map(|(rel, abs)| (rel, read_text(&abs, max).map(|f| f.text))).collect();
+            let mut ix = ri.idx.lock().unwrap_or_else(|e| e.into_inner());
+            for (rel, t) in texts {
+                match t {
+                    Some(t) => {
+                        ix.set_file(&rel, &t);
+                    }
+                    None => ix.remove_file(&rel),
+                }
+            }
+        })
+        .await;
+        ok
+    }
+
+    /// The root's index, and whether it was just made. Past SUGGEST_ROOTS the least recently used goes.
+    fn root_index(&self, root: &str) -> (Arc<RootIndex>, bool) {
+        let t = self.tick.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut m = self.roots.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = m.get(root) {
+            r.used.store(t, Ordering::SeqCst);
+            return (r.clone(), false);
+        }
+        if m.len() >= SUGGEST_ROOTS {
+            if let Some(old) = m.iter().min_by_key(|(_, r)| r.used.load(Ordering::SeqCst)).map(|(k, _)| k.clone()) {
+                m.remove(&old);
+            }
+        }
+        let r = Arc::new(RootIndex::default());
+        r.used.store(t, Ordering::SeqCst);
+        m.insert(root.to_string(), r.clone());
+        (r, true)
+    }
+
+    /// Learns every file under root in the background (Search's file list), then swaps the new index
+    /// in. Called while a build runs, it asks that build to run once more.
+    fn build(&self, root: String, ri: Arc<RootIndex>) {
+        if ri.building.swap(true, Ordering::SeqCst) {
+            ri.again.store(true, Ordering::SeqCst);
+            return;
+        }
+        let search = Search::new(self.explorer.clone(), self.git.clone());
+        let max = self.explorer.cfg().max_file_bytes.min(SUGGEST_MAX_BYTES);
+        tokio::spawn(async move {
+            loop {
+                ri.again.store(false, Ordering::SeqCst);
+                let rels = search.files(&root, &json!({})).await;
+                let base = root.clone();
+                let built = tokio::task::spawn_blocking(move || {
+                    let mut ix = LineIndex::default();
+                    for rel in rels.into_iter().map(|r| r.replace('\\', "/")).filter(|r| learnable(r)) {
+                        if let Some(f) = read_text(&node::join(&[&base, &rel]), max) {
+                            if !ix.set_file(&rel, &f.text) {
+                                break;
+                            }
+                        }
+                    }
+                    ix
+                })
+                .await
+                .unwrap_or_default();
+                *ri.idx.lock().unwrap_or_else(|e| e.into_inner()) = built;
+                ri.ready.store(true, Ordering::SeqCst);
+                if !ri.again.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+            ri.building.store(false, Ordering::SeqCst);
+        });
+    }
+    // ─────────────────────────────────────────────────────────
 }
 // ─────────────────────────────────────────────────────────
 

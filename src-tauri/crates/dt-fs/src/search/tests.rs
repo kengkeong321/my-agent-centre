@@ -198,3 +198,53 @@ async fn each_window_has_its_own_engine() {
     assert_eq!(hub.call("search:undo", &[Value::Null], "main").await.unwrap()["error"], "Nothing to undo.");
     hub.window_closed("main");
 }
+
+/// Asks until the root's first build is done (it runs in the background).
+async fn suggest_ready(hub: &SearchHub, root: &str, path: &str, prefix: &str) -> Value {
+    for _ in 0..200 {
+        let r = hub.call("search:suggest", &[json!({ "root": root, "path": path, "prefix": prefix })], "main").await.unwrap();
+        if r["building"] != true {
+            return r;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the index never finished building");
+}
+
+#[tokio::test]
+async fn suggest_learns_the_project_and_follows_changed_files() {
+    let (_d, root) = tree(&[
+        ("a.cs", b"await _db.ExecuteAsync(p);\nawait _db.ExecuteAsync(p);\nawait _db.QueryAsync(q);\n"),
+        ("b.dart", b"await _db.fromDart();\n"),
+        ("node_modules/x/c.cs", b"await _db.Hidden();\nawait _db.Hidden();\nawait _db.Hidden();\n"),
+        ("d.min.js", b"await _db.minified();\n"),
+    ]);
+    let s = engine(json!({}), false);
+    let hub = SearchHub::new(s.explorer.clone(), None);
+    let first = hub.call("search:suggest", &[json!({ "root": root, "path": "x.cs", "prefix": "await _db" })], "main").await.unwrap();
+    assert_eq!(first, json!({ "ok": true, "text": null, "building": true }));
+    let r = suggest_ready(&hub, &root, "x.cs", "await _db").await;
+    assert_eq!(r["text"], ".ExecuteAsync(p);", "{r}");
+    assert_eq!(suggest_ready(&hub, &root, "x.dart", "await _db").await["text"], ".fromDart();");
+    assert_eq!(suggest_ready(&hub, &root, "x.js", "await _db").await["text"], Value::Null, "minified files are skipped");
+
+    let a = node::join(&[&root, "a.cs"]);
+    std::fs::write(&a, "await _db.QueryAsync(q);\n").unwrap();
+    hub.call("search:suggestDirty", &[json!({ "root": root, "paths": [a] })], "main").await.unwrap();
+    assert_eq!(suggest_ready(&hub, &root, "x.cs", "await _db").await["text"], ".QueryAsync(q);");
+    std::fs::remove_file(&a).unwrap();
+    hub.call("search:suggestDirty", &[json!({ "root": root, "paths": [a] })], "main").await.unwrap();
+    assert_eq!(suggest_ready(&hub, &root, "x.cs", "await _db").await["text"], Value::Null);
+
+    let hidden = node::join(&[&root, "node_modules", "x", "c.cs"]);
+    hub.call("search:suggestDirty", &[json!({ "root": root, "paths": [hidden] })], "main").await.unwrap();
+    assert_eq!(suggest_ready(&hub, &root, "x.cs", "await _db").await["text"], Value::Null, "skipped folders stay skipped");
+}
+
+#[tokio::test]
+async fn suggest_refuses_a_missing_root() {
+    let s = engine(json!({}), false);
+    let hub = SearchHub::new(s.explorer.clone(), None);
+    let r = hub.call("search:suggest", &[json!({ "root": "Z:/no/such/folder", "path": "a.cs", "prefix": "abc" })], "main").await.unwrap();
+    assert_eq!(r["ok"], false, "{r}");
+}

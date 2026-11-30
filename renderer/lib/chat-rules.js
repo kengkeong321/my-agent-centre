@@ -93,7 +93,7 @@
   function itemSig(it, next) {
     if (it.role === 'tool') {
       const kids = it.children || [];
-      return `t|${it.id}|${it.done ? 1 : 0}${it.error ? 1 : 0}${it.bg ? 1 : 0}|${(it.result || '').length}|${kids.length}|${kids.length ? itemSig(kids[kids.length - 1]) : ''}|${kids.filter((k) => k.done).length}|${kids.filter((k) => k.bg).length}`;
+      return `t|${it.id}|${it.done ? 1 : 0}${it.error ? 1 : 0}|${(it.result || '').length}|${kids.length}|${kids.length ? itemSig(kids[kids.length - 1]) : ''}|${kids.filter((k) => k.done).length}`;
     }
     if (it.role === 'thinking') return `th|${it.ts || 0}|${(it.text || '').length}|${next && next.ts ? next.ts : 0}`;
     const t = String(it.text || '');
@@ -109,21 +109,8 @@
   const runningTasks = (tasks, now, limits) => (tasks || []).filter((t) => now <= quietAt(t, limits));
   // When the next of them goes with no new event; Infinity when none will.
   const runningChange = (tasks, now, limits) => Math.min(Infinity, ...runningTasks(tasks, now, limits).map((t) => quietAt(t, limits) + 1));
-  // Marks the call each running task belongs to (bg), so its own row draws as running, at any depth: its
-  // result came back at launch.
-  function markRunning(items, tasks) {
-    if (!tasks.length) return;
-    const calls = new Set(tasks.map((t) => t.call));
-    const walk = (list) => {
-      for (const it of list) {
-        if (it.role !== 'tool') continue;
-        if (calls.has(it.id)) it.bg = true;
-        if (it.children) walk(it.children);
-      }
-    };
-    walk(items);
-  }
-  // A running task as the tool item its row at the chat's end is drawn from.
+  // A running task as the tool item its row at the chat's end is drawn from. That row is the only one
+  // that runs: the task's own call up the chat finished at launch and stays still.
   const taskItem = (t) => ({
     role: 'tool', id: `bg:${t.id}`, tool: t.type || t.tool || 'Task', text: '', desc: t.desc || '', state: 'thinking', view: null,
     done: false, error: false, result: '', resultMd: false, ts: t.ts, last: t.last || t.ts, bg: true, agent: !!t.agent, children: t.items || [],
@@ -291,7 +278,7 @@
     MODES, NEW_CHAT_MODE, EFFORTS, CYCLE, PLAN_MODES, PLAN_STOP, PLAN_REVISE, MAX_FILES,
     slashToken,
     capital, effortName, nextMode, modeLabel,
-    liveChat, itemSig, runningTasks, runningChange, markRunning, taskItem, engineFor, engineReady, meterRows, ENGINES,
+    liveChat, itemSig, runningTasks, runningChange, taskItem, engineFor, engineReady, meterRows, ENGINES,
     streamMsg, applyStream, pruneStream, endStreams, streamBlocks,
     addPending, prunePending, idlePending, pendingFor,
     fmtBytes, attIcon, typeFromName,
