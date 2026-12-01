@@ -54,3 +54,11 @@ test('fences: one copy button each, and a fence cannot fake or break out of it',
   assert.equal((fake.match(/<button /g) || []).length, 1, fake);
   assert.ok(!/ onclick="/.test(fake), fake); // escaped text shows &quot;, a real attribute a raw quote
 });
+
+test('![alt](src) shows the target as code, never an <img>', () => {
+  assert.equal(render('![shot](C:/x y/a.png)'), '<p><code>C:/x y/a.png</code></p>');
+  assert.equal(render('see ![](https://a.example/c.gif)'), '<p>see <code>https://a.example/c.gif</code></p>');
+  const q = render('![x](a.png"onerror="alert(1))');
+  onlyOwnTags(q);
+  assert.ok(!/<img/i.test(q), q);
+});

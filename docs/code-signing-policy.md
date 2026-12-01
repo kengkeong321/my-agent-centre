@@ -25,7 +25,7 @@ This program will not transfer any information to other networked systems unless
 the user or the person installing or operating it. The exceptions are version and update checks, which
 only read public data: the app's own update feed on GitHub, and the newest versions of Claude Code, Codex,
 VS Code and the Claude VS Code extension. Every network call the app makes is listed in the
-[README](../README.md#requirements). The app collects no telemetry.
+[README](../README.md#privacy). The app collects no telemetry.
 
 Features the user starts (Claude Code and Codex chats, the GitHub tab, git) talk to their own services under
 those services' privacy policies.

@@ -18,8 +18,8 @@
     png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
     ico: 'image/x-icon', svg: 'image/svg+xml', avif: 'image/avif',
     pdf: 'application/pdf',
-    mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', avi: 'video/x-msvideo',
-    mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4',
+    mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', avi: 'video/x-msvideo', m4v: 'video/mp4',
+    mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg', oga: 'audio/ogg', flac: 'audio/flac',
     txt: 'text/plain', md: 'text/markdown', json: 'application/json', csv: 'text/csv',
     zip: 'application/zip', apk: 'application/vnd.android.package-archive',
   });

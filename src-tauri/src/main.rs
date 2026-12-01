@@ -9,6 +9,7 @@ mod filepaths;
 mod host;
 mod hub;
 mod ipc;
+mod media_scheme;
 mod selfupdate;
 mod window_state;
 mod windows;
@@ -49,6 +50,8 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![ipc::stage_call])
+        // Media files a chat reply names: <img>/<audio>/<video> load them from http://dtmedia.localhost/.
+        .register_asynchronous_uri_scheme_protocol(media_scheme::SCHEME, |_ctx, request, responder| media_scheme::handle(request, responder))
         .setup(|tauri_app| {
             let a = app::App::start(tauri_app.handle().clone())?;
             tauri_app.manage(a);

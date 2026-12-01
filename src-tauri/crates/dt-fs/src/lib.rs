@@ -14,6 +14,7 @@ pub mod attachments;
 pub mod defined_agents;
 pub mod explorer;
 pub mod folders;
+pub mod media;
 pub mod node;
 pub mod search;
 pub mod send_queue;

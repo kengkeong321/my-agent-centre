@@ -17,6 +17,12 @@ test('mimeOf / imageMime: one map, pictures include avif and ico', () => {
   assert.equal(F.mimeOf('a.AVIF'), 'image/avif');
   assert.equal(F.mimeOf('x.jpeg'), 'image/jpeg');
   assert.equal(F.mimeOf('song.m4a'), 'audio/mp4');
+  assert.equal(F.mimeOf('a.OGG'), 'audio/ogg');
+  assert.equal(F.mimeOf('a.oga'), 'audio/ogg');
+  assert.equal(F.mimeOf('a.flac'), 'audio/flac');
+  assert.equal(F.mimeOf('a.m4v'), 'video/mp4');
+  assert.equal(F.extFor('video/mp4'), 'mp4');
+  assert.equal(F.extFor('audio/ogg'), 'ogg');
   assert.equal(F.mimeOf('notes.txt'), 'text/plain');
   assert.equal(F.mimeOf('a.unknown'), null);
   assert.equal(F.mimeOf('toString'), null);

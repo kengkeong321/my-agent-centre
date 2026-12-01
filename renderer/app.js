@@ -1609,7 +1609,8 @@
     }
     return null;
   }
-  function toolRow(it, now) {
+  // cwd: the chat's project folder, so a subagent's reply can show the media it names.
+  function toolRow(it, now, cwd) {
     const def = stateDef(it.state);
     const running = isRunning(it, now);
     const status = it.error ? 'err' : running ? 'run' : it.done ? 'ok' : 'stale';
@@ -1628,7 +1629,7 @@
         running ? sinceNode(it.bg ? it.ts : step ? step.ts : it.agent ? it.last : it.ts) : null),
       input ? el('div', { class: 'io-block' }, el('div', { class: 'lbl', text: 'IN' }), input) : null,
       resultNode(it),
-      kids.length ? el('div', { class: 'subs' }, kids.map((k, i) => itemNode(k, `${it.id}/${i}`, now, kids[i + 1]))) : null);
+      kids.length ? el('div', { class: 'subs' }, kids.map((k, i) => itemNode(k, `${it.id}/${i}`, now, kids[i + 1], cwd))) : null);
     // Running subagents stay open so their work is visible without clicking; errors open too. A background
     // one stays closed: it runs while the chat goes on, and its row at the end names its step.
     d.open = isOpen(it.id, S.chatExpand || (running && kids.length > 0 && !it.bg) || it.error);
@@ -1636,10 +1637,42 @@
     return d;
   }
 
-  // next: the item that follows, so a thinking block can say how long it took.
-  function itemNode(it, key, now, next) {
+  // A finished reply's media (lib/chat-media.js) under its text: pictures and GIFs as thumbnails that open
+  // full size, audio and video as players that never start on their own. A tile shows only once its file
+  // loads, so a missing file leaves the path as plain text and no broken icon; an empty row goes.
+  function mediaStrip(refs) {
+    if (!refs.length) return null;
+    const row = el('div', { class: 'msg-media' });
+    const drop = (t) => { t.remove(); if (!row.children.length) row.remove(); };
+    for (const r of refs) {
+      let tile;
+      if (r.kind === 'image') {
+        const img = el('img', { src: r.src, alt: r.name, decoding: 'async' });
+        tile = el('button', { type: 'button', class: 'media-tile', title: r.path || r.src, 'aria-label': `View ${r.name}`, hidden: true,
+          onclick: () => openImage({ src: r.src, name: r.name, path: r.path }) }, img);
+        img.addEventListener('load', () => { tile.hidden = false; });
+        img.addEventListener('error', () => drop(tile));
+      } else {
+        const media = el(r.kind, { src: r.src, controls: true, preload: 'metadata', title: r.path || r.src, 'aria-label': r.name });
+        tile = el('div', { class: `media-tile ${r.kind}`, hidden: true }, media);
+        media.addEventListener('loadedmetadata', () => { tile.hidden = false; });
+        media.addEventListener('error', () => drop(tile));
+      }
+      row.append(tile);
+    }
+    return row;
+  }
+
+  // next: the item that follows, so a thinking block can say how long it took. cwd: the chat's project
+  // folder, which a relative media path in a reply is read against.
+  function itemNode(it, key, now, next, cwd) {
     if (it.role === 'user') return userBubble(it.text);
-    if (it.role === 'assistant') return el('div', { class: 'msg assistant tl', html: Markdown.render(it.text) });
+    if (it.role === 'assistant') {
+      const n = el('div', { class: 'msg assistant tl', html: Markdown.render(it.text) });
+      const strip = mediaStrip(ChatMedia.mediaRefs(it.text, cwd));
+      if (strip) n.append(strip);
+      return n;
+    }
     if (it.role === 'error') return el('div', { class: 'msg error', text: it.text });
     // A slash command's printed output (/context, /cost, …): markdown when it looks like it, else as printed.
     if (it.role === 'command-output') {
@@ -1655,7 +1688,7 @@
       remember(d, `th:${key}`);
       return d;
     }
-    return toolRow(it, now);
+    return toolRow(it, now, cwd);
   }
 
   // "✶ Finagling…" under the last message while the session works, like the VS Code extension. The star
@@ -1721,7 +1754,7 @@
     const box = el('div', { class: 'messages', 'aria-live': 'off' });
     if (r.error) box.append(el('div', { class: 'msg error', text: r.error }));
     if (r.truncated) box.append(el('div', { class: 'msg note', text: 'Showing the most recent part of this session.' }));
-    box._nodes = r.items.map((it, i) => itemNode(it, String(i), now, r.items[i + 1]));
+    box._nodes = r.items.map((it, i) => itemNode(it, String(i), now, r.items[i + 1], s.project));
     box.append(...box._nodes);
     box._sigs = r.items.map((it, i) => itemSig(it, r.items[i + 1]));
     box._key = s.key;
@@ -1842,7 +1875,7 @@
     box._nodes.length = k;
     const anchor = box._stream && box._stream.parentNode === box ? box._stream : workLine();
     for (let i = k; i < sigs.length; i++) {
-      const n = itemNode(r.items[i], String(i), now, r.items[i + 1]);
+      const n = itemNode(r.items[i], String(i), now, r.items[i + 1], s.project);
       box.insertBefore(n, anchor);
       box._nodes.push(n);
       if (box._ro) box._ro.observe(n);
@@ -7981,6 +8014,8 @@
     select, setProject, activate, setSideOpen, setDockOpen, closeDockTab, openPopup: (kind) => openPopup(kind),
     ui: () => ({ ...S.ui }), curSession, onChatEvent, onPermission, onBridgeStatus,
     viewImage: (path) => viewSentImage({ path }),
+    // One transcript item drawn as the chat draws it (a reply's media row included), for the headless check.
+    chatItem: (it, cwd) => itemNode(it, 'dt', Date.now(), null, cwd),
     firstSession() { const x = visibleSessions(Date.now())[0]; return x && x.s.key; },
     openFile, closeFileTab, saveDoc, key: keyCommand, startNewIn, closeNewTab,
     // The Flutter project tabs: state() takes an event as main would send it.

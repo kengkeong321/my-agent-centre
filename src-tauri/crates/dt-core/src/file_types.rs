@@ -3,8 +3,8 @@ pub const MIME: &[(&str, &str)] = &[
     ("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp"), ("bmp", "image/bmp"),
     ("ico", "image/x-icon"), ("svg", "image/svg+xml"), ("avif", "image/avif"),
     ("pdf", "application/pdf"),
-    ("mp4", "video/mp4"), ("mov", "video/quicktime"), ("webm", "video/webm"), ("mkv", "video/x-matroska"), ("avi", "video/x-msvideo"),
-    ("mp3", "audio/mpeg"), ("wav", "audio/wav"), ("m4a", "audio/mp4"),
+    ("mp4", "video/mp4"), ("mov", "video/quicktime"), ("webm", "video/webm"), ("mkv", "video/x-matroska"), ("avi", "video/x-msvideo"), ("m4v", "video/mp4"),
+    ("mp3", "audio/mpeg"), ("wav", "audio/wav"), ("m4a", "audio/mp4"), ("ogg", "audio/ogg"), ("oga", "audio/ogg"), ("flac", "audio/flac"),
     ("txt", "text/plain"), ("md", "text/markdown"), ("json", "application/json"), ("csv", "text/csv"),
     ("zip", "application/zip"), ("apk", "application/vnd.android.package-archive"),
 ];
@@ -58,6 +58,11 @@ mod tests {
         assert_eq!(image_mime("a.svg"), Some("image/svg+xml"));
         assert_eq!(image_mime("a.pdf"), None);
         assert_eq!(ext_for("image/jpeg"), Some("jpg"));
+        assert_eq!(mime_of("a.OGG"), Some("audio/ogg"));
+        assert_eq!(mime_of("a.flac"), Some("audio/flac"));
+        assert_eq!(mime_of("a.m4v"), Some("video/mp4"));
+        assert_eq!(ext_for("video/mp4"), Some("mp4"));
+        assert_eq!(ext_for("audio/ogg"), Some("ogg"));
         assert_eq!(fmt_bytes(0), "0 B");
         assert_eq!(fmt_bytes(1536), "1.5 KB");
         assert_eq!(fmt_bytes(3 * 1_048_576), "3.0 MB");

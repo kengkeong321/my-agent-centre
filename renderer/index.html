@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'none'; object-src 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://dtmedia.localhost https:; media-src 'self' blob: http://dtmedia.localhost https:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'none'; object-src 'none'; base-uri 'none'">
   <title>Dev Tool</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -411,6 +411,7 @@
 <script src="lib/git-rules.js"></script>
 <script src="lib/merge-conflicts.js"></script>
 <script src="lib/chat-rules.js"></script>
+<script src="lib/chat-media.js"></script>
 <script src="lib/banner-model.js"></script>
 <script src="lib/term-command.js"></script>
 <script src="lib/whats-new.js"></script>

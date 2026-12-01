@@ -1,5 +1,6 @@
 // Small, safe markdown renderer for chat replies: everything is escaped first, then a limited
 // set of constructs (fences, inline code, bold/italic, headings, lists, tables, links) is added.
+// ![alt](src) never becomes <img>: it shows src as code.
 // Its output goes into innerHTML. A classic <script> that sets window.Markdown, and a module for the tests.
 (function (root, factory) {
   if (typeof module === 'object' && module && module.exports) module.exports = factory();
@@ -11,6 +12,8 @@
     const codes = [];
     s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
     s = esc(s)
+      // ![alt](src): the path or link shows as code; the chat draws the media itself (lib/chat-media.js).
+      .replace(/!\[[^\]]*\]\(([^)]+)\)/g, '<code>$1</code>')
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
