@@ -6,3 +6,6 @@ graphify-out/
 src-tauri/target/
 src-tauri/web/
 src-tauri/gen/
+
+# Local Claude Code settings
+.claude/

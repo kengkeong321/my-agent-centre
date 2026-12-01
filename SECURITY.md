@@ -7,7 +7,7 @@ What protects this app, what is known to be open, and which audit findings were 
 **The installer and its updates are not code-signed.** Every push to `main` builds a release that installed copies download and install on quit, so anyone with push access or `RELEASES_TOKEN` can run code on every install. `release-tauri.yml` runs the tests first, uses a `release` environment, and signs `latest.json` with the updater key, so installed copies refuse an update the key did not sign. Two steps remain, and both are for the repository owner:
 
 1. Add required reviewers to the `release` environment in the repository settings. Until then the environment approves nothing.
-2. Buy a code-signing certificate and sign the installer (`bundle.windows.certificateThumbprint` or `signCommand` in `src-tauri/tauri.conf.json`), so Windows SmartScreen shows a publisher.
+2. Finish SignPath Foundation code signing: once SignPath accepts the project, set the `SIGNPATH_*` variables and the `SIGNPATH_API_TOKEN` secret. `release-tauri.yml` then has every installer Authenticode-signed, so Windows shows a publisher. Until then the installer ships unsigned.
 
 **A hostile repository can still run code through git in two ways.** The git module (`src-tauri/crates/dt-git/src/git.rs`) overrides `core.fsmonitor`, `diff.external` and textconv, because those run on their own when a folder opens. These are not overridden:
 

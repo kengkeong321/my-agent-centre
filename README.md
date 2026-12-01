@@ -57,11 +57,6 @@ watch what each one is doing, live, chat with a session from the app, and browse
   release notes of every version since the last one, with a button to the official changelog; Settings →
   What's new in Claude Code / Codex opens it again.
 
-## Access
-
-This repository is private. Ask the owner to add you as a collaborator on GitHub, then use either
-option below.
-
 ## Option 1: download the app (no coding)
 
 1. Open the public [my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases/releases)
@@ -70,8 +65,9 @@ option below.
 3. Run it and pick where to install. The installed app checks that page and updates itself: a new version
    downloads in the background and installs on the next restart.
 
-The setup is not code-signed, so the first time Windows SmartScreen asks for confirmation: choose
-**More info → Run anyway**.
+The setup is code-signed by SignPath Foundation (see [Code signing policy](#code-signing-policy)).
+Windows SmartScreen still trusts a new release only after enough people have run it, so until then it
+may ask for confirmation: choose **More info → Run anyway**.
 
 ## Option 2: run from source
 
@@ -200,6 +196,21 @@ patch number in the releases repository, so 3.0 publishes 3.0.0, 3.0.1, 3.0.2, a
 committed back. Edit major.minor there by hand for a bigger release. The workflow needs the `RELEASES_TOKEN`,
 `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets.
 
+The installer is Authenticode-signed through SignPath once the repository variables
+`SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG` and `SIGNPATH_SIGNING_POLICY_SLUG` and the secret
+`SIGNPATH_API_TOKEN` are set. Each release then waits for an approver to approve the signing request in
+SignPath. Without the variables the installer ships unsigned.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
+[SignPath Foundation](https://signpath.org/). The roles, what is signed and the privacy policy are in
+[docs/code-signing-policy.md](docs/code-signing-policy.md).
+
+## Licence
+
+[MIT](LICENSE).
+
 ## Layout
 
 ```text
@@ -208,5 +219,6 @@ src-tauri/  the app (Rust, Tauri 2): src/ (windows, IPC table, event hub, update
 renderer/   index.html, styles.css, office.js + office-room.js + office-life.js (the 3D office, Three.js), markdown.js, app.js
 scripts/    stage-web.js (builds src-tauri/web from renderer/ and the window.stage API in stage-api.js and
             stage-tauri-runtime.js), release-feeds.js (writes the update feeds), make-icon.py (regenerates
-            build/icon.png from build/icon-source.jpg; needs Python, Pillow, numpy)
+            build/icon.png from build/icon-source.jpg; needs Python, Pillow, numpy), make-installer-art.py
+            (regenerates the installer's sidebar and header bitmaps in src-tauri/installer/; needs Python, Pillow)
 ```

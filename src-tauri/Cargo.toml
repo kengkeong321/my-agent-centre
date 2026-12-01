@@ -49,6 +49,7 @@ edition.workspace = true
 publish.workspace = true
 description = "Watch Claude agents as animated characters and follow what each one is doing, live."
 authors = ["kengkeong321"]
+license = "MIT"
 
 [[bin]]
 name = "dev-tool"

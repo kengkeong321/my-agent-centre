@@ -4,7 +4,7 @@
   "version": "3.0.0",
   "description": "Watch Claude agents as animated characters and follow what each one is doing, live.",
   "author": "kengkeong321",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "test": "node --test \"test/**/*.test.js\"",
