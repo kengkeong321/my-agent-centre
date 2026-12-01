@@ -6,7 +6,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io/), certifi
 
 Only the Windows installer `DevTool-Setup.exe` is signed. It is built from this repository's source by the
 `Release (Tauri)` GitHub Actions workflow (`.github/workflows/release-tauri.yml`) on GitHub-hosted runners, and
-published to [my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases/releases).
+published to this repository's [Releases](https://github.com/kengkeong321/my-agent-centre/releases).
 No binary from another project is signed under this policy.
 
 ## Team roles

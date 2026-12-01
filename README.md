@@ -59,8 +59,7 @@ watch what each one is doing, live, chat with a session from the app, and browse
 
 ## Option 1: download the app (no coding)
 
-1. Open the public [my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases/releases)
-   repository's **Releases** page.
+1. Open this repository's [Releases](https://github.com/kengkeong321/my-agent-centre/releases) page.
 2. Download `DevTool-Setup.exe` from the newest release.
 3. Run it and pick where to install. The installed app checks that page and updates itself: a new version
    downloads in the background and installs on the next restart.
@@ -188,13 +187,15 @@ badge, and pin two project folders:
 Push to `main`. Every push (except one that changes only `*.md` or `docs/`), or a manual run of the
 workflow, makes GitHub Actions ([.github/workflows/release-tauri.yml](.github/workflows/release-tauri.yml))
 build the installer and publish `DevTool-Setup.exe`, its `.sig` and the `latest.json` update feed as a
-release in the public [my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases)
-repository. Tags do not trigger it.
+release in this repository. Tags do not trigger it. Until the old
+[my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases) repository is deleted,
+each release goes there too, so copies installed before the move still find the update.
 
 The version is major.minor from [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json) plus the next free
-patch number in the releases repository, so 3.0 publishes 3.0.0, 3.0.1, 3.0.2, and so on. Nothing is
-committed back. Edit major.minor there by hand for a bigger release. The workflow needs the `RELEASES_TOKEN`,
-`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets.
+patch number across the release repositories, so 3.0 publishes 3.0.0, 3.0.1, 3.0.2, and so on. Nothing is
+committed back. Edit major.minor there by hand for a bigger release. The workflow needs the
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets, and `RELEASES_TOKEN` while
+the old repository exists.
 
 The installer is Authenticode-signed through SignPath once the repository variables
 `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG` and `SIGNPATH_SIGNING_POLICY_SLUG` and the secret

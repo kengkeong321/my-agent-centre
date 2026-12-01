@@ -1,5 +1,5 @@
 // Self-update on tauri-plugin-updater. CI publishes every push to main as a release in the
-// public kengkeong321/my-agent-centre-releases repo with a signed latest.json; the update downloads in the
+// public kengkeong321/my-agent-centre repo with a signed latest.json; the update downloads in the
 // background and installs on restart or on the next quit. Only the installed (release) build updates: a
 // debug run skips every check. It checks 10 s after launch and every 4 hours after that; the "Check for
 // app update" menu item runs one now. Emits 'status' with status().
