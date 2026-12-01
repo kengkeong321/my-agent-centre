@@ -2,10 +2,6 @@
 # in this repository. Installed copies read its update feed (latest.json, read by tauri-plugin-updater in
 # src-tauri/src/selfupdate.rs), download the new setup and install it on restart.
 #
-# Migration: releases used to go to kengkeong321/my-agent-centre-releases, the only feed that copies
-# installed before the move know. Until that repo is deleted, every release also goes there, with a
-# latest.json whose download URL points here, so those copies update onto a build that reads this feed.
-#
 # Jobs: js-test, rust-test and build run side by side; publish waits for all three, so a failing test still
 # stops the release. The whole run sits in one concurrency group, so pushes release one after another and
 # every push gets its own version.
@@ -14,12 +10,11 @@
 # installer as a workflow artifact.
 #
 # Version: major.minor come from src-tauri/tauri.conf.json (edit by hand for a big release); the patch is
-# the next free one for that major.minor across both release repos. Nothing is committed back.
+# the next free one for that major.minor in this repository's releases. Nothing is committed back.
+# Releases are published with GITHUB_TOKEN.
 #
 # Secrets:
-#   RELEASES_TOKEN                      fine-grained token, Contents: Read and write on my-agent-centre-releases
-#                                       (migration only; this repo publishes with GITHUB_TOKEN)
-#   TAURI_SIGNING_PRIVATE_KEY           the updater signing key (minisign, from `cargo tauri signer generate`);
+#   TAURI_SIGNING_PRIVATE_KEY          the updater signing key (minisign, from `cargo tauri signer generate`);
 #                                       its public key is plugins.updater.pubkey in tauri.conf.json
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password (empty if none)
 #   SIGNPATH_API_TOKEN                  SignPath CI user token; needed once SIGNPATH_ORGANIZATION_ID is set
@@ -126,14 +121,12 @@ jobs:
         shell: bash
         env:
           KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TOKEN: ${{ secrets.RELEASES_TOKEN }}
           SIGNPATH_ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
           SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
           SIGNPATH_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
         run: |
           [ -n "$KEY" ] || { echo "::error::secret TAURI_SIGNING_PRIVATE_KEY is not set"; exit 1; }
-          [ -n "$TOKEN" ] || { echo "::error::secret RELEASES_TOKEN is not set"; exit 1; }
           if [ -n "$SIGNPATH_ORG" ]; then
             [ -n "$SIGNPATH_TOKEN" ] || { echo "::error::secret SIGNPATH_API_TOKEN is not set"; exit 1; }
             [ -n "$SIGNPATH_PROJECT" ] || { echo "::error::variable SIGNPATH_PROJECT_SLUG is not set"; exit 1; }
@@ -179,15 +172,12 @@ jobs:
         id: version
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           base=$(node -p "require('./src-tauri/tauri.conf.json').version.split('.').slice(0, 2).join('.')")
           last=-1
-          # Both repos while the old one still exists, so the patch never goes backwards across the move.
-          tags=$(for r in "$GITHUB_REPOSITORY" kengkeong321/my-agent-centre-releases; do
-            gh release list --repo "$r" --limit 200 --json tagName --jq '.[].tagName' 2> /dev/null || true
-          done | tr -d '\r')
-          for t in $tags; do
+          for t in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 \
+              --json tagName --jq '.[].tagName' | tr -d '\r'); do
             p=${t#"v$base."}
             if [[ $t == "v$base."* && $p =~ ^[0-9]+$ ]] && (( p > last )); then last=$p; fi
           done
@@ -305,25 +295,20 @@ jobs:
       # Created as a draft, filled, then published: a published release with no assets is already "latest"
       # and every installed app checking during the upload would fail. A re-run reuses a draft left by a
       # failed run, and --clobber replaces assets it already uploaded.
-      # This repository goes first: the old repo's latest.json downloads the setup from here.
       - name: Publish GitHub release
         shell: bash
         env:
-          OWN_TOKEN: ${{ github.token }}
-          OLD_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          OLD_REPO: kengkeong321/my-agent-centre-releases
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           tag="v$VERSION"
+          repo=$GITHUB_REPOSITORY
+          prev=$(gh release list --repo "$repo" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName' | tr -d '\r')
           from=""
-          for r in "$GITHUB_REPOSITORY" "$OLD_REPO"; do
-            prev=$(GH_TOKEN=$OWN_TOKEN gh release list --repo "$r" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName' 2> /dev/null | tr -d '\r')
-            if [ -n "$prev" ]; then
-              from=$(GH_TOKEN=$OWN_TOKEN gh release view "$prev" --repo "$r" --json body --jq .body \
-                | sed -n 's/.*<!-- source: \([0-9a-f]\{40\}\) -->.*/\1/p' | head -1)
-              break
-            fi
-          done
+          if [ -n "$prev" ]; then
+            from=$(gh release view "$prev" --repo "$repo" --json body --jq .body \
+              | sed -n 's/.*<!-- source: \([0-9a-f]\{40\}\) -->.*/\1/p' | head -1)
+          fi
           if [ -z "$from" ] || ! git cat-file -e "$from^{commit}" 2> /dev/null; then
             from=$(git describe --tags --abbrev=0 2> /dev/null || true)
           fi
@@ -331,21 +316,12 @@ jobs:
           if [ -n "$from" ]; then log=$(git log --no-merges --format='- %s (%h)' "$from..HEAD")
           else log=$(git log --no-merges --format='- %s (%h)' -n 20); fi
           printf '## Changes\n\n%s\n\n<!-- source: %s -->\n' "${log:-- No code changes.}" "$GITHUB_SHA" > "$notes"
+          gh release view "$tag" --repo "$repo" > /dev/null 2>&1 \
+            || gh release create "$tag" --repo "$repo" --title "$VERSION" --notes-file "$notes" --draft --target "$GITHUB_SHA"
           assets=(DevTool-Setup.exe DevTool-Setup.exe.sig latest.json)
-
-          publish() {
-            local repo=$1 target=$2
-            export GH_TOKEN=$3
-            gh release view "$tag" --repo "$repo" > /dev/null 2>&1 \
-              || gh release create "$tag" --repo "$repo" --title "$VERSION" --notes-file "$notes" --draft $target
-            (cd "$RUNNER_TEMP/assets" && gh release upload "$tag" --repo "$repo" --clobber "${assets[@]}")
-            uploaded=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' | tr -d '\r')
-            for f in "${assets[@]}"; do
-              grep -qx "$f" <<< "$uploaded" || { echo "::error::$f missing from $tag in $repo; leaving it as a draft"; exit 1; }
-            done
-            gh release edit "$tag" --repo "$repo" --draft=false --latest
-          }
-
-          publish "$GITHUB_REPOSITORY" "--target $GITHUB_SHA" "$OWN_TOKEN"
-          # Migration: drop this line (and RELEASES_TOKEN) once the old repo is deleted.
-          publish "$OLD_REPO" "" "$OLD_TOKEN"
+          (cd "$RUNNER_TEMP/assets" && gh release upload "$tag" --repo "$repo" --clobber "${assets[@]}")
+          uploaded=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' | tr -d '\r')
+          for f in "${assets[@]}"; do
+            grep -qx "$f" <<< "$uploaded" || { echo "::error::$f missing from $tag; leaving it as a draft"; exit 1; }
+          done
+          gh release edit "$tag" --repo "$repo" --draft=false --latest

@@ -187,15 +187,12 @@ badge, and pin two project folders:
 Push to `main`. Every push (except one that changes only `*.md` or `docs/`), or a manual run of the
 workflow, makes GitHub Actions ([.github/workflows/release-tauri.yml](.github/workflows/release-tauri.yml))
 build the installer and publish `DevTool-Setup.exe`, its `.sig` and the `latest.json` update feed as a
-release in this repository. Tags do not trigger it. Until the old
-[my-agent-centre-releases](https://github.com/kengkeong321/my-agent-centre-releases) repository is deleted,
-each release goes there too, so copies installed before the move still find the update.
+release in this repository. Tags do not trigger it.
 
 The version is major.minor from [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json) plus the next free
-patch number across the release repositories, so 3.0 publishes 3.0.0, 3.0.1, 3.0.2, and so on. Nothing is
+patch number in this repository's releases, so 3.0 publishes 3.0.0, 3.0.1, 3.0.2, and so on. Nothing is
 committed back. Edit major.minor there by hand for a bigger release. The workflow needs the
-`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets, and `RELEASES_TOKEN` while
-the old repository exists.
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets.
 
 The installer is Authenticode-signed through SignPath once the repository variables
 `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG` and `SIGNPATH_SIGNING_POLICY_SLUG` and the secret

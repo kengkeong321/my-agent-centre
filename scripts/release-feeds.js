@@ -11,8 +11,6 @@ if (!dir || !/^\d+\.\d+\.\d+$/.test(version || '')) {
   console.error('usage: node scripts/release-feeds.js <assets folder> <x.y.z>');
   process.exit(2);
 }
-// The setup downloads from the source repository's releases; the old releases repo serves this same
-// latest.json during the migration, so its installed copies download from here too.
 const REPO = 'kengkeong321/my-agent-centre';
 const EXE = 'DevTool-Setup.exe';
 const exe = path.join(dir, EXE);
