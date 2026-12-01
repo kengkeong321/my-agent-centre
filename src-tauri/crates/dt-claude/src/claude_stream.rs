@@ -80,6 +80,8 @@ pub struct QueryOptions {
     pub strict_mcp_config: bool,
     /// options.mcpServers as `--mcp-config` ({ mcpServers: { … } }): the app's peer tools.
     pub mcp_config: Option<Value>,
+    /// `--append-system-prompt`: text added to the end of the CLI's own system prompt (the chat's graph rule).
+    pub append_system_prompt: Option<String>,
 }
 
 /// rA(): `--name value`, or `--name=value` when the value itself looks like a flag.
@@ -100,6 +102,9 @@ pub fn build_args(o: &QueryOptions) -> Vec<String> {
     }
     if let Some(m) = o.model.as_deref().filter(|m| !m.is_empty()) {
         a.extend(["--model".into(), m.to_string()]);
+    }
+    if let Some(p) = o.append_system_prompt.as_deref().filter(|p| !p.is_empty()) {
+        push_flag(&mut a, "append-system-prompt", p);
     }
     if o.can_use_tool.is_some() {
         a.extend(["--permission-prompt-tool".into(), "stdio".into()]);

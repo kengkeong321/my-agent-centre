@@ -41,7 +41,7 @@ test('links: only http(s), and a quote cannot leave the href', () => {
 
 test('code: inline code and fences are escaped and not formatted', () => {
   assert.equal(render('`**a** <b>`'), '<p><code>**a** &lt;b&gt;</code></p>');
-  assert.equal(render('```js\nif (a < b && c) "x"\n```'), `<div class="code-wrap"><pre><code>if (a &lt; b &amp;&amp; c) &quot;x&quot;</code></pre>${COPY}</div>`);
+  assert.equal(render('```js\nif (a < b && c) "x"\n```'), `<div class="code-wrap" data-lang="js"><pre><code>if (a &lt; b &amp;&amp; c) &quot;x&quot;</code></pre>${COPY}</div>`);
   assert.equal(render('**bold** and *em*'), '<p><strong>bold</strong> and <em>em</em></p>');
 });
 
@@ -53,6 +53,15 @@ test('fences: one copy button each, and a fence cannot fake or break out of it',
   onlyOwnTags(fake);
   assert.equal((fake.match(/<button /g) || []).length, 1, fake);
   assert.ok(!/ onclick="/.test(fake), fake); // escaped text shows &quot;, a real attribute a raw quote
+});
+
+test('fences: the language becomes an escaped, lower-case data-lang; none without one', () => {
+  assert.match(render('```Mermaid\ngraph TD\n```'), /^<div class="code-wrap" data-lang="mermaid"><pre>/);
+  assert.match(render('```\nx\n```'), /^<div class="code-wrap"><pre>/);
+  const q = render('```chart"onmouseover="alert(1)\n{}\n```');
+  onlyOwnTags(q);
+  assert.ok(!/ onmouseover=/.test(q), q);
+  assert.match(q, /^<div class="code-wrap" data-lang="chart&quot;onmouseover=&quot;alert\(1\)">/);
 });
 
 test('![alt](src) shows the target as code, never an <img>', () => {

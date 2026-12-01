@@ -102,6 +102,7 @@ pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Valu
         "attach:image" => app.attachments.call(&ch, &args, &from).await.map(bytes_out),
         c if c.starts_with("attach:") => app.attachments.call(c, &args, &from).await,
         "agents:defined" => dt_fs::defined_agents::call(&ch, &args, &from).await,
+        "file:saveAs" => Ok(crate::host::save_as(window.app_handle().clone(), &from, &a0).await),
         "notify:prefs" => app.notify.call(&ch, &args, &from).await,
         // ─────────────────────────────────────────────────────────
 

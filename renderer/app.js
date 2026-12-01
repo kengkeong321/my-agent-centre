@@ -1667,12 +1667,214 @@
     return row;
   }
 
+  // ───── Chat graphs ────────────────────────────────────────────────────
+  // A finished reply's ```chart block (lib/chat-graphs.js, drawn here as SVG) and ```mermaid block (mermaid,
+  // loaded on first use) become a graph card: the graph, Enlarge / PNG / SVG / Source, and the original code
+  // block kept underneath (hidden until Source). The live reply is redrawn as text every 60 ms, so it keeps
+  // the code; the graph appears once the reply finishes. A block that cannot be drawn stays code, with
+  // the reason under it. Dev Tool tells both engines about these blocks (dt-core chat_rules GRAPH_RULE).
+  const MERMAID_URL = new URL('../node_modules/mermaid/dist/mermaid.min.js', location.href).href;
+  let mermaidLoading = null;
+  let mermaidSeq = 0;
+  let graphTip = null;
+  let graphCross = null;
+  // Read fresh, not through cssToken's cache: the accent can change while the app runs.
+  const liveToken = (name, fallback) => (getComputedStyle(document.documentElement).getPropertyValue(name) || '').trim() || fallback;
+  const graphTheme = () => ({ bg: liveToken('--bg', '#1f1f1f'), text: liveToken('--text', '#cccccc'), muted: liveToken('--muted', '#9d9d9d'), font: liveToken('--font', 'system-ui, sans-serif') });
+
+  function ensureMermaid() {
+    if (window.mermaid) return Promise.resolve(window.mermaid);
+    if (!mermaidLoading) {
+      mermaidLoading = new Promise((resolve, reject) => {
+        // A self-contained IIFE that sets window.mermaid (no AMD define, so Monaco's loader is no trap).
+        const s = el('script', { src: MERMAID_URL });
+        s.onload = () => (window.mermaid ? resolve(window.mermaid) : reject(new Error('mermaid did not load')));
+        s.onerror = () => { mermaidLoading = null; reject(new Error('mermaid is not installed (run npm install)')); };
+        document.head.append(s);
+      });
+    }
+    return mermaidLoading;
+  }
+
+  // Strict security (labels are text, no click handlers), theme from the stylesheet, and plain SVG text
+  // labels: an HTML label (foreignObject) would taint the canvas and stop Save PNG.
+  async function mermaidSvg(src) {
+    const mm = await ensureMermaid();
+    const t = graphTheme();
+    mm.initialize({
+      startOnLoad: false, securityLevel: 'strict', htmlLabels: false, suppressErrorRendering: true, theme: 'base', fontFamily: t.font,
+      themeVariables: {
+        darkMode: true, background: t.bg, fontFamily: t.font, fontSize: '14px',
+        primaryColor: liveToken('--surface-3', '#313131'), primaryTextColor: t.text, primaryBorderColor: liveToken('--brand', '#d97757'),
+        secondaryColor: liveToken('--surface-2', '#2a2d2e'), tertiaryColor: liveToken('--surface', '#181818'),
+        lineColor: t.muted, textColor: t.text, mainBkg: liveToken('--surface-3', '#313131'), nodeBorder: liveToken('--brand', '#d97757'),
+        noteBkgColor: liveToken('--surface-2', '#2a2d2e'), noteTextColor: t.text, noteBorderColor: liveToken('--line', '#3c3c3c'),
+        actorBkg: liveToken('--surface-3', '#313131'), actorBorder: liveToken('--brand', '#d97757'), actorTextColor: t.text, signalColor: t.muted, signalTextColor: t.text,
+      },
+    });
+    const id = `dtmm${++mermaidSeq}`;
+    try {
+      return (await mm.render(id, src)).svg;
+    } finally {
+      for (const n of document.querySelectorAll(`#${id}, #d${id}`)) if (!n.closest('.graph-view')) n.remove();
+    }
+  }
+
+  // The graph as a standalone SVG file: real width and height (mermaid draws at width 100%), the
+  // namespace, and the chat's background so dark-theme text stays readable in any viewer.
+  function graphFile(view) {
+    const svg = view.querySelector('svg');
+    if (!svg) return null;
+    const c = svg.cloneNode(true);
+    const vb = (c.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number);
+    const box = svg.getBoundingClientRect();
+    const w = Math.ceil(vb.length === 4 && vb[2] > 0 ? vb[2] : box.width || 640);
+    const h = Math.ceil(vb.length === 4 && vb[3] > 0 ? vb[3] : box.height || 320);
+    c.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    c.setAttribute('width', w);
+    c.setAttribute('height', h);
+    c.style.maxWidth = '';
+    c.style.backgroundColor = graphTheme().bg;
+    for (const n of c.querySelectorAll('.cross')) n.setAttribute('visibility', 'hidden');
+    return { text: new XMLSerializer().serializeToString(c), w, h };
+  }
+
+  // PNG bytes at 2x (capped at 4096 px a side) on the chat background.
+  async function graphPng(f) {
+    const scale = Math.min(2, 4096 / Math.max(f.w, f.h));
+    const url = URL.createObjectURL(new Blob([f.text], { type: 'image/svg+xml' }));
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(f.w * scale);
+      cv.height = Math.round(f.h * scale);
+      const g = cv.getContext('2d');
+      g.fillStyle = graphTheme().bg;
+      g.fillRect(0, 0, cv.width, cv.height);
+      g.drawImage(img, 0, 0, cv.width, cv.height);
+      const blob = await new Promise((res, rej) => cv.toBlob((b) => (b ? res(b) : rej(new Error('The PNG could not be made.'))), 'image/png'));
+      return new Uint8Array(await blob.arrayBuffer());
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  async function saveGraph(card, kind) {
+    const f = graphFile(card.querySelector('.graph-view'));
+    if (!f) return;
+    const name = `${(card.dataset.name || 'graph').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'graph'}.${kind}`;
+    try {
+      const r = await window.stage.saveAs(kind === 'png' ? { name, bytes: await graphPng(f) } : { name, text: f.text });
+      if (r && r.ok) UI.banner(`Saved ${r.path}`, { key: 'graph', severity: 'info', clearAfter: 6000 });
+      else if (r && !r.cancelled) showBanner(r.error || 'Could not save the graph.');
+    } catch (e) {
+      showBanner(`Could not save the graph: ${(e && e.message) || e}`);
+    }
+  }
+
+  // One tooltip for every chart: a hover target's data-tip (JSON from chat-graphs.js), put in with
+  // textContent. Values lead, names follow, each keyed by a short stroke of its series colour.
+  function graphHover(e) {
+    const hit = e.target instanceof Element && e.target.closest('.graph-view .hit');
+    const svg = e.target instanceof Element && e.target.closest('.graph-view svg');
+    const cross = svg && svg.querySelector('.cross');
+    // The crosshair shown last goes when the pointer leaves its column, even straight out of the chart.
+    if (graphCross && (graphCross !== cross || !hit)) { graphCross.setAttribute('visibility', 'hidden'); graphCross = null; }
+    if (!hit) {
+      if (graphTip) graphTip.hidden = true;
+      return;
+    }
+    let tip;
+    try { tip = JSON.parse(hit.getAttribute('data-tip')); } catch { return; }
+    if (!graphTip) { graphTip = el('div', { class: 'graph-tip', role: 'tooltip' }); document.body.append(graphTip); }
+    graphTip.replaceChildren(el('div', { class: 'gt-title', text: tip.t }),
+      ...tip.rows.map(([name, value, i]) => el('div', { class: 'gt-row' },
+        el('i', { class: 'gt-key', style: `background:${i >= 0 ? ChatGraphs.SERIES[i] : ChatGraphs.DEFAULT_THEME.other}` }),
+        el('b', { text: value }), el('span', { text: name }))));
+    graphTip.hidden = false;
+    const r = graphTip.getBoundingClientRect();
+    const x = e.clientX + 14 + r.width > innerWidth ? e.clientX - 14 - r.width : e.clientX + 14;
+    const y = Math.min(innerHeight - r.height - 4, Math.max(4, e.clientY - r.height / 2));
+    graphTip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+    if (cross && hit.hasAttribute('data-x')) {
+      const gx = hit.getAttribute('data-x');
+      cross.setAttribute('x1', gx);
+      cross.setAttribute('x2', gx);
+      cross.setAttribute('visibility', 'visible');
+      graphCross = cross;
+    }
+  }
+  document.addEventListener('pointermove', graphHover);
+  document.addEventListener('pointerdown', () => { if (graphTip) graphTip.hidden = true; });
+
+  // Turns every ```chart / ```mermaid code block under root into a graph card.
+  function upgradeGraphs(root) {
+    for (const wrap of root.querySelectorAll('.code-wrap[data-lang="chart"], .code-wrap[data-lang="mermaid"]')) {
+      const code = wrap.querySelector('pre > code');
+      if (!code || !code.textContent.trim()) continue;
+      const src = code.textContent;
+      const lang = wrap.dataset.lang;
+      const view = el('div', { class: 'graph-view' });
+      const card = el('div', { class: 'graph-card', 'data-lang': lang });
+      const btn = (label, title, onclick) => el('button', { type: 'button', class: 'btn sm', title, onclick }, label);
+      const sourceBtn = btn('Source', `Show the ${lang} source`, () => {
+        const on = wrap.hidden;
+        wrap.hidden = !on;
+        view.hidden = on;
+        sourceBtn.setAttribute('aria-pressed', String(on));
+      });
+      sourceBtn.setAttribute('aria-pressed', 'false');
+      const tools = el('div', { class: 'graph-tools', hidden: true },
+        btn('Enlarge', 'Open the graph full size', () => {
+          const f = graphFile(view);
+          if (f) openImage({ src: URL.createObjectURL(new Blob([f.text], { type: 'image/svg+xml' })), name: card.dataset.name || 'Graph', revoke: true, cls: 'graph' });
+        }),
+        btn('PNG', 'Save as a PNG image', () => saveGraph(card, 'png')),
+        btn('SVG', 'Save as an SVG image', () => saveGraph(card, 'svg')),
+        sourceBtn);
+      wrap.replaceWith(card);
+      card.append(tools, view, wrap);
+      wrap.hidden = true;
+      const fail = (msg) => {
+        card.classList.add('failed');
+        tools.remove();
+        view.remove();
+        wrap.hidden = false;
+        card.append(el('div', { class: 'graph-err', text: msg }));
+      };
+      const ready = (svg) => {
+        view.innerHTML = svg;
+        tools.hidden = false;
+      };
+      if (lang === 'chart') {
+        const r = ChatGraphs.parseChart(src);
+        if (!r.ok) { fail(r.error); continue; }
+        card.dataset.name = r.spec.title || `${r.spec.type} chart`;
+        ready(ChatGraphs.chartSvg(r.spec, graphTheme()));
+      } else {
+        const first = (/^\s*(\S+)/.exec(src) || [])[1] || 'diagram';
+        card.dataset.name = /^(graph|flowchart)$/i.test(first) ? 'flowchart' : first;
+        view.append(el('div', { class: 'graph-wait', text: 'Drawing diagram…' }));
+        // mermaid's parse errors are several lines (where, a caret, what it expected): keep the first and last.
+        mermaidSvg(src).then(ready, (e) => {
+          const lines = String((e && (e.str || e.message)) || e).split('\n').map((l) => l.trim()).filter(Boolean);
+          const why = lines.length > 1 ? `${lines[0]} ${lines[lines.length - 1]}` : lines[0] || 'unknown error';
+          fail(`Diagram could not be drawn: ${why.length > 200 ? `${why.slice(0, 199)}…` : why}`);
+        });
+      }
+    }
+  }
+  // ─────────────────────────────────────────────────────────
+
   // next: the item that follows, so a thinking block can say how long it took. cwd: the chat's project
   // folder, which a relative media path in a reply is read against.
   function itemNode(it, key, now, next, cwd) {
     if (it.role === 'user') return userBubble(it.text);
     if (it.role === 'assistant') {
       const n = el('div', { class: 'msg assistant tl', html: Markdown.render(it.text) });
+      upgradeGraphs(n);
       const strip = mediaStrip(ChatMedia.mediaRefs(it.text, cwd));
       if (strip) n.append(strip);
       return n;
@@ -1924,8 +2126,8 @@
     seen.items = items;
     ChatRules.prunePending(PT, sessionId, items, Date.now());
   }
-  function addPending(sessionId, text) {
-    ChatRules.addPending(PT, sessionId, text, seen.sessionId === sessionId ? seen.items : [], Date.now());
+  function addPending(sessionId, text, quiet) {
+    ChatRules.addPending(PT, sessionId, text, seen.sessionId === sessionId ? seen.items : [], Date.now(), quiet);
     paintStreamSoon(sessionId);
   }
   // The turn ended: what it did not take in loses its "Waiting" mark, and goes once the transcript is final.
@@ -2316,7 +2518,6 @@
       el('span', { class: 'spin', 'aria-hidden': 'true' }), el('span', { text: 'Claude is working…' }),
       el('span', { class: 'grow' }),
       el('button', { class: 'link', title: 'Stop (Esc)', onclick: () => stopChat() }, 'Stop'));
-    u.queued = el('div', { class: 'queued', hidden: true });
     u.note = el('div', { class: 'note', hidden: true });
     u.flash = el('div', { class: 'flash', hidden: true, role: 'alert' });
     u.menu = el('div', { class: 'slash-menu', hidden: true, role: 'listbox' });
@@ -2357,7 +2558,7 @@
     u.card = el('div', { class: 'card' }, u.menu, u.files, el('div', { class: 'ta-row' }, u.ta),
       el('div', { class: 'bar' }, u.attach, u.slash, u.busy, u.clock, u.agents, u.enginePill, u.modelPill, el('span', { class: 'grow' }), u.modePill, u.send),
       u.model, u.effort, u.mode, u.picker);
-    u.root = el('div', { class: 'composer' }, u.asks, u.other, u.queued, u.note, u.flash, u.card,
+    u.root = el('div', { class: 'composer' }, u.asks, u.other, u.note, u.flash, u.card,
       el('div', { class: 'foot' }, u.status, u.runtime));
 
     u.ta.addEventListener('input', () => {
@@ -2668,7 +2869,7 @@
     let icon = '↑';
     let label = 'Send (Enter)';
     if (busy && empty) { icon = '■'; label = 'Stop (Esc)'; }
-    else if (busy) label = `Send — ${eng === 'codex' ? 'Codex' : 'Claude'} reads it at its next step (Enter)`;
+    else if (busy) label = eng === 'codex' ? 'Send — Codex reads it at its next step (Enter)' : 'Queue — sent when Claude finishes this turn (Enter)';
     else if (mode === 'vscode') label = 'Send to VS Code (Enter)';
     setText(u.send, icon);
     u.send.title = label;
@@ -2678,7 +2879,7 @@
     toggle(u.root, 'busy', busy);
     paintMode();
     paintAgentsPill();
-    renderQueued(t);
+    renderQueuePanel(t);
   }
 
   // ── Queued messages: waiting for another process's turn to end. The main process owns them and tells
@@ -2694,34 +2895,150 @@
     call.then((r) => { if (r && !r.ok && r.error) setStatus(r.error, true); }).catch((e) => setStatus(e.message, true));
   }
 
-  // Called on every tick through updateComposer, so it redraws only when the list changed.
-  function renderQueued(t) {
+  // ── Held prompts: typed while this app's own Claude chat is busy. They wait in the queue panel, still
+  // editable, and go one per turn end (lib/chat-rules.js holdOnEnd). A stopped or failed turn pauses them.
+  const HQ = ChatRules.holdState();
+  const filesNote = (n) => (n ? `${n} ${n === 1 ? 'file' : 'files'}` : null);
+
+  // Holds the composer's prompt for the busy chat c. The request is fixed now: the queue may send it while
+  // another chat is on screen.
+  function holdPrompt(t, c, text, files) {
     const u = C.ui;
-    const list = t && t.sessionId ? queuedFor(t.sessionId) : [];
-    const sig = JSON.stringify(list.map((q) => [q.id, q.error || '', !!q.sending]));
-    if (sig === u.queuedSig) return;
-    u.queuedSig = sig;
-    u.queued.hidden = !list.length;
-    if (!list.length) { u.queued.replaceChildren(); return; }
-    const sendNow = el('button', {
-      class: 'link',
-      title: 'Send now — this starts a second Claude process on this session while the other run may still be working.',
-      onclick: () => queueCall(window.stage.chat.queueSendNow({ sessionId: t.sessionId })),
-    }, 'Send now');
-    sendNow.disabled = list.some((q) => q.sending);
-    u.queued.replaceChildren(
-      el('div', { class: 'queued-head' }, el('span', { text: `Queued (${list.length})` }), el('span', { class: 'grow' }), sendNow),
-      ...list.map((q) => {
-        const n = (q.attachments || []).length;
-        const cancel = el('button', { class: 'link', title: 'Remove this message from the queue', onclick: () => queueCall(window.stage.chat.queueCancel({ id: q.id })) }, 'Cancel');
+    const attachments = files.map(({ path, name: n, type, size }) => ({ path, name: n, type, size }));
+    const req = { chatId: c.chatId, sessionId: t.sessionId, cwd: t.cwd, prompt: text, attachments, ...chatOpts() };
+    ChatRules.holdAdd(HQ, { chatId: c.chatId, sessionId: t.sessionId || c.sessionId, req, text, files }, Date.now());
+    if (u.key === t.key) { u.ta.value = ''; autosize(); }
+    C.drafts.delete(t.key);
+    C.files.delete(t.key); // not dropFiles: the thumbnails come back if the prompt is edited
+    renderFiles();
+    updateComposer();
+  }
+
+  // Sends one held prompt now: at a turn's end, or by hand from a paused queue (which resumes it).
+  async function sendHeld(id) {
+    const it = HQ.items.find((x) => x.id === id);
+    if (!it || HQ.sending.has(it.chatId)) return;
+    const c = C.chats.get(it.chatId);
+    if (c && c.busy) return;
+    HQ.sending.add(it.chatId);
+    ChatRules.holdTake(HQ, id);
+    if (c) c.busy = true; // before the await: a prompt typed meanwhile is held, not sent alongside
+    updateComposer();
+    let r;
+    try {
+      r = await window.stage.chat.send({ ...it.req, chatId: c ? c.chatId : null, sessionId: it.sessionId || it.req.sessionId || null });
+    } catch (e) { r = { ok: false, error: e.message }; }
+    HQ.sending.delete(it.chatId);
+    if (!r || !r.ok) {
+      if (c) c.busy = false;
+      ChatRules.holdRestore(HQ, { ...it, error: null }, (r && r.error) || 'Could not send.');
+      updateComposer();
+      return;
+    }
+    if (r.chatId !== it.chatId) ChatRules.holdMove(HQ, it.chatId, it.sessionId, r.chatId);
+    HQ.paused.delete(r.chatId);
+    const live = C.chats.get(r.chatId);
+    if (live) live.busy = true; else C.chats.set(r.chatId, { chatId: r.chatId, sessionId: it.sessionId, busy: true, engine: 'claude', ...it.req });
+    for (const a of it.files) if (a.thumb) URL.revokeObjectURL(a.thumb);
+    // Out of the panel, into the chat at once: the transcript takes a few seconds to have it.
+    const shown = shownText(it.text || 'See the attached files.', it.files);
+    const st = startOf(r.chatId);
+    if (st && !st.sessionId) { st.shown.push(shown); paintStart(st); } else if (it.sessionId && !it.text.startsWith('/')) addPending(it.sessionId, shown, true);
+    if (r.runtime) { C.runtime = { ok: true, ...r.runtime }; renderRuntime(); }
+    S.activity.stick = true;
+    updateComposer();
+  }
+
+  // A turn ended (result) or the process closed: the next held prompt goes, or the queue pauses.
+  function holdTurnEnd(chatId, end) {
+    if (ChatRules.holdOnEnd(HQ, chatId, end) !== 'send') return;
+    const it = ChatRules.holdNext(HQ, chatId);
+    if (it) sendHeld(it.id);
+  }
+
+  // Back into the text box: after any draft already there, with its files.
+  function editHeld(id, t) {
+    const it = ChatRules.holdTake(HQ, id);
+    const u = C.ui;
+    if (!it || !u || !t) return;
+    const cur = u.ta.value.trim();
+    u.ta.value = cur ? `${u.ta.value.replace(/\s+$/, '')}\n\n${it.text}` : it.text;
+    C.drafts.set(t.key, u.ta.value);
+    if (it.files.length) C.files.set(t.key, [...(C.files.get(t.key) || []), ...it.files].slice(0, MAX_FILES));
+    renderFiles();
+    autosize();
+    updateComposer();
+    u.ta.focus();
+    u.ta.setSelectionRange(u.ta.value.length, u.ta.value.length);
+  }
+
+  function cancelHeld(id) {
+    const it = ChatRules.holdTake(HQ, id);
+    if (it) for (const a of it.files) if (a.thumb) URL.revokeObjectURL(a.thumb);
+    updateComposer();
+  }
+
+  // The panel at the chat's right: this chat's held prompts, then the messages waiting for another
+  // process (send_queue.rs). Called on every tick through updateComposer, so it redraws only on a change.
+  function renderQueuePanel(t) {
+    const box = $('#queuePanel');
+    if (!box) return;
+    const c = liveChat(t);
+    const chatId = (c && c.chatId) || (t && t.chatId) || null;
+    const held = t ? ChatRules.holdFor(HQ, chatId, t.sessionId) : [];
+    const other = t && t.sessionId ? queuedFor(t.sessionId) : [];
+    const hid = held.length ? held[0].chatId : chatId;
+    const paused = held.length > 0 && (HQ.paused.has(hid) || !C.chats.has(hid));
+    const sending = held.length > 0 && HQ.sending.has(hid);
+    const busy = !!(c && c.busy);
+    const sig = JSON.stringify([held.map((h) => [h.id, h.text, h.files.length, h.error]), paused, sending, busy,
+      other.map((q) => [q.id, q.error || '', !!q.sending])]);
+    if (sig === box._sig) return;
+    box._sig = sig;
+    const show = held.length + other.length > 0;
+    box.hidden = !show;
+    toggle($('#panelBody'), 'has-queue', show);
+    if (!show) { box.replaceChildren(); return; }
+    // Send on a row: only when nothing runs, so it never pushes into a turn (the queue's whole point).
+    const canSend = !busy && !sending;
+    const parts = [];
+    if (held.length) {
+      const state = sending ? 'Sending…' : paused ? 'Paused' : busy ? 'Sends when Claude finishes' : 'Next';
+      parts.push(el('div', { class: 'qp-head' },
+        el('span', { class: 'qp-title', text: 'Queue' }), el('span', { class: 'qp-count', text: String(held.length) }),
+        el('span', { class: 'grow' }), el('span', { class: `qp-state${paused ? ' paused' : ''}`, text: state })));
+      parts.push(el('ol', { class: 'qp-list' }, held.map((h) => el('li', { class: 'qp-item' },
+        el('div', { class: 'qp-text', title: h.text, text: h.text || 'Attached files' }),
+        h.files.length ? el('div', { class: 'qp-files', text: filesNote(h.files.length) }) : null,
+        h.error ? el('div', { class: 'qp-err', role: 'alert', text: h.error }) : null,
+        el('div', { class: 'qp-actions' },
+          canSend ? el('button', { class: 'btn sm primary', title: 'Send this prompt now and resume the queue', onclick: () => sendHeld(h.id) }, 'Send') : null,
+          el('button', { class: 'btn sm', title: 'Move this prompt back into the text box', disabled: sending, onclick: () => editHeld(h.id, chatTarget()) }, 'Edit'),
+          el('button', { class: 'btn sm', title: 'Remove this prompt from the queue', disabled: sending, onclick: () => cancelHeld(h.id) }, 'Cancel'))))));
+    }
+    if (other.length) {
+      const sendNow = el('button', {
+        class: 'btn sm',
+        title: 'Send now — this starts a second Claude process on this session while the other run may still be working.',
+        onclick: () => queueCall(window.stage.chat.queueSendNow({ sessionId: t.sessionId })),
+      }, 'Send now');
+      sendNow.disabled = other.some((q) => q.sending);
+      parts.push(el('div', { class: 'qp-head' },
+        el('span', { class: 'qp-title', text: 'Waiting for the other window' }), el('span', { class: 'qp-count', text: String(other.length) }),
+        el('span', { class: 'grow' }), sendNow));
+      parts.push(el('ol', { class: 'qp-list' }, other.map((q) => {
+        const cancel = el('button', { class: 'btn sm', title: 'Remove this message from the queue', onclick: () => queueCall(window.stage.chat.queueCancel({ id: q.id })) }, 'Cancel');
         cancel.disabled = !!q.sending;
-        return el('div', { class: 'queued-row' },
-          el('div', { class: 'queued-line' },
-            el('span', { class: 'queued-text', title: q.prompt, text: q.prompt || 'Attached files' }),
-            n ? el('span', { class: 'queued-files', text: `${n} ${n === 1 ? 'file' : 'files'}` }) : null,
-            cancel),
-          q.error ? el('div', { class: 'queued-err', text: q.error }) : null);
-      }));
+        return el('li', { class: 'qp-item' },
+          el('div', { class: 'qp-text', title: q.prompt, text: q.prompt || 'Attached files' }),
+          (q.attachments || []).length ? el('div', { class: 'qp-files', text: filesNote(q.attachments.length) }) : null,
+          q.error ? el('div', { class: 'qp-err', role: 'alert', text: q.error }) : null,
+          el('div', { class: 'qp-actions' }, cancel));
+      })));
+    }
+    const focused = box.contains(document.activeElement);
+    box.replaceChildren(...parts);
+    if (focused) box.focus({ preventScroll: true });
   }
 
   // ── Attachments: chips above the text box, kept per session like drafts. A file on disk is used
@@ -3653,6 +3970,8 @@
     if (!t.sessionId && !t.start) { startChat(t, text, files); return; }
     const c = liveChat(t);
     if (t.start && !c) { setStatus(`${startHint(t.start)} Your draft is kept.`, true); return; }
+    // Claude busy in this app's own chat: held in the queue panel until the turn ends. Codex keeps steering mid-turn.
+    if (c && c.busy && mode !== 'vscode' && chatEngine(t) !== 'codex') { holdPrompt(t, c, text, files); return; }
     u.sending = true;
     updateComposer();
     let r;
@@ -3758,6 +4077,8 @@
   function stopChat() {
     const c = liveChat(chatTarget());
     if (!c) return;
+    // Held prompts wait after a Stop (the result's aborted flag says so too, also for a Stop from elsewhere).
+    if (ChatRules.holdFor(HQ, c.chatId).length) HQ.paused.add(c.chatId);
     setStatus('Stopping…');
     if (c.engine === 'codex') window.stage.codex.interrupt({ chatId: c.chatId }); else window.stage.chat.interrupt({ chatId: c.chatId });
   }
@@ -3776,6 +4097,7 @@
       // A resume that came back under a new id: open it once the watcher sees it. A new chat waits in its own tab.
       if (!st && ev.sessionId && ev.sessionId !== c.sessionId) { C.selectWhenSeen = ev.sessionId; ensureSdkSource(); }
       c.sessionId = ev.sessionId;
+      ChatRules.holdRekey(HQ, ev.chatId, ev.sessionId);
       if (ev.mode) c.mode = ev.mode;
       if (ev.model) c.initModel = ev.model;
       if (mine()) { setStatus(''); fillPickers(chatTarget()); }
@@ -3795,6 +4117,7 @@
         m.at = Date.now();
         paintStreamSoon(ev.sessionId);
       }
+      holdTurnEnd(ev.chatId, { aborted: !!ev.aborted, error: ev.error });
     } else if (ev.type === 'error') {
       if (mine()) setStatus(ev.error, true);
     } else if (ev.type === 'closed') {
@@ -3803,6 +4126,7 @@
       if (st) { st.ended = true; paintStart(st); renderShell(); }
       for (const [id, p] of C.asks) if (p.chatId === ev.chatId) C.asks.delete(id);
       if (was && was.busy) setStatus('Claude stopped.', true);
+      holdTurnEnd(ev.chatId, { closed: true });
       if (ev.sessionId) idlePending(ev.sessionId);
       // A process that died mid-message sent no stream-end: its half-written bubble is finished here.
       if (ev.sessionId && ChatRules.endStreams(ST, ev.sessionId, Date.now())) paintStreamSoon(ev.sessionId);
@@ -4145,7 +4469,8 @@
 
   // An attached image at full size. src: a blob: URL; path: the file on disk (adds "Show in folder");
   // revoke: true when the viewer owns src and frees it on close. Escape, Close or a click outside closes.
-  function openImage({ src, name, path, revoke = false }) {
+  // cls: a class for the picture ('graph': a chat graph, drawn large).
+  function openImage({ src, name, path, revoke = false, cls }) {
     closePopup();
     let ov;
     const close = () => {
@@ -4163,7 +4488,7 @@
         el('span', { class: 'grow' }),
         path ? el('button', { class: 'btn sm', onclick: () => window.stage.attach.open(path).then((r) => { if (!r.ok) showBanner(r.error); }) }, 'Show in folder') : null,
         el('button', { class: 'btn sm', onclick: close }, 'Close')),
-      el('div', { class: 'img-view' }, el('img', { src, alt: name || '' })));
+      el('div', { class: 'img-view' }, el('img', { src, alt: name || '', class: cls })));
     ov = el('div', { class: 'overlay popup', onclick: (e) => { if (e.target === ov) close(); } }, sheet);
     document.addEventListener('keydown', onKey, true);
     document.body.append(ov);
@@ -8020,6 +8345,11 @@
     viewImage: (path) => viewSentImage({ path }),
     // One transcript item drawn as the chat draws it (a reply's media row included), for the headless check.
     chatItem: (it, cwd) => itemNode(it, 'dt', Date.now(), null, cwd),
+    // A graph card's export, without the Save dialog: { svg: length, png: byte length }.
+    graphExport: async (card) => {
+      const f = graphFile(card.querySelector('.graph-view'));
+      return f ? { svg: f.text.length, w: f.w, h: f.h, png: (await graphPng(f)).length } : null;
+    },
     firstSession() { const x = visibleSessions(Date.now())[0]; return x && x.s.key; },
     openFile, closeFileTab, saveDoc, key: keyCommand, startNewIn, closeNewTab,
     // The Flutter project tabs: state() takes an event as main would send it.

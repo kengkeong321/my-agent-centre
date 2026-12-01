@@ -51,6 +51,7 @@ async fn a_chat_turn_streams_deltas_and_continues() {
     let ts = &w[3]["params"];
     assert_eq!((ts["cwd"].as_str(), ts["approvalPolicy"].as_str(), ts["sandbox"].as_str()), (Some(t.cwd.as_str()), Some("on-request"), Some("workspace-write")));
     assert!(ts.get("config").is_none() && ts.get("model").is_none());
+    assert_eq!(ts["developerInstructions"].as_str(), Some(dt_core::chat_rules::GRAPH_RULE), "a shown chat learns the graph blocks");
     assert_eq!(w[4]["params"]["input"][0]["text"], "Reply with the word ok and nothing else.");
     assert_eq!(w[4]["params"]["threadId"], THREAD);
 
@@ -203,6 +204,7 @@ async fn ask_runs_headless_and_continues_by_thread_id() {
     assert_eq!(t.chats.state(), json!([]));
     assert!(t.chats.has_thread(THREAD));
     assert_eq!(t.wrote("thread/start").len(), 1, "the follow-up reused the live thread");
+    assert!(t.wrote("thread/start")[0]["params"].get("developerInstructions").is_none(), "a helper run gets no graph rule");
 }
 
 #[tokio::test(flavor = "multi_thread")]

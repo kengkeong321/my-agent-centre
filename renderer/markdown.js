@@ -61,8 +61,10 @@
         while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
         i++;
         // The copy button sits outside <pre> so it stays in the corner while a long line scrolls.
-        // Its icon is CSS only; app.js handles the click.
-        out.push(`<div class="code-wrap"><pre><code>${esc(buf.join('\n'))}</code></pre><button type="button" class="code-copy" title="Copy" aria-label="Copy"></button></div>`);
+        // Its icon is CSS only; app.js handles the click. data-lang is the fence's language, which app.js
+        // reads to draw a finished ```chart or ```mermaid block as a graph (lib/chat-graphs.js).
+        const lang = fence[1] ? ` data-lang="${esc(fence[1].toLowerCase())}"` : '';
+        out.push(`<div class="code-wrap"${lang}><pre><code>${esc(buf.join('\n'))}</code></pre><button type="button" class="code-copy" title="Copy" aria-label="Copy"></button></div>`);
         continue;
       }
       if (/^\s*\|.*\|\s*$/.test(line)) {

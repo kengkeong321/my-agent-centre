@@ -49,6 +49,85 @@ pub fn picker(app: AppHandle) -> dt_fs::PickFn {
 }
 // ─────────────────────────────────────────────────────────
 
+// ───── Save dialog ────────────────────────────────────────────────────
+// file:saveAs({ name, bytes | text }): the Windows Save dialog, parented to the asking window, then the
+// file written where the user chose. The chat's graphs save their PNG (bytes) or SVG (text) through it.
+// Returns { ok: true, path }, { ok: false, cancelled: true }, or { ok: false, error }.
+const SAVE_MAX: usize = 50 * 1024 * 1024;
+
+fn save_bytes(a: &Value) -> Vec<u8> {
+    match (a.get("bytes"), a.get("text")) {
+        (Some(Value::Array(b)), _) => b.iter().map(|x| x.as_u64().map_or(0, |n| n as u8)).collect(),
+        (_, Some(Value::String(t))) => t.as_bytes().to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// The filter the dialog offers for a file name: its extension, named for the two the chat saves.
+fn save_filter(name: &str) -> Option<(String, String)> {
+    let ext = std::path::Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    let label = match ext.as_str() {
+        "png" => "PNG image".to_string(),
+        "svg" => "SVG image".to_string(),
+        other => format!("{} file", other.to_ascii_uppercase()),
+    };
+    Some((label, ext))
+}
+
+pub async fn save_as(app: AppHandle, label: &str, a: &Value) -> Value {
+    use serde_json::json;
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+    let buf = save_bytes(a);
+    if buf.is_empty() {
+        return json!({ "ok": false, "error": "There is nothing to save." });
+    }
+    if buf.len() > SAVE_MAX {
+        return json!({ "ok": false, "error": "That file is larger than 50 MB." });
+    }
+    let name: String = a.get("name").and_then(Value::as_str).unwrap_or("").chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c) && !c.is_control()).collect();
+    let name = if name.trim().is_empty() { "graph".to_string() } else { name.trim().to_string() };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut d = app.dialog().file().set_title("Save as").set_file_name(&name);
+    if let Some((label, ext)) = save_filter(&name) {
+        d = d.add_filter(label, &[ext.as_str()]);
+    }
+    if let Some(w) = app.get_webview_window(label) {
+        d = d.set_parent(&w);
+    }
+    d.save_file(move |f| {
+        let _ = tx.send(f.and_then(|f| f.into_path().ok()));
+    });
+    let Some(path) = rx.await.ok().flatten() else {
+        return json!({ "ok": false, "cancelled": true });
+    };
+    match tokio::fs::write(&path, &buf).await {
+        Ok(()) => json!({ "ok": true, "path": path.to_string_lossy() }),
+        Err(e) => json!({ "ok": false, "error": format!("Could not save {}: {e}", path.to_string_lossy()) }),
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bytes_or_text() {
+        assert_eq!(save_bytes(&json!({ "bytes": [137, 80, 78, 71] })), vec![137, 80, 78, 71]);
+        assert_eq!(save_bytes(&json!({ "text": "<svg/>" })), b"<svg/>".to_vec());
+        assert!(save_bytes(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn filter_follows_the_extension() {
+        assert_eq!(save_filter("chart.PNG"), Some(("PNG image".into(), "png".into())));
+        assert_eq!(save_filter("flow.svg"), Some(("SVG image".into(), "svg".into())));
+        assert_eq!(save_filter("noext"), None);
+    }
+}
+// ─────────────────────────────────────────────────────────
+
 // ───── Toasts (notify host) ────────────────────────────────────────────────────
 // Windows toasts with a click handler: the notification plugin has none on desktop, so the toast is
 // shown with WinRT directly. The installed app's Start menu shortcut carries the AppUserModelID (the

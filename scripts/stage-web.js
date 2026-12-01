@@ -76,9 +76,11 @@ function main() {
   }
   vendor('@xterm/xterm/css');
   for (const f of ['three.module.js', 'three.core.js']) vendor(`three/build/${f}`);
+  // Chat diagrams (```mermaid): one self-contained IIFE that sets window.mermaid, loaded on first use.
+  vendor('mermaid/dist/mermaid.min.js');
 
   // '../node_modules/' -> '../vendor/' in the staged scripts that load the vendored libraries.
-  for (const [file, count] of [['app.js', 2], ['office.js', 1], ['office-room.js', 1], ['office-batch.js', 1]]) {
+  for (const [file, count] of [['app.js', 3], ['office.js', 1], ['office-room.js', 1], ['office-batch.js', 1]]) {
     const f = path.join(OUT, 'renderer', file);
     const src = fs.readFileSync(f, 'utf8');
     const hits = src.split("'../node_modules/").length - 1;

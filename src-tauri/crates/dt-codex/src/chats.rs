@@ -538,6 +538,11 @@ impl Inner {
         if let Some(c) = thread_config(&self.sandbox(), peer, extra) {
             p.insert("config".into(), c);
         }
+        // A chat the user sees learns the graph blocks the chat draws (start and resume both take it);
+        // a quiet one (another engine asking through the peer tools) does not.
+        if !quiet {
+            p.insert("developerInstructions".into(), json!(dt_core::chat_rules::GRAPH_RULE));
+        }
         let method = match &thread_id {
             Some(t) => {
                 p.insert("threadId".into(), json!(t));

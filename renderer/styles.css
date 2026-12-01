@@ -46,7 +46,7 @@ code, pre { font-family: var(--mono); font-size: 12.5px; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 /* One section-label style: side panel title, menu sections, plan TOC, tool IN / OUT, pop-up headings, Explorer head. */
-.side-title, .menu-section, .plan-toc .toc-t, .opop .pl, .tool .lbl, .tool .result .lbl, .tool .io-title, .pop-body h4, .ex-head {
+.side-title, .menu-section, .plan-toc .toc-t, .opop .pl, .tool .lbl, .tool .result .lbl, .tool .io-title, .pop-body h4, .ex-head, .queue-panel .qp-title {
   font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
 }
 
@@ -705,12 +705,30 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--brand); border-right-color: transparent; animation: spin .8s steps(24) infinite; }
 .composer .note { font-size: 12px; color: var(--text); background: color-mix(in srgb, var(--info) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--info) 35%, var(--border)); border-radius: 8px; padding: 6px 10px; }
 .composer .note.warn { background: var(--surface-2); border-color: var(--border); color: var(--muted); }
-.composer .queued { display: flex; flex-direction: column; gap: 4px; font-size: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
-.composer .queued-head { display: flex; align-items: center; gap: 8px; color: var(--muted); }
-.composer .queued-line { display: flex; align-items: center; gap: 8px; }
-.composer .queued-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
-.composer .queued-files { flex: none; color: var(--muted); }
-.composer .queued-err { color: var(--danger); margin-top: 2px; }
+/* Queue panel: prompts held while Claude works, at the chat's right edge. Shown only while something waits;
+   the transcript and the floating composer move left to make room. A narrow chat gets a floating card. */
+#panelBody { container-type: inline-size; --queue-w: clamp(220px, 26%, 300px); }
+#panelBody.has-queue > #panelView { margin-right: var(--queue-w); }
+#panelBody.has-queue > #composerSlot { right: var(--queue-w); }
+.queue-panel { position: absolute; top: 0; right: 0; bottom: 0; width: var(--queue-w); z-index: 7; display: flex; flex-direction: column; gap: 10px; padding: 12px 10px; overflow: auto; background: var(--surface); border-left: 1px solid var(--border); font-size: 12.5px; }
+.queue-panel:focus { outline: none; }
+.queue-panel .qp-head { display: flex; align-items: center; gap: 6px; min-height: 26px; }
+.queue-panel .qp-head .grow { flex: 1; }
+.queue-panel .qp-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--surface-3); color: var(--text); font-size: 11px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.queue-panel .qp-state { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.queue-panel .qp-state.paused { color: var(--warn); }
+.queue-panel .qp-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.queue-panel .qp-item { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: color-mix(in srgb, var(--surface-2) 45%, var(--bg)); }
+.queue-panel .qp-text { color: var(--text); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.queue-panel .qp-files { color: var(--muted); font-size: 12px; }
+.queue-panel .qp-err { color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
+.queue-panel .qp-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.queue-panel .btn.sm { height: 26px; }
+@container (max-width: 640px) {
+  #panelBody.has-queue > #panelView { margin-right: 0; }
+  #panelBody.has-queue > #composerSlot { right: 0; }
+  .queue-panel { top: 46px; right: 10px; bottom: auto; width: min(300px, calc(100% - 20px)); max-height: 45%; border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+}
 .composer .flash { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; background: color-mix(in srgb, var(--danger) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border)); border-radius: 8px; padding: 6px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer .flash > span { flex: 1; }
 .composer .flash .link { color: var(--muted); }
@@ -1074,6 +1092,33 @@ body.github-window .editor { grid-column: 1 / -1; }
 .msg-media .media-tile video { display: block; max-width: 100%; max-height: 320px; }
 .msg-media .media-tile.audio { border: 0; background: transparent; width: min(100%, 360px); }
 .msg-media .media-tile audio { display: block; width: 100%; }
+
+/* ───── Chat graphs ───── */
+/* A ```chart / ```mermaid block in a finished reply (app.js upgradeGraphs): the graph, its tools, and the
+   original code block underneath, hidden until Source. Chart colours come from lib/chat-graphs.js. */
+.graph-card { margin: 1em 0; }
+.graph-tools { display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 6px; }
+.graph-tools[hidden], .graph-view[hidden] { display: none; }
+.graph-tools .btn.sm { height: 24px; padding: 0 8px; font-size: 12px; color: var(--muted); }
+.graph-tools .btn.sm:hover, .graph-tools .btn.sm[aria-pressed="true"] { color: var(--text); }
+.graph-tools .btn.sm[aria-pressed="true"] { border-color: var(--line); background: var(--surface-2); }
+.graph-tools .btn.sm:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.graph-view { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); overflow-x: auto; }
+.graph-view > svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.graph-view .hit { cursor: crosshair; }
+.graph-view path.hit:hover { filter: brightness(1.15); }
+.graph-card[data-lang="mermaid"] .graph-view > svg { max-height: 640px; }
+.graph-wait { color: var(--muted); font-size: 12px; padding: 24px 0; text-align: center; }
+.graph-err { margin-top: -0.6em; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.graph-card.failed .code-wrap { margin-bottom: 0.8em; }
+.graph-tip { position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none; min-width: 120px; max-width: 280px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow); font-size: 12px; color: var(--muted); }
+.graph-tip[hidden] { display: none; }
+.graph-tip .gt-title { margin-bottom: 4px; color: var(--muted); overflow-wrap: anywhere; }
+.graph-tip .gt-row { display: flex; align-items: center; gap: 6px; line-height: 1.6; }
+.graph-tip .gt-key { flex: none; width: 10px; height: 2px; border-radius: 1px; }
+.graph-tip .gt-row b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.graph-tip .gt-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.img-view img.graph { width: min(88vw, 1400px); height: auto; max-height: 78vh; background: var(--bg); }
 
 /* ───── Explorer side view and the editor ───── */
 :root {

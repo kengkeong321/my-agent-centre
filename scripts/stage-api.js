@@ -46,6 +46,8 @@ window.stage = {
   notifyPrefs: call('notify:prefs'),
   attention: call('window:attention'),
   copy: call('clipboard:write'),
+  // The Save dialog, then the file written: saveAs({ name, bytes | text }) -> { ok, path } | { ok: false, cancelled }.
+  saveAs: call('file:saveAs'),
   paste: call('clipboard:read'),
   openVsSession: call('vscode:session'),
   openVsCode: call('vscode:open'),

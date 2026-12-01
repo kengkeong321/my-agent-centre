@@ -1195,6 +1195,7 @@ impl Inner {
                 resume: session_id,
                 strict_mcp_config: false,
                 mcp_config,
+                append_system_prompt: Some(dt_core::chat_rules::GRAPH_RULE.into()),
             },
         );
         let _ = chat.q.set(q);
@@ -1452,7 +1453,8 @@ impl Inner {
                     let text = m.get("result").and_then(Value::as_str).unwrap_or("").to_string();
                     let _ = w.send(if is_error { Err(if error.is_string() { js_str(Some(&error)) } else { "Claude's turn failed.".to_string() }) } else { Ok(text) });
                 }
-                let mut ev = json!({ "type": "result", "chatId": id, "sessionId": sid, "error": error });
+                // aborted: the page pauses its held prompts after a stopped turn (chat-rules.js holdOnEnd).
+                let mut ev = json!({ "type": "result", "chatId": id, "sessionId": sid, "error": error, "aborted": aborted });
                 // A command run by the CLI itself (/context, /cost, …) answers only here.
                 let slash = std::mem::replace(&mut chat.st().slash, false);
                 if let Some(r) = m.get("result").and_then(Value::as_str) {

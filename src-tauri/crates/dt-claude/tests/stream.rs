@@ -33,6 +33,7 @@ fn chat_options(exe: std::path::PathBuf, cwd: std::path::PathBuf, env: Vec<(Stri
         resume: None,
         strict_mcp_config: false,
         mcp_config: None,
+        append_system_prompt: None,
     }
 }
 
@@ -123,6 +124,12 @@ fn build_args_match_the_sdk_capture() {
     let a = build_args(&resumed);
     assert!(a.contains(&"--resume=abc".to_string()));
     assert!(a.contains(&"--settings=-x".to_string()), "a flag-like value is joined with =");
+    let ruled = QueryOptions { append_system_prompt: Some(dt_core::chat_rules::GRAPH_RULE.into()), ..Default::default() };
+    let a = build_args(&ruled);
+    let i = a.iter().position(|x| x == "--append-system-prompt").expect("--append-system-prompt");
+    assert_eq!(a[i + 1], dt_core::chat_rules::GRAPH_RULE);
+    let empty = QueryOptions { append_system_prompt: Some(String::new()), ..Default::default() };
+    assert!(!build_args(&empty).iter().any(|x| x.starts_with("--append-system-prompt")), "an empty rule passes no flag");
 }
 
 #[test]

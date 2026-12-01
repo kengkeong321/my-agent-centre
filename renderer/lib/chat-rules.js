@@ -212,11 +212,12 @@
     return m;
   };
   let pendingSeq = 0;
-  // items: the session's transcript items as last drawn. → the new entry.
-  function addPending(st, sessionId, text, items, now) {
+  // items: the session's transcript items as last drawn. quiet: drawn without the "Waiting" mark (a held
+  // prompt that was just sent at a turn's end is being read, not waiting). → the new entry.
+  function addPending(st, sessionId, text, items, now, quiet) {
     let list = st.get(sessionId);
     if (!list) { list = []; st.set(sessionId, list); }
-    const p = { id: `p${++pendingSeq}`, text: String(text || ''), key: promptKey(text), at: now, seen: countKeys(items), idleAt: null };
+    const p = { id: `p${++pendingSeq}`, text: String(text || ''), key: promptKey(text), at: now, seen: countKeys(items), idleAt: null, quiet: !!quiet };
     list.push(p);
     return p;
   }
@@ -242,7 +243,61 @@
     for (const p of st.get(sessionId) || []) if (p.idleAt == null) p.idleAt = now;
   }
   // The entries to draw, in send order: { id, text, waiting }.
-  const pendingFor = (st, sessionId) => (st.get(sessionId) || []).map((p) => ({ id: p.id, text: p.text, waiting: p.idleAt == null }));
+  const pendingFor = (st, sessionId) => (st.get(sessionId) || []).map((p) => ({ id: p.id, text: p.text, waiting: p.idleAt == null && !p.quiet }));
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Held prompts ────────────────────────────────────────────────────
+  // A prompt sent while this app's own Claude chat is busy is held here, not pushed into the running turn,
+  // so it can still be edited or cancelled. When the turn ends the oldest one goes, then the next at the
+  // next turn end. A turn the user stopped, a failed turn, a closed process or a failed send pauses the
+  // chat's queue and keeps every prompt; sending one by hand resumes it. Lives in the page, so a reload
+  // drops it. q: { items: [{ id, chatId, sessionId, req, text, files, at, error }], paused: Set<chatId>,
+  // sending: Set<chatId> }.
+  const holdState = () => ({ items: [], paused: new Set(), sending: new Set() });
+  let holdSeq = 0;
+  // req: the send request as it stood when the prompt was typed (prompt, attachments, cwd, options).
+  function holdAdd(q, { chatId, sessionId, req, text, files }, now) {
+    const it = { id: `h${++holdSeq}`, chatId: chatId || null, sessionId: sessionId || null, req: req || {}, text: String(text || ''), files: files || [], at: now, error: null };
+    q.items.push(it);
+    return it;
+  }
+  // A chat's held prompts, oldest first: by its live chat id, or by session once that process is gone.
+  const holdFor = (q, chatId, sessionId) => q.items.filter((it) => (chatId && it.chatId === chatId) || (sessionId && it.sessionId === sessionId));
+  // Removes one prompt. → it, or null.
+  function holdTake(q, id) {
+    const i = q.items.findIndex((it) => it.id === id);
+    if (i < 0) return null;
+    const [it] = q.items.splice(i, 1);
+    if (!q.items.some((x) => x.chatId === it.chatId)) q.paused.delete(it.chatId);
+    return it;
+  }
+  // A send that failed: the prompt goes back to the front of its chat's queue, with the error, and the queue pauses.
+  function holdRestore(q, it, error) {
+    const i = q.items.findIndex((x) => x.chatId === it.chatId);
+    q.items.splice(i < 0 ? q.items.length : i, 0, { ...it, error: error || null });
+    q.paused.add(it.chatId);
+  }
+  // The chat's session id arrived (a new chat's init, or a resume under a new id).
+  function holdRekey(q, chatId, sessionId) {
+    if (!chatId || !sessionId) return;
+    for (const it of q.items) if (it.chatId === chatId) it.sessionId = sessionId;
+  }
+  // A prompt went out through another process (the old one had closed): the rest follow that one.
+  function holdMove(q, fromChatId, sessionId, toChatId) {
+    if (!toChatId) return;
+    for (const it of q.items) if (it.chatId === fromChatId || (sessionId && it.sessionId === sessionId)) it.chatId = toChatId;
+    if (q.paused.delete(fromChatId)) q.paused.add(toChatId);
+  }
+  // A turn ended. end: { aborted, error, closed }. → 'send' (send holdNext now), 'pause', or null.
+  function holdOnEnd(q, chatId, end) {
+    const e = end || {};
+    if (!q.items.some((it) => it.chatId === chatId)) { q.paused.delete(chatId); return null; }
+    if (e.aborted || e.error || e.closed) { q.paused.add(chatId); return 'pause'; }
+    if (q.paused.has(chatId) || q.sending.has(chatId)) return null;
+    return 'send';
+  }
+  // The next prompt to send for a chat that is not paused or already sending, or null.
+  const holdNext = (q, chatId) => (q.paused.has(chatId) || q.sending.has(chatId) ? null : q.items.find((it) => it.chatId === chatId) || null);
   // ─────────────────────────────────────────────────────────
 
   // ───── Attachments ────────────────────────────────────────────────────
@@ -281,6 +336,7 @@
     liveChat, itemSig, runningTasks, runningChange, taskItem, engineFor, engineReady, meterRows, ENGINES,
     streamMsg, applyStream, pruneStream, endStreams, streamBlocks,
     addPending, prunePending, idlePending, pendingFor,
+    holdState, holdAdd, holdFor, holdTake, holdRestore, holdRekey, holdMove, holdOnEnd, holdNext,
     fmtBytes, attIcon, typeFromName,
   };
 });

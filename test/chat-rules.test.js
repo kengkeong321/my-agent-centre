@@ -295,3 +295,63 @@ test('pending prompts: a turn that ends without taking one drops the waiting mar
   R.idlePending(st, 's', 21000);
   assert.equal(R.prunePending(st, 's', [{ role: 'user', text: 'third', ts: 21500 }], 22000), 1);
 });
+
+test('held prompts: kept per chat in order, sent one per turn end', () => {
+  const q = R.holdState();
+  const a = R.holdAdd(q, { chatId: 'c1', sessionId: 's1', req: { prompt: 'one' }, text: 'one' }, 1);
+  const b = R.holdAdd(q, { chatId: 'c1', sessionId: 's1', req: { prompt: 'two' }, text: 'two' }, 2);
+  R.holdAdd(q, { chatId: 'c2', sessionId: 's2', text: 'other' }, 3);
+  assert.deepEqual(R.holdFor(q, 'c1', null).map((it) => it.text), ['one', 'two']);
+  assert.deepEqual(R.holdFor(q, null, 's2').map((it) => it.text), ['other']);
+  assert.equal(R.holdOnEnd(q, 'c1', {}), 'send');
+  assert.equal(R.holdNext(q, 'c1'), a);
+  q.sending.add('c1');
+  assert.equal(R.holdNext(q, 'c1'), null, 'one send at a time');
+  assert.equal(R.holdOnEnd(q, 'c1', {}), null);
+  q.sending.delete('c1');
+  assert.equal(R.holdTake(q, a.id), a);
+  assert.equal(R.holdNext(q, 'c1'), b);
+  assert.equal(R.holdTake(q, 'nope'), null);
+  assert.equal(R.holdOnEnd(q, 'c9', {}), null, 'nothing held');
+});
+
+test('held prompts: stop, error, close and a failed send pause the queue and keep every prompt', () => {
+  for (const end of [{ aborted: true }, { error: 'boom' }, { closed: true }]) {
+    const q = R.holdState();
+    R.holdAdd(q, { chatId: 'c1', text: 'x' }, 1);
+    assert.equal(R.holdOnEnd(q, 'c1', end), 'pause');
+    assert.equal(R.holdNext(q, 'c1'), null);
+    assert.equal(R.holdOnEnd(q, 'c1', {}), null, 'a later normal end keeps it paused');
+    assert.equal(R.holdFor(q, 'c1').length, 1);
+  }
+  const q = R.holdState();
+  const a = R.holdAdd(q, { chatId: 'c1', text: 'a' }, 1);
+  R.holdAdd(q, { chatId: 'c1', text: 'b' }, 2);
+  const took = R.holdTake(q, a.id);
+  R.holdRestore(q, took, 'Could not send.');
+  assert.deepEqual(R.holdFor(q, 'c1').map((it) => [it.text, it.error]), [['a', 'Could not send.'], ['b', null]]);
+  assert.ok(q.paused.has('c1'));
+});
+
+test('held prompts: the pause goes with the last prompt; session ids and a new process carry over', () => {
+  const q = R.holdState();
+  const a = R.holdAdd(q, { chatId: 'c1', text: 'a' }, 1);
+  q.paused.add('c1');
+  R.holdTake(q, a.id);
+  assert.ok(!q.paused.has('c1'));
+  R.holdAdd(q, { chatId: 'c1', text: 'b' }, 2);
+  R.holdAdd(q, { chatId: 'c1', text: 'c' }, 3);
+  R.holdRekey(q, 'c1', 's1');
+  assert.deepEqual(R.holdFor(q, null, 's1').map((it) => it.text), ['b', 'c']);
+  q.paused.add('c1');
+  R.holdMove(q, 'c1', 's1', 'c2');
+  assert.deepEqual(R.holdFor(q, 'c2').map((it) => it.text), ['b', 'c']);
+  assert.ok(q.paused.has('c2') && !q.paused.has('c1'));
+});
+
+test('sent prompts: a quiet entry is drawn without the waiting mark', () => {
+  const st = new Map();
+  R.addPending(st, 's', 'loud', [], 0);
+  R.addPending(st, 's', 'quiet', [], 0, true);
+  assert.deepEqual(R.pendingFor(st, 's').map((p) => p.waiting), [true, false]);
+});
