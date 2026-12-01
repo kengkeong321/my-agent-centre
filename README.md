@@ -67,7 +67,6 @@
 
 > [!NOTE]
 > Windows SmartScreen may show **Windows protected your PC** for new releases. Choose **More info → Run anyway**.
-> Code signing through SignPath Foundation is being set up; see the [code signing policy](#code-signing-policy).
 
 **You need** Windows, and Claude Code, OpenAI Codex or both (**Get started** installs them). VS Code is optional.
 
@@ -199,29 +198,6 @@ scripts/    stage-web.js (builds src-tauri/web), release-feeds.js (writes the up
 ```
 
 </details>
-
-<details>
-<summary>Making a release (owner)</summary>
-
-Every push to `main` (except one that changes only `*.md` or `docs/`), or a manual run of
-[release-tauri.yml](.github/workflows/release-tauri.yml), builds the installer and publishes
-`DevTool-Setup.exe`, its `.sig` and the `latest.json` update feed as a release here.
-
-The version is major.minor from [tauri.conf.json](src-tauri/tauri.conf.json) plus the next free patch number,
-so 3.0 publishes 3.0.0, 3.0.1, and so on. The workflow needs the `TAURI_SIGNING_PRIVATE_KEY` and
-`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets.
-
-The installer is Authenticode-signed through SignPath once the repository variables
-`SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG` and `SIGNPATH_SIGNING_POLICY_SLUG` and the secret
-`SIGNPATH_API_TOKEN` are set. Each release then waits for an approver in SignPath.
-
-</details>
-
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
-[SignPath Foundation](https://signpath.org/). The roles, what is signed and the privacy policy are in
-[docs/code-signing-policy.md](docs/code-signing-policy.md).
 
 ## Licence
 

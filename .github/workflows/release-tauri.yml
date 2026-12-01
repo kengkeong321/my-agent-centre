@@ -17,13 +17,6 @@
 #   TAURI_SIGNING_PRIVATE_KEY          the updater signing key (minisign, from `cargo tauri signer generate`);
 #                                       its public key is plugins.updater.pubkey in tauri.conf.json
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password (empty if none)
-#   SIGNPATH_API_TOKEN                  SignPath CI user token; needed once SIGNPATH_ORGANIZATION_ID is set
-#
-# Variables (Authenticode signing through the free SignPath Foundation programme; while
-# SIGNPATH_ORGANIZATION_ID is unset the installer ships unsigned, as before):
-#   SIGNPATH_ORGANIZATION_ID            the SignPath organization id
-#   SIGNPATH_PROJECT_SLUG               the project slug in SignPath
-#   SIGNPATH_SIGNING_POLICY_SLUG        release-signing (an approver approves every request in SignPath)
 name: Release (Tauri)
 
 on:
@@ -109,10 +102,6 @@ jobs:
   build:
     runs-on: windows-latest
     environment: release
-    # SignPath reads the unsigned installer from this run's artifacts.
-    permissions:
-      contents: read
-      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -121,19 +110,8 @@ jobs:
         shell: bash
         env:
           KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          SIGNPATH_ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-          SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          SIGNPATH_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
         run: |
           [ -n "$KEY" ] || { echo "::error::secret TAURI_SIGNING_PRIVATE_KEY is not set"; exit 1; }
-          if [ -n "$SIGNPATH_ORG" ]; then
-            [ -n "$SIGNPATH_TOKEN" ] || { echo "::error::secret SIGNPATH_API_TOKEN is not set"; exit 1; }
-            [ -n "$SIGNPATH_PROJECT" ] || { echo "::error::variable SIGNPATH_PROJECT_SLUG is not set"; exit 1; }
-            [ -n "$SIGNPATH_POLICY" ] || { echo "::error::variable SIGNPATH_SIGNING_POLICY_SLUG is not set"; exit 1; }
-          else
-            echo "::notice::SIGNPATH_ORGANIZATION_ID is not set; the installer ships without an Authenticode signature"
-          fi
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -193,60 +171,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: cargo tauri build --bundles nsis
 
-      # ───── Authenticode signing (SignPath) ─────
-      # Free code signing provided by SignPath.io, certificate by SignPath Foundation. The setup goes up as
-      # a run artifact, SignPath signs it after an approver approves the request, and the signed copy comes
-      # back to $RUNNER_TEMP/signed. Authenticode changes the file's bytes, so the updater signature that
-      # cargo tauri build wrote no longer matches: sign the signed copy again with the updater key.
-      - name: Stage unsigned installer
-        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
-        shell: bash
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/unsigned"
-          cp "src-tauri/target/release/bundle/nsis/Dev Tool_${VERSION}_x64-setup.exe" "$RUNNER_TEMP/unsigned/DevTool-Setup.exe"
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        id: unsigned
-        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
-        with:
-          name: DevTool-unsigned-${{ steps.version.outputs.version }}
-          path: ${{ runner.temp }}/unsigned/DevTool-Setup.exe
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Sign installer
-        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          wait-for-completion: true
-          # Release signing waits for a person to approve the request in SignPath.
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: ${{ runner.temp }}/signed
-
-      - name: Check signature and re-sign for the updater
-        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
-        shell: pwsh
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          $exe = Join-Path $env:RUNNER_TEMP 'signed/DevTool-Setup.exe'
-          if (-not (Test-Path $exe)) { Write-Output "::error::SignPath returned no DevTool-Setup.exe"; exit 1 }
-          $sig = Get-AuthenticodeSignature $exe
-          Write-Output "Authenticode: $($sig.Status), $($sig.SignerCertificate.Subject)"
-          if ($sig.Status -ne 'Valid') { Write-Output "::error::signed installer has no valid Authenticode signature ($($sig.Status))"; exit 1 }
-          cargo tauri signer sign --app-version $env:VERSION $exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      # ─────────────────────────────────────────────────────────
-
       # A fixed installer name, its signature, and the feed file.
       - name: Collect assets
         shell: bash
@@ -256,8 +180,6 @@ jobs:
           out="$RUNNER_TEMP/assets"; mkdir -p "$out"
           # Pick this run's installer by version, never by glob, in case the bundle folder holds an older one.
           exe="src-tauri/target/release/bundle/nsis/Dev Tool_${VERSION}_x64-setup.exe"
-          # The Authenticode-signed copy, when SignPath signing ran.
-          if [ -f "$RUNNER_TEMP/signed/DevTool-Setup.exe" ]; then exe="$RUNNER_TEMP/signed/DevTool-Setup.exe"; fi
           [ -f "$exe" ] && [ -f "$exe.sig" ] || { echo "::error::$exe or its .sig not built"; ls -la src-tauri/target/release/bundle/nsis; exit 1; }
           cp "$exe" "$out/DevTool-Setup.exe"
           cp "$exe.sig" "$out/DevTool-Setup.exe.sig"
