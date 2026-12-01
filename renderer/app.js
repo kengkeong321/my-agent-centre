@@ -440,7 +440,7 @@
   const curSql = () => { const s = curSession(); return s && S.activity.key === s.key ? S.activity.sql : []; };
 
   const PANELS = {
-    chat: { label: () => 'Claude Code', icon: 'claude', where: 'tab' },
+    chat: { label: () => 'DevT Code', icon: 'devt', where: 'tab' },
     agents: { label: () => 'Agents', icon: 'agents', where: 'tab', visible: () => K.panels.agents }, // shown only in the Agents window
     // A file opened from the Explorer: one Monaco editor behind every file tab (see Editor).
     editor: { label: () => 'Editor', icon: 'doc', where: 'tab', visible: () => fileTabs().length > 0 },
@@ -564,7 +564,7 @@
     renderShell();
     dirty();
   }
-  // The × on the Claude Code tab drops the pending New session (its draft is kept for that folder).
+  // The × on the DevT Code tab drops the pending New session (its draft is kept for that folder).
   // On screen, the nearest session tab takes over; a file tab in front stays in front.
   function closeNewTab() {
     C.newFor = null;
@@ -683,7 +683,7 @@
     }
   }
 
-  // VS Code-style tabs: one per opened session (closable), the untitled "Claude Code" tab after them while
+  // VS Code-style tabs: one per opened session (closable), the untitled "DevT Code" tab after them while
   // nothing is selected, and the Agents tab when it is open. Plan and SQL are pop-ups, not tabs.
   // A session that finished while it was not on screen shows a green dot on its tab until it is viewed;
   // "viewed" is remembered per session as the last activity time seen.
@@ -735,7 +735,7 @@
     }
     // After the open tabs, so a new session opens to the right; select() later appends its key in the same slot.
     // A pending New session keeps its tab while another one is selected; × drops it (closeNewTab).
-    if (!S.selected || C.newFor) items.push({ id: 'chat', label: 'Claude Code', icon: 'claude', st: '', ask: false, title: C.newFor ? `New session in ${C.newFor}` : 'Claude Code', closable: !!C.newFor || items.length > 0, on: act === 'chat' && !S.selected });
+    if (!S.selected || C.newFor) items.push({ id: 'chat', label: 'DevT Code', icon: 'devt', st: '', ask: false, title: C.newFor ? `New session in ${C.newFor}` : 'DevT Code', closable: !!C.newFor || items.length > 0, on: act === 'chat' && !S.selected });
     const sig = JSON.stringify(items);
     if (bar.dataset.sig === sig) return; // same tab count; width changes reach fitTabs through its ResizeObserver
     bar.dataset.sig = sig;
@@ -1451,24 +1451,28 @@
   // The right-hand pane follows the selected session: prompts, replies, and every tool call with its
   // input and result, subagents nested under the Agent call that started them. Watch-only.
   const RUNNING_MAX_MS = 15 * 60000; // an unanswered call older than this was interrupted, not running
-  // The welcome screen: the wordmark, a Clawd GIF and a hint. The composer below it is live.
-  const SUNBURST = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.5 13.3 8.8 19.4 4.6 15.2 10.7 22.5 12 15.2 13.3 19.4 19.4 13.3 15.2 12 22.5 10.7 15.2 4.6 19.4 8.8 13.3 1.5 12 8.8 10.7 4.6 4.6 10.7 8.8z"/></svg>';
+  // The welcome screen: the wordmark, a DevT GIF and a hint. The composer below it is live.
+  // The DevT mark: a line-art robot head, the same outline style as the DevT GIFs (and the .ic.devt tab icon).
+  const DEVT_MARK = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path d="M12 7V4"/><circle cx="12" cy="2.6" r="1.4"/><rect x="4" y="7" width="16" height="13" rx="3.5"/><path d="M2 12v3M22 12v3"/>'
+    + '<rect x="8.2" y="11" width="1.6" height="4" rx=".8" fill="currentColor" stroke="none"/><rect x="14.2" y="11" width="1.6" height="4" rx=".8" fill="currentColor" stroke="none"/></svg>';
   const ROBOT = '<svg viewBox="0 0 22 18" shape-rendering="crispEdges" aria-hidden="true">'
     + '<rect x="10" y="0" width="2" height="1"/><rect x="4" y="1" width="14" height="1"/><rect x="3" y="2" width="16" height="1"/>'
     + '<rect x="2" y="3" width="18" height="7"/><rect class="eye" x="6" y="4" width="3" height="3"/><rect class="eye" x="13" y="4" width="3" height="3"/>'
     + '<rect x="9" y="10" width="4" height="1"/><rect x="5" y="11" width="12" height="4"/><rect x="7" y="15" width="2" height="3"/><rect x="13" y="15" width="2" height="3"/></svg>';
-  // The welcome screen and the New session panel show one of these Clawd GIFs (renderer/assets/clawd),
-  // picked at random; a file that fails to load falls back to the pixel robot.
-  const CLAWD_GIFS = ['celebrate', 'sleep', 'dizzy', 'heart', 'laptop'];
-  const clawdGif = () => el('img', {
-    class: 'clawd', alt: '',
-    src: `assets/clawd/${CLAWD_GIFS[Math.floor(Math.random() * CLAWD_GIFS.length)]}.gif`,
+  // The welcome screen and the New session panel show one of these line-art DevT robot GIFs
+  // (renderer/assets/devt, drawn by scripts/make-devt-gifs.py), picked at random; a file that fails to
+  // load falls back to the pixel robot.
+  const DEVT_GIFS = ['celebrate', 'sleep', 'dizzy', 'heart', 'laptop'];
+  const devtGif = () => el('img', {
+    class: 'devt-gif', alt: '',
+    src: `assets/devt/${DEVT_GIFS[Math.floor(Math.random() * DEVT_GIFS.length)]}.gif`,
     onerror: (e) => e.target.replaceWith(el('div', { class: 'robot', html: ROBOT })),
   });
-  const wordmark = () => el('div', { class: 'wordmark', html: `${SUNBURST}<span>Claude Code</span>` });
+  const wordmark = () => el('div', { class: 'wordmark', html: `${DEVT_MARK}<span>DevT Code</span>` });
   const emptyView = el('div', { class: 'welcome' }, wordmark(),
     el('div', { class: 'hero' },
-      clawdGif(),
+      devtGif(),
       el('div', { class: 'hint', text: 'Type / to see commands and skills.' })));
 
   function select(key) {
@@ -2230,7 +2234,7 @@
   function newSessionView() {
     if (C.newView && C.newView._for === C.newFor) { renderRecentList(C.newView._recent); return C.newView; }
     const v = el('div', { class: 'welcome new-session' }, wordmark(), el('div', { class: 'hero' },
-      clawdGif(),
+      devtGif(),
       el('b', { text: 'New session' }),
       el('div', { class: 'path', text: C.newFor }),
       el('div', { class: 'row' },
@@ -2261,7 +2265,7 @@
   function startView(e) {
     if (e.view) return e.view;
     const v = el('div', { class: 'welcome new-session' }, wordmark(), el('div', { class: 'hero' },
-      clawdGif(),
+      devtGif(),
       el('b', { text: 'New session' }),
       el('div', { class: 'path', text: e.cwd }),
       el('div', { class: 'small muted hint', text: startHint(e) })),
@@ -6182,7 +6186,7 @@
     if (editorTab() === 'cli' && S.ui.cli) { cliClose(S.ui.cli); return; }
     if (S.selected && S.ui.tabs.includes(S.selected)) closeSessionTab(S.selected);
   }
-  // The tab strip as drawn: S.ui.tabs, then the untitled Claude Code tab when nothing is selected.
+  // The tab strip as drawn: S.ui.tabs, then the untitled DevT Code tab when nothing is selected.
   function tabOrder() {
     const o = [];
     for (const k of S.ui.tabs) if (isFileTab(k) || (isCliTab(k) && CL.panes.has(k)) || tabSession(k)) o.push(k);
