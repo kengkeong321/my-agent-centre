@@ -642,10 +642,16 @@ impl Chats {
         self.inner.prewarm_on.store(on, Ordering::SeqCst);
         if !on {
             self.inner.drop_spare();
-            let kept: Vec<String> = lock(&self.inner.st).probes.iter().filter(|(_, p)| p.keep).map(|(k, _)| k.clone()).collect();
-            for k in kept {
-                self.inner.drop_probe(&k);
-            }
+            self.drop_kept_probes();
+        }
+    }
+
+    /// Closes the kept probes (the usage meter's). A process started while signed out keeps answering
+    /// "no plan limits" after sign-in, so the app calls this when Claude becomes signed in.
+    pub fn drop_kept_probes(&self) {
+        let kept: Vec<String> = lock(&self.inner.st).probes.iter().filter(|(_, p)| p.keep).map(|(k, _)| k.clone()).collect();
+        for k in kept {
+            self.inner.drop_probe(&k);
         }
     }
 

@@ -723,7 +723,7 @@
       if (isStartKey(key)) {
         const e = C.starting.get(key.slice(START.length));
         if (!e) continue;
-        items.push({ id: key, label: e.label, icon: 'claude', st: e.ended ? '' : 'live', dot: '', ask: false, title: e.label, closable: true, session: true, on: act === 'chat' && S.selected === key });
+        items.push({ id: key, label: e.label, icon: 'devt', st: e.ended ? '' : 'live', dot: '', ask: false, title: e.label, closable: true, session: true, on: act === 'chat' && S.selected === key });
         continue;
       }
       const s = S.sessions.get(key);
@@ -731,7 +731,7 @@
       const st = sessionStatus(s, now);
       const label = sTitle(s);
       const dot = st === 'ask' ? 'ask' : st === 'idle' && !s.dormant && s.lastTs > (seen[key] || 0) ? 'done' : '';
-      items.push({ id: key, label, icon: 'claude', st, dot, ask: st === 'ask', title: label, closable: true, session: true, on: act === 'chat' && S.selected === key });
+      items.push({ id: key, label, icon: 'devt', st, dot, ask: st === 'ask', title: label, closable: true, session: true, on: act === 'chat' && S.selected === key });
     }
     // After the open tabs, so a new session opens to the right; select() later appends its key in the same slot.
     // A pending New session keeps its tab while another one is selected; × drops it (closeNewTab).
@@ -749,7 +749,7 @@
       ondblclick: x.file ? () => pinTab(x.path) : null,
       onauxclick: x.closable ? (e) => { if (e.button === 1) { e.preventDefault(); closeTab(x); } } : null,
       onpointerdown: x.session || x.file || x.cli ? (e) => onTabPointerDown(e, x.id) : null,
-    }, // finished and not yet viewed → green dot, needs you → sky-blue dot, working → the coral sunburst
+    }, // finished and not yet viewed → green dot, needs you → sky-blue dot, working → the coral robot
     x.file ? el('span', { class: 'ex-ic', 'data-kind': x.kind, 'data-glyph': GLYPH[x.kind] || '', 'aria-hidden': 'true' })
       : x.dot ? el('span', { class: `tdot ${x.dot}`, 'aria-hidden': 'true' })
         : el('span', { class: `ic ${x.icon}${x.st === 'live' ? ' st-live' : ''}`, 'aria-hidden': 'true' }),
@@ -3848,6 +3848,11 @@
     let name = !row ? prettyModel(id)
       : row.value === 'default' ? (row.description || '').split('·')[0].trim() || row.displayName
         : row.displayName;
+    // Newer CLIs name alias rows without a version ('Opus'); take it from the resolved id.
+    if (row && name && !/\d/.test(name) && row.resolvedModel) {
+      const v = prettyModel(row.resolvedModel);
+      if (/\d/.test(v)) name = v;
+    }
     if (/\[1m\]$/i.test(id) && !/1M/.test(name)) name += ' (1M)';
     return name;
   }

@@ -204,6 +204,26 @@ impl Usage {
         *lock(&self.inner.timer) = Some(t.abort_handle());
     }
 
+    /// Claude became signed in (the caller has closed the old kept process): the meter starts over. The
+    /// state goes back to loading, so a "no plan limits" answer from the signed-out process no longer hides
+    /// it, then a fresh poll runs after any poll already in flight (that one may still ask the old process).
+    pub async fn restart(&self) {
+        if !self.enabled() {
+            return;
+        }
+        let state = {
+            let mut st = lock(&self.inner.state);
+            *st = json!({ "ok": false, "loading": true, "available": null, "rows": [], "at": 0, "error": null });
+            st.clone()
+        };
+        self.inner.emitter.emit("update", state);
+        let in_flight = lock(&self.inner.busy).clone();
+        if let Some(b) = in_flight {
+            b.await;
+        }
+        self.poll().await;
+    }
+
     pub fn on_focus(&self) {
         if self.enabled() && now_ms().saturating_sub(*lock(&self.inner.checked_at)) > FOCUS_RECHECK_MS {
             let me = self.clone();
@@ -345,6 +365,40 @@ mod tests {
         assert_eq!(b, c);
         u.poll().await;
         assert_eq!(*lock(&n), 2, "a poll after the shared one finished asks again");
+    }
+
+    #[tokio::test]
+    async fn restart_after_sign_in_polls_again_after_the_signed_out_answer() {
+        // First answer: the signed-out process (no plan limits). It is still in flight when sign-in lands.
+        let signed_in = Arc::new(AtomicBool::new(false));
+        let n = Arc::new(Mutex::new(0));
+        let (s2, n2) = (signed_in.clone(), n.clone());
+        let rec = Recorder::new();
+        let u = Usage::with_control(
+            rec.clone(),
+            Arc::new(move |_| {
+                *lock(&n2) += 1;
+                let on = s2.load(Ordering::SeqCst);
+                async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    if on {
+                        json!({ "ok": true, "data": { "rate_limits_available": true, "rate_limits": { "seven_day": { "utilization": 19, "resets_at": R2 } } } })
+                    } else {
+                        json!({ "ok": true, "data": { "rate_limits_available": false, "rate_limits": null } })
+                    }
+                }
+                .boxed()
+            }),
+        );
+        let old = { let u = u.clone(); tokio::spawn(async move { u.poll().await }) };
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        signed_in.store(true, Ordering::SeqCst);
+        u.restart().await;
+        old.await.unwrap();
+        assert_eq!(*lock(&n), 2, "the in-flight poll is not reused as the fresh one");
+        assert_eq!(u.get()["available"], true);
+        assert_eq!(cols(&u.get()["rows"]), vec![json!(["Week", 19, R2])]);
+        assert_eq!(rec.named("update")[0]["loading"], true, "the meter starts over at loading");
     }
 
     #[tokio::test]

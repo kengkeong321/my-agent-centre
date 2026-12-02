@@ -3,7 +3,7 @@
 use crate::windows::Windows;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use tauri::{AppHandle, Manager};
 
@@ -60,6 +60,10 @@ pub struct App {
     pub codex_history: dt_codex::CodexHistory,
     pub peer: dt_codex::Peer,
     pub mcp_live: dt_proc::mcp_live::McpLive,
+    /// Claude's sign-in as the last engines status saw it (claude_sign_of), and when a window focus last
+    /// re-read it while signed out.
+    claude_sign: Mutex<Option<(bool, String)>>,
+    sign_checked_at: AtomicU64,
     stopped: AtomicBool,
 }
 
@@ -175,6 +179,23 @@ impl dt_core::Emit for CodexSink {
     }
 }
 
+// Engine status goes to the page and to the app, which restarts the usage meter when Claude becomes
+// signed in (on_engines_changed).
+struct EnginesSink(Weak<App>, dt_core::Emitter);
+impl dt_core::Emit for EnginesSink {
+    fn emit(&self, event: &str, payload: Value) {
+        if event == "changed" {
+            if let Some(a) = self.0.upgrade() {
+                a.on_engines_changed(&payload);
+            }
+        }
+        self.1.emit(event, payload);
+    }
+    fn emit_to(&self, label: &str, event: &str, payload: Value) {
+        self.1.emit_to(label, event, payload);
+    }
+}
+
 struct WatcherSink(Weak<App>);
 impl dt_core::Emit for WatcherSink {
     fn emit(&self, event: &str, payload: Value) {
@@ -185,6 +206,26 @@ impl dt_core::Emit for WatcherSink {
     fn emit_to(&self, _: &str, event: &str, payload: Value) {
         self.emit(event, payload);
     }
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Claude sign-in rules ────────────────────────────────────────────────────
+const SIGN_RECHECK_MS: u64 = 15 * 1000;
+
+/// Claude's sign-in in an engines status: (signed in, account email). None while Claude is switched off.
+fn claude_sign_of(s: &Value) -> Option<(bool, String)> {
+    let c = &s["claude"];
+    if !c.is_object() || c["enabled"] == json!(false) {
+        return None;
+    }
+    let signed = c["installed"] == json!(true) && c["signedIn"] == json!(true);
+    Some((signed, c["account"]["email"].as_str().unwrap_or("").to_string()))
+}
+
+/// Signed in now, and the last status was signed out or another account. A first status (last None) is
+/// not a sign-in: the meter's process was started with these credentials.
+fn signed_in_now(last: Option<&(bool, String)>, now: &(bool, String)) -> bool {
+    now.0 && last.is_some_and(|l| !l.0 || l.1 != now.1)
 }
 // ─────────────────────────────────────────────────────────
 
@@ -228,7 +269,7 @@ impl App {
                 let w = weak.clone();
                 Arc::new(move || w.upgrade().map(|a| a.config.lock().unwrap().config["vscode"].clone()).unwrap_or(Value::Null))
             });
-            let engines = dt_claude::engines::Engines::new(sink(&windows, engine_events));
+            let engines = dt_claude::engines::Engines::new(Arc::new(EnginesSink(weak.clone(), sink(&windows, engine_events))));
             // Codex chats share the Claude chats' Approvals, so one chat:reply answers either engine's cards.
             let codex = dt_codex::CodexChats::new(Arc::new(CodexSink(weak.clone(), sink(&windows, codex_events))), get_config.clone());
             codex.set_approvals(chats.approvals());
@@ -285,6 +326,8 @@ impl App {
                 codex_history,
                 peer,
                 mcp_live,
+                claude_sign: Mutex::new(None),
+                sign_checked_at: AtomicU64::new(0),
                 stopped: AtomicBool::new(false),
             }
         });
@@ -321,6 +364,7 @@ impl App {
                     let _rt = tauri::async_runtime::handle().inner().enter();
                     a.vscode.on_focus();
                     a.engines.on_focus();
+                    a.recheck_claude_sign();
                     a.usage.on_focus();
                     a.mcp_live.on_focus();
                 }
@@ -403,6 +447,43 @@ impl App {
         }
         self.apply_engines();
         json!({ "ok": true, "status": self.engines.status(false).await })
+    }
+    // ─────────────────────────────────────────────────────────
+
+    // ───── Claude sign-in ────────────────────────────────────────────────────
+    /// Engines status changed. Claude signed in (or onto another account) since the last status: the usage
+    /// meter's kept process was started signed out and keeps answering "no plan limits", so it is closed and
+    /// the meter polls again from a fresh one.
+    fn on_engines_changed(&self, s: &Value) {
+        let now = claude_sign_of(s);
+        let fresh = {
+            let mut last = self.claude_sign.lock().unwrap();
+            let fresh = now.as_ref().is_some_and(|n| signed_in_now(last.as_ref(), n));
+            *last = now;
+            fresh
+        };
+        if fresh {
+            self.chats.drop_kept_probes();
+            let u = self.usage.clone();
+            tauri::async_runtime::spawn(async move { u.restart().await });
+        }
+    }
+
+    /// Window focus while Claude was last seen signed out: re-read the status (at most every 15 s), so a
+    /// sign-in done in a terminal or VS Code brings the meter back without waiting for the hourly check.
+    fn recheck_claude_sign(&self) {
+        if !self.engines.on("claude") || !matches!(*self.claude_sign.lock().unwrap(), Some((false, _))) {
+            return;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let last = self.sign_checked_at.load(Ordering::SeqCst);
+        if now.saturating_sub(last) < SIGN_RECHECK_MS || self.sign_checked_at.compare_exchange(last, now, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return;
+        }
+        let e = self.engines.clone();
+        tauri::async_runtime::spawn(async move {
+            e.status(false).await;
+        });
     }
     // ─────────────────────────────────────────────────────────
 
@@ -629,3 +710,31 @@ fn migrate_user_dir(new_dir: &std::path::Path) {
     copy_tree(&old, new_dir);
 }
 // ─────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod sign_tests {
+    use super::*;
+
+    fn st(enabled: bool, installed: bool, signed: bool, email: &str) -> Value {
+        json!({ "claude": { "enabled": enabled, "installed": installed, "signedIn": signed, "account": { "email": email } } })
+    }
+
+    #[test]
+    fn claude_sign_reads_the_status() {
+        assert_eq!(claude_sign_of(&st(true, true, true, "a@b.com")), Some((true, "a@b.com".into())));
+        assert_eq!(claude_sign_of(&st(true, true, false, "")), Some((false, String::new())));
+        assert_eq!(claude_sign_of(&st(true, false, true, "a@b.com")).map(|s| s.0), Some(false), "not installed is not signed in");
+        assert_eq!(claude_sign_of(&st(false, false, false, "")), None, "switched off");
+        assert_eq!(claude_sign_of(&json!({})), None);
+    }
+
+    #[test]
+    fn only_a_sign_in_after_a_seen_status_restarts_the_meter() {
+        let on = (true, "a@b.com".to_string());
+        assert!(!signed_in_now(None, &on), "the first status after launch");
+        assert!(signed_in_now(Some(&(false, String::new())), &on), "signed out, then in");
+        assert!(signed_in_now(Some(&(true, "x@y.com".into())), &on), "another account");
+        assert!(!signed_in_now(Some(&on), &on), "no change");
+        assert!(!signed_in_now(Some(&on), &(false, String::new())), "signing out");
+    }
+}

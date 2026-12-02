@@ -301,9 +301,9 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .stab { display: inline-flex; align-items: center; gap: 7px; height: 35px; padding: 0 12px; border: 0; border-right: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12.5px; white-space: nowrap; max-width: 240px; min-width: 36px; flex: 0 1 auto; cursor: pointer; }
 .stab:hover { color: var(--text); }
 .stab.on { background: var(--bg); color: var(--text); box-shadow: inset 0 1px 0 var(--brand); }
-.stab .ic.claude, .stab .ic.devt { color: var(--muted); }
-.stab.on .ic.claude, .stab .ic.claude.st-live, .stab.on .ic.devt { color: var(--brand); }
-.stab .ic.claude.st-ask { color: var(--ask, var(--warn)); }
+.stab .ic.devt { color: var(--muted); }
+.stab.on .ic.devt, .stab .ic.devt.st-live { color: var(--brand); }
+.stab .ic.devt.st-ask { color: var(--ask, var(--warn)); }
 .titlerow .page-btn { height: 24px; gap: 5px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; color: var(--text); }
 .page-btn .ic { width: 13px; height: 13px; background: currentColor; flex-shrink: 0; }
 .page-btn .flag { font-size: 11px; font-weight: 750; letter-spacing: .03em; padding: 1px 6px; border-radius: 99px; background: var(--brand); color: var(--brand-ink); }
