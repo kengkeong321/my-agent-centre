@@ -4776,6 +4776,10 @@
     tabs: new Map(), closing: new Set(),
     // Live device detection (flutterSync): on while the panel is on screen for a Flutter folder.
     live: false, poll: null, devTimer: null, devicesStale: false,
+    // The % a tab shows (lib/flutter-tabs.js): normPath -> 0..100 while `flutter run` starts or a hot
+    // reload/restart runs. pctMode: 'start' until the app is live, then 'reload'. pctTail: the end of the
+    // last output, so a step split across two chunks still counts. pctTimer: the clear after 100 or a stuck reload.
+    pct: new Map(), pctMode: new Map(), pctTail: new Map(), pctTimer: new Map(),
   };
   const FLUTTER_LOG_MAX = 200000;
   // A buffer trims back to FLUTTER_LOG_MAX only after it overruns by this much, so a busy run
@@ -4819,6 +4823,8 @@
   // What main says is alive in a folder. A reloaded page finds its running projects again this way.
   function flutterNoteLive(k, cwd, r) {
     if (r.running) F.running.set(k, r.running);
+    // A reloaded page finds a run already going: its startup is past, so only reloads show a %.
+    if (r.running === 'run' && !F.pctMode.has(k)) F.pctMode.set(k, 'reload');
     if (r.logs) F.logsOn.add(k);
     if (!r.running && !r.logs) return;
     if (!F.paths.has(k)) F.paths.set(k, cwd);
@@ -4899,6 +4905,45 @@
   function flutterTabStatus(k) {
     return FlutterTabs.tabStatus({ running: F.running.get(k) || null, logs: F.logsOn.has(k), exit: F.exit.get(k) || 0 });
   }
+  // The tab's %: steps read from `flutter run` output (FlutterTabs.startupPct / reloadStep).
+  const FLUTTER_PCT_HOLD = 800; // 100% stays this long, then the tab shows its dot alone again
+  const FLUTTER_RELOAD_MAX = 60000; // a reload that never prints its end line stops showing after this
+  function flutterPctShow(k, pct, ms = 0, then = null) {
+    clearTimeout(F.pctTimer.get(k));
+    F.pctTimer.delete(k);
+    if (pct == null) F.pct.delete(k); else F.pct.set(k, pct);
+    if (then) F.pctTimer.set(k, setTimeout(() => { F.pctTimer.delete(k); then(); }, ms));
+    renderFlutterTabs();
+  }
+  function flutterPctEnd(k) {
+    clearTimeout(F.pctTimer.get(k));
+    for (const m of [F.pct, F.pctMode, F.pctTail, F.pctTimer]) m.delete(k);
+  }
+  // Run output while `flutter run` is alive. Only the unfinished last line carries over to the next chunk.
+  function flutterPctFeed(k, text) {
+    const mode = F.pctMode.get(k);
+    if (!mode) return;
+    const all = (F.pctTail.get(k) || '') + text;
+    F.pctTail.set(k, all.slice(all.lastIndexOf('\n') + 1).slice(-200));
+    const was = F.pct.has(k) ? F.pct.get(k) : null;
+    if (mode === 'start') {
+      const pct = FlutterTabs.startupPct(all, was || 0);
+      if (pct === was) return;
+      if (pct < 100) { flutterPctShow(k, pct); return; }
+      flutterPctShow(k, 100, FLUTTER_PCT_HOLD, () => { F.pctMode.set(k, 'reload'); flutterPctShow(k, null); });
+      return;
+    }
+    const step = FlutterTabs.reloadStep(all);
+    if (step === 'fail') { if (was != null) flutterPctShow(k, null); return; }
+    if (step === 'done') { if (was != null && was < 100) flutterPctShow(k, 100, FLUTTER_PCT_HOLD, () => flutterPctShow(k, null)); return; }
+    if (step === 'start' && (was == null || was < 50)) flutterPctShow(k, 50, FLUTTER_RELOAD_MAX, () => flutterPctShow(k, null));
+  }
+  // Hot reload / Hot restart pressed on a live app: 0% until flutter answers.
+  function flutterReloadPressed(k) {
+    if (F.running.get(k) !== 'run' || F.pctMode.get(k) !== 'reload') return;
+    F.pctTail.set(k, '');
+    flutterPctShow(k, 0, FLUTTER_RELOAD_MAX, () => flutterPctShow(k, null));
+  }
   function flutterTabAdd(k, cwd) {
     if (F.tabs.has(k) || F.closing.has(k)) return;
     F.tabs.set(k, cwd);
@@ -4907,18 +4952,19 @@
   function renderFlutterTabs() {
     const bar = $('#flutterTabs');
     const selected = F.ui ? F.ui.k : null;
-    const items = [...F.tabs].map(([k, p]) => ({ k, p, name: baseName(p), status: flutterTabStatus(k), on: k === selected }));
+    const items = [...F.tabs].map(([k, p]) => ({ k, p, name: baseName(p), status: flutterTabStatus(k), pct: F.pct.has(k) ? F.pct.get(k) : null, on: k === selected }));
     bar.hidden = !F.on || !items.length;
     const sig = JSON.stringify(items);
     if (bar.dataset.sig === sig) return;
     bar.dataset.sig = sig;
     bar.replaceChildren(...items.map((x) => el('button', {
-      class: `dtab${x.on ? ' on' : ''}`, role: 'tab', 'aria-selected': String(x.on), title: `${x.p} · ${x.status}`,
+      class: `dtab${x.on ? ' on' : ''}`, role: 'tab', 'aria-selected': String(x.on), title: `${x.p} · ${x.status}${x.pct == null ? '' : ` · ${x.pct}%`}`,
       onclick: () => flutterPickFolder(x.p),
       onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); flutterTabClose(x.k); } },
     },
     el('span', { class: `fl-dot ${x.status}`, 'aria-hidden': 'true' }),
     el('span', { class: 'lbl', text: x.name }),
+    x.pct == null ? null : el('span', { class: 'fl-pct', text: `${x.pct}%` }),
     el('span', {
       class: 'x', role: 'button', tabindex: '0', title: `Close ${x.name}`, 'aria-label': `Close ${x.name}`,
       onclick: (e) => { e.stopPropagation(); flutterTabClose(x.k); },
@@ -4949,6 +4995,7 @@
     F.logs.delete(logKey(k, 'logs'));
     F.exit.delete(k);
     F.runOn.delete(k);
+    flutterPctEnd(k);
     if (selected && next) await flutterPickFolder(F.tabs.get(next));
     else if (selected) showLog();
     updateFlutter();
@@ -5044,8 +5091,8 @@
       F.runOn.set(u.k, d ? d.name : u.device.value);
       act(() => window.stage.flutter.run({ cwd: u.cwd, deviceId: u.device.value }), 'run');
     });
-    u.reload = btn('', 'Hot reload', 'Hot reload (r)', () => window.stage.flutter.input({ cwd: u.cwd, key: 'r' }));
-    u.restart = btn('', 'Hot restart', 'Hot restart (R)', () => window.stage.flutter.input({ cwd: u.cwd, key: 'R' }));
+    u.reload = btn('', 'Hot reload', 'Hot reload (r)', () => { flutterReloadPressed(u.k); window.stage.flutter.input({ cwd: u.cwd, key: 'r' }); });
+    u.restart = btn('', 'Hot restart', 'Hot restart (R)', () => { flutterReloadPressed(u.k); window.stage.flutter.input({ cwd: u.cwd, key: 'R' }); });
     u.stop = btn('danger', 'Stop', 'Stop flutter', () => window.stage.flutter.stop(u.cwd));
     u.logsBtn = btn('', 'Logs', 'Stream the device’s logs (flutter logs)', () => {
       if (F.logsOn.has(u.k)) { window.stage.flutter.stop(u.cwd, 'logs'); return; }
@@ -5176,6 +5223,7 @@
     const cut = all.length > FLUTTER_LOG_MAX + FLUTTER_LOG_SLACK;
     if (cut) all = all.slice(all.length - FLUTTER_LOG_MAX);
     F.logs.set(lk, all);
+    if (channel === 'run' && F.running.get(k) === 'run') flutterPctFeed(k, text);
     const u = F.ui;
     if (!u || u.k !== k || F.view !== channel) return;
     const d = FL_DOM;
@@ -5219,6 +5267,9 @@
       updateFlutter();
       return;
     }
+    // A new `flutter run` starts its tab at 0%; clean, or the process ending, shows none.
+    if (running === 'run' && F.running.get(k) !== 'run') { flutterPctEnd(k); F.pctMode.set(k, 'start'); F.pct.set(k, 0); }
+    else if (running !== 'run') flutterPctEnd(k);
     if (running) { F.running.set(k, running); F.exit.delete(k); } else F.running.delete(k);
     if (!running) {
       if (code && !closing) F.exit.set(k, code);

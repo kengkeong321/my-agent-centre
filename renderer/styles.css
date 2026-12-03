@@ -875,6 +875,8 @@ body.github-window .editor { grid-column: 1 / -1; }
 .fl-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--faint); }
 .fl-dot.running { background: var(--ok); }
 .fl-dot.failed { background: var(--danger); }
+/* `flutter run` startup / hot reload progress after the project name; tabular digits keep the tab width steady. */
+.fl-pct { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .fl-bar { flex: 1; flex-wrap: nowrap; overflow-x: auto; gap: 6px; }
 /* Items keep their natural width; a narrow window scrolls the bar instead of wrapping "Run output"
    or clipping "Device logs" (.seg has overflow:hidden, so it would shrink below its content). */
