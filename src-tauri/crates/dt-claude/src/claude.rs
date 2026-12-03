@@ -271,6 +271,20 @@ pub fn user_message(content: Value) -> Value {
     json!({ "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null })
 }
 
+/// A user message's words (a string, or its text blocks joined): how a replayed message is matched to
+/// the steered prompt it echoes. Image blocks are left out, as the CLI may re-encode them.
+pub fn content_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("text")).filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// How long after a turn ends without its steered prompts they may still start the next turn (they
+/// do within about two seconds); after that they are taken as dropped and the chat goes idle.
+const STEER_WAIT_MS: u64 = 15_000;
+
 /// A message with attachments: images and PDFs go inline (Claude sees / reads them), and every file is
 /// listed by path at the end so Claude can also open it with its tools (a video, an archive, …).
 const INLINE_IMAGE: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -346,6 +360,13 @@ struct ChatState {
     flush_timer: Option<AbortHandle>,
     commands_sig: Option<String>,
     last_used: u64,
+    /// Prompts steered into a running turn that the CLI has not read yet (their text, see content_text):
+    /// while any wait, a turn's end is not the chat's end, as the CLI runs them as the next turn.
+    steers: Vec<String>,
+    /// Steers given up on (a Stop, or STEER_WAIT_MS): if the CLI reads one after all, it starts a turn.
+    dropped: Vec<String>,
+    /// Gives up on unread steers a while after a turn ended without them (see STEER_WAIT_MS).
+    steer_timer: Option<AbortHandle>,
 }
 
 pub(crate) struct Chat {
@@ -1139,9 +1160,88 @@ impl Inner {
     }
 
     /// A prompt starting with '/' runs a command; its turn's result text is passed on (see pump()).
+    /// A prompt sent while the chat works is steered: the CLI reads it at the turn's next step, or runs
+    /// it as the next turn. It leaves the running turn's slash flag alone and is tracked until replayed.
     fn push_text(&self, chat: &Chat, text: &str, content: Value) {
-        chat.st().slash = text.starts_with('/');
+        {
+            let mut s = chat.st();
+            if s.busy && !text.starts_with('/') {
+                s.steers.push(content_text(&content));
+            } else {
+                s.slash = text.starts_with('/');
+            }
+        }
         chat.input.push(user_message(content));
+    }
+
+    /// A user message the CLI replayed as it read it. A steered one is taken now. A dropped one (a steer
+    /// the CLI runs after a Stop, or after STEER_WAIT_MS gave up on it) starts a turn while the chat is
+    /// idle. Any other replay (every prompt, a /command, a resume) changes nothing.
+    fn on_replay(self: &Arc<Self>, chat: &Arc<Chat>, m: &Value) {
+        let text = m.get("message").and_then(|x| x.get("content")).map(content_text).unwrap_or_default();
+        let restart = {
+            let mut s = chat.st();
+            if let Some(i) = s.steers.iter().position(|t| *t == text) {
+                s.steers.remove(i);
+                if s.steers.is_empty() {
+                    if let Some(t) = s.steer_timer.take() {
+                        t.abort();
+                    }
+                }
+                false
+            } else if let Some(i) = s.dropped.iter().position(|t| *t == text) {
+                s.dropped.remove(i);
+                !s.busy && !s.closed && !s.spare
+            } else {
+                false
+            }
+        };
+        if restart {
+            self.touch(chat, true);
+        }
+    }
+
+    /// A turn ended. True when steered prompts are still unread: the CLI runs them as the next turn, so
+    /// the chat stays busy. A stopped turn drops them (their replay restarts the chat if the CLI runs them
+    /// after all), and so does STEER_WAIT_MS if none comes.
+    fn steers_after_turn(self: &Arc<Self>, chat: &Arc<Chat>, aborted: bool) -> bool {
+        let mut s = chat.st();
+        if let Some(t) = s.steer_timer.take() {
+            t.abort();
+        }
+        s.dropped.clear();
+        if aborted || s.steers.is_empty() {
+            s.dropped = std::mem::take(&mut s.steers);
+            return false;
+        }
+        let (me, c) = (self.clone(), chat.clone());
+        s.steer_timer = Some(
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(STEER_WAIT_MS)).await;
+                me.give_up_steers(&c);
+            })
+            .abort_handle(),
+        );
+        true
+    }
+
+    /// STEER_WAIT_MS passed after a turn's end and its steered prompts were never read: the chat is idle.
+    fn give_up_steers(self: &Arc<Self>, chat: &Arc<Chat>) {
+        let gone = {
+            let mut cs = chat.st();
+            cs.steer_timer = None;
+            let gone = cs.busy && !cs.closed && !cs.steers.is_empty();
+            if gone {
+                cs.dropped = std::mem::take(&mut cs.steers);
+            }
+            gone
+        };
+        if gone {
+            self.touch(chat, false);
+            // The turn end the page held back for the steer (result with more): its queue goes on now.
+            let sid = chat.st().session_id.clone();
+            self.out(chat, json!({ "type": "result", "chatId": chat.id, "sessionId": sid, "error": null, "aborted": false, "more": false }));
+        }
     }
 
     /// spare: started by prewarm(), not registered until claim_spare(); its events wait in `held`.
@@ -1176,6 +1276,9 @@ impl Inner {
                 flush_timer: None,
                 commands_sig: None,
                 last_used: 0,
+                steers: vec![],
+                dropped: vec![],
+                steer_timer: None,
             }),
         });
         let weak_chat = Arc::downgrade(&chat);
@@ -1195,6 +1298,7 @@ impl Inner {
                 allow_dangerously_skip_permissions: true,
                 can_use_tool: Some(can_use_tool),
                 include_partial_messages: true,
+                replay_user_messages: true,
                 model,
                 effort,
                 settings: ultracode.then(|| json!({ "ultracode": true })),
@@ -1434,13 +1538,19 @@ impl Inner {
                 self.emitter.emit("rate-limit", m.get("rate_limit_info").cloned().unwrap_or(Value::Null));
                 let (id, sid) = ids(&chat);
                 self.out(&chat, json!({ "type": "activity", "chatId": id, "sessionId": sid }));
+            } else if ty == "user" && m.get("isReplay").is_some_and(truthy) {
+                self.on_replay(&chat, &m);
             } else if ty == "result" {
                 self.end_stream(&chat);
-                self.touch(&chat, false);
                 let is_error = m.get("is_error").is_some_and(truthy);
                 // A turn the user stopped (Stop, Esc, a mid-turn prompt) ends "aborted_streaming" / "aborted_tools":
                 // the user's own action, not a failure, so no error banner.
                 let aborted = m.get("terminal_reason").and_then(Value::as_str).is_some_and(|r| r.starts_with("aborted_"));
+                // more: a steered prompt is still unread and runs as the next turn, so the chat stays busy.
+                let more = self.steers_after_turn(&chat, aborted);
+                if !more {
+                    self.touch(&chat, false);
+                }
                 let error = if is_error && !aborted {
                     // The CLI's "[ede_diagnostic] result_type=… stop_reason=…" line is internal noise.
                     let joined = m.get("errors").and_then(Value::as_array).map(|e| e.iter().map(|x| js_str(Some(x))).filter(|s| !s.trim_start().starts_with("[ede_diagnostic]")).collect::<Vec<_>>().join("\n")).unwrap_or_default();
@@ -1460,7 +1570,7 @@ impl Inner {
                     let _ = w.send(if is_error { Err(if error.is_string() { js_str(Some(&error)) } else { "Claude's turn failed.".to_string() }) } else { Ok(text) });
                 }
                 // aborted: the page pauses its held prompts after a stopped turn (chat-rules.js holdOnEnd).
-                let mut ev = json!({ "type": "result", "chatId": id, "sessionId": sid, "error": error, "aborted": aborted });
+                let mut ev = json!({ "type": "result", "chatId": id, "sessionId": sid, "error": error, "aborted": aborted, "more": more });
                 // A command run by the CLI itself (/context, /cost, …) answers only here.
                 let slash = std::mem::replace(&mut chat.st().slash, false);
                 if let Some(r) = m.get("result").and_then(Value::as_str) {

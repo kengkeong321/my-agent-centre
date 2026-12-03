@@ -35,6 +35,9 @@ fn chat(id: &str, sid: &str, mode: &str) -> Arc<Chat> {
             flush_timer: None,
             commands_sig: None,
             last_used: 0,
+            steers: vec![],
+            dropped: vec![],
+            steer_timer: None,
         }),
     })
 }
@@ -185,6 +188,86 @@ fn child_env_pins_the_entrypoint_and_drops_claudecode() {
     assert_eq!(get("CLAUDE_CODE_ENTRYPOINT"), vec!["sdk-ts"]);
     assert_eq!(get("DEV_TOOL"), vec!["1"]);
     assert!(get("CLAUDECODE").is_empty());
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Steering a running turn ────────────────────────────────────────────────────
+fn chat_events(rec: &Recorder) -> Vec<String> {
+    rec.named("chat").iter().map(|p| p["type"].as_str().unwrap_or("").to_string()).collect()
+}
+
+#[test]
+fn content_text_reads_strings_and_text_blocks_only() {
+    assert_eq!(content_text(&json!("hi")), "hi");
+    assert_eq!(content_text(&json!([{ "type": "image", "source": {} }, { "type": "text", "text": "a" }, { "type": "text", "text": "b" }])), "a\nb");
+    assert_eq!(content_text(&json!(null)), "");
+}
+
+#[tokio::test]
+async fn a_prompt_sent_while_busy_is_a_steer_and_keeps_the_turns_slash_flag() {
+    let (c, _) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    c.inner.push_text(&ch, "/cost", json!("/cost"));
+    assert!(ch.st().slash && ch.st().steers.is_empty());
+    ch.st().busy = true;
+    c.inner.push_text(&ch, "also this", json!([{ "type": "text", "text": "also this" }]));
+    assert!(ch.st().slash, "a steer leaves the running command's flag");
+    assert_eq!(ch.st().steers, vec!["also this".to_string()]);
+}
+
+#[tokio::test]
+async fn a_turn_ending_before_its_steer_is_read_keeps_the_chat_busy_until_the_replay() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    ch.st().busy = true;
+    c.inner.push_text(&ch, "next", json!("next"));
+    assert!(c.inner.steers_after_turn(&ch, false), "unread steer: the chat stays busy");
+    assert!(ch.st().busy && ch.st().steer_timer.is_some());
+    c.inner.on_replay(&ch, &json!({ "type": "user", "isReplay": true, "message": { "content": "next" } }));
+    assert!(ch.st().steers.is_empty() && ch.st().steer_timer.is_none());
+    assert!(chat_events(&rec).is_empty(), "still the same busy stretch");
+    assert!(!c.inner.steers_after_turn(&ch, false), "read: the next turn's end is the chat's end");
+}
+
+#[tokio::test]
+async fn a_stopped_turn_drops_its_steers_and_a_late_replay_restarts_the_chat() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    ch.st().busy = true;
+    c.inner.push_text(&ch, "next", json!("next"));
+    assert!(!c.inner.steers_after_turn(&ch, true));
+    assert!(ch.st().steers.is_empty());
+    ch.st().busy = false;
+    c.inner.on_replay(&ch, &json!({ "type": "user", "isReplay": true, "message": { "content": "other" } }));
+    assert!(!ch.st().busy, "only a dropped steer's replay restarts the chat (not a /command or a resume)");
+    c.inner.on_replay(&ch, &json!({ "type": "user", "isReplay": true, "message": { "content": "next" } }));
+    assert!(ch.st().busy);
+    assert_eq!(chat_events(&rec), vec!["busy"]);
+    let t = ch.st().timer.take();
+    if let Some(t) = t {
+        t.abort();
+    }
+}
+
+#[tokio::test]
+async fn an_unread_steer_is_given_up_after_steer_wait_ms() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    ch.st().busy = true;
+    c.inner.push_text(&ch, "next", json!("next"));
+    assert!(c.inner.steers_after_turn(&ch, false));
+    let t = ch.st().steer_timer.take();
+    if let Some(t) = t {
+        t.abort();
+    }
+    c.inner.give_up_steers(&ch); // what the STEER_WAIT_MS timer runs
+    assert!(!ch.st().busy && ch.st().steers.is_empty());
+    assert_eq!(chat_events(&rec), vec!["idle", "result"]);
+    assert_eq!(rec.named("chat")[1]["more"], false);
+    let t = ch.st().timer.take();
+    if let Some(t) = t {
+        t.abort();
+    }
 }
 // ─────────────────────────────────────────────────────────
 

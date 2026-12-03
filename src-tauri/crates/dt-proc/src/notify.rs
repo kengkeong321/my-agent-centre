@@ -234,6 +234,10 @@ impl Notifications {
         let id = js::string(ev.get("sessionId"));
         self.st().ours.insert(id.clone());
         let ty = ev.get("type").and_then(Value::as_str).unwrap_or("");
+        // more: a prompt steered into the turn runs as the next one, so the chat is not done yet.
+        if ty == "result" && js::truthy(ev.get("more")) {
+            return;
+        }
         if ty == "result" && !js::truthy(ev.get("error")) {
             self.hold_done(&id);
         } else if ty == "result" || ty == "error" {
@@ -584,6 +588,16 @@ mod tests {
         n.on_watcher_event(&main_done("All done.", 0));
         settle(&n);
         assert_eq!(h.made().len(), 1);
+    }
+
+    #[test]
+    fn chat_result_with_a_steered_prompt_still_to_run_holds_no_done_toast() {
+        let (n, h) = setup(vec![win(Some("C:\\Y"), false)], true);
+        n.set_hold_ms(30);
+        n.on_chat_event(&json!({ "type": "result", "sessionId": "s1", "more": true }));
+        assert_eq!(n.holding(), 0);
+        settle(&n);
+        assert!(h.made().is_empty());
     }
 
     #[test]

@@ -27,6 +27,7 @@ fn chat_options(exe: std::path::PathBuf, cwd: std::path::PathBuf, env: Vec<(Stri
         allow_dangerously_skip_permissions: true,
         can_use_tool: Some(allow_all(asks)),
         include_partial_messages: true,
+        replay_user_messages: false,
         model: Some("haiku".into()),
         effort: Some("low".into()),
         settings: Some(json!({ "ultracode": true })),

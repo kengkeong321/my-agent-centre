@@ -72,6 +72,9 @@ pub struct QueryOptions {
     pub allow_dangerously_skip_permissions: bool,
     pub can_use_tool: Option<CanUseTool>,
     pub include_partial_messages: bool,
+    /// `--replay-user-messages`: each stdin user message comes back (isReplay) when the CLI reads it, so a
+    /// prompt steered into a running turn is known to be taken, mid-turn or as the turn after.
+    pub replay_user_messages: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
     /// options.settings as an object (sent as JSON) — claude.js passes { ultracode: true }.
@@ -128,6 +131,9 @@ pub fn build_args(o: &QueryOptions) -> Vec<String> {
     }
     if o.include_partial_messages {
         a.push("--include-partial-messages".into());
+    }
+    if o.replay_user_messages {
+        a.push("--replay-user-messages".into());
     }
     if let Some(s) = &o.settings {
         let text = match s {

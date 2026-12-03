@@ -153,6 +153,7 @@ async fn a_chat_from_prewarm_to_interrupt() {
     // The spare started with the chat options of claude.js open() and no model or effort.
     let argv: Vec<String> = serde_json::from_value(t.headers()[0]["argv"].clone()).unwrap();
     assert!(argv.contains(&"--permission-prompt-tool".to_string()) && argv.contains(&"--include-partial-messages".to_string()));
+    assert!(argv.contains(&"--replay-user-messages".to_string()), "steered prompts are tracked by their replay");
     assert!(!argv.contains(&"--model".to_string()));
     assert_eq!(t.headers()[0]["env"]["DEV_TOOL"], "1");
 

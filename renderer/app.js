@@ -2949,6 +2949,36 @@
     updateComposer();
   }
 
+  // Steers one held prompt into the busy chat's running turn: Claude reads it at its next step, or runs it
+  // as the next turn if this one ends first (claude.rs push_text). The rest of the queue waits as before.
+  async function steerHeld(id) {
+    const it = HQ.items.find((x) => x.id === id);
+    if (!it || HQ.sending.has(it.chatId)) return;
+    const c = C.chats.get(it.chatId);
+    if (!c || !c.busy) { sendHeld(id); return; }
+    HQ.sending.add(it.chatId);
+    ChatRules.holdTake(HQ, id);
+    updateComposer();
+    let r;
+    try {
+      // Only the words and files: the model, effort and mode the prompt was queued with are left out, so
+      // the running turn keeps its own.
+      const { cwd, prompt, attachments } = it.req;
+      r = await window.stage.chat.send({ chatId: c.chatId, sessionId: it.sessionId || it.req.sessionId || null, cwd, prompt, attachments });
+    } catch (e) { r = { ok: false, error: e.message }; }
+    HQ.sending.delete(it.chatId);
+    if (!r || !r.ok) {
+      ChatRules.holdRestore(HQ, { ...it, error: null }, (r && r.error) || 'Could not steer.');
+      updateComposer();
+      return;
+    }
+    for (const a of it.files) if (a.thumb) URL.revokeObjectURL(a.thumb);
+    const sid = it.sessionId || c.sessionId;
+    if (sid) addPending(sid, shownText(it.text || 'See the attached files.', it.files));
+    S.activity.stick = true;
+    updateComposer();
+  }
+
   // A turn ended (result) or the process closed: the next held prompt goes, or the queue pauses.
   function holdTurnEnd(chatId, end) {
     if (ChatRules.holdOnEnd(HQ, chatId, end) !== 'send') return;
@@ -3000,7 +3030,10 @@
     toggle($('#panelBody'), 'has-queue', show);
     if (!show) { box.replaceChildren(); return; }
     // Send on a row: only when nothing runs, so it never pushes into a turn (the queue's whole point).
+    // Steer: the user's own choice to push one into the running turn. Not a /command, which would run as
+    // a turn of its own and take the running turn's command output.
     const canSend = !busy && !sending;
+    const canSteer = busy && !sending && !!c && c.engine !== 'codex';
     const parts = [];
     if (held.length) {
       const state = sending ? 'Sending…' : paused ? 'Paused' : busy ? 'Sends when Claude finishes' : 'Next';
@@ -3013,6 +3046,7 @@
         h.error ? el('div', { class: 'qp-err', role: 'alert', text: h.error }) : null,
         el('div', { class: 'qp-actions' },
           canSend ? el('button', { class: 'btn sm primary', title: 'Send this prompt now and resume the queue', onclick: () => sendHeld(h.id) }, 'Send') : null,
+          canSteer && !h.text.startsWith('/') ? el('button', { class: 'btn sm primary', title: 'Send into the running turn: Claude reads it at its next step, or right after this turn', onclick: () => steerHeld(h.id) }, 'Steer') : null,
           el('button', { class: 'btn sm', title: 'Move this prompt back into the text box', disabled: sending, onclick: () => editHeld(h.id, chatTarget()) }, 'Edit'),
           el('button', { class: 'btn sm', title: 'Remove this prompt from the queue', disabled: sending, onclick: () => cancelHeld(h.id) }, 'Cancel'))))));
     }
@@ -4111,8 +4145,9 @@
       c.busy = ev.type === 'busy';
       if (ev.type === 'idle' && ev.sessionId) idlePending(ev.sessionId);
     } else if (ev.type === 'result') {
-      c.busy = false;
-      if (ev.sessionId) idlePending(ev.sessionId);
+      // more: a steered prompt runs as the next turn, so the chat keeps working and its queue waits.
+      c.busy = !!ev.more;
+      if (ev.sessionId && !ev.more) idlePending(ev.sessionId);
       if (mine()) setStatus(ev.error || '', !!ev.error);
       if (ev.sessionId && ChatRules.endStreams(ST, ev.sessionId, Date.now())) paintStreamSoon(ev.sessionId);
       if (ev.text && ev.sessionId) {
@@ -4122,7 +4157,7 @@
         m.at = Date.now();
         paintStreamSoon(ev.sessionId);
       }
-      holdTurnEnd(ev.chatId, { aborted: !!ev.aborted, error: ev.error });
+      if (!ev.more) holdTurnEnd(ev.chatId, { aborted: !!ev.aborted, error: ev.error });
     } else if (ev.type === 'error') {
       if (mine()) setStatus(ev.error, true);
     } else if (ev.type === 'closed') {
