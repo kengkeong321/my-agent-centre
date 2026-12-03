@@ -29,12 +29,13 @@
     "gitDecorations": true
   },
 
-  "_notifyHelp": "Windows toasts while the window is in the background. done = a session finished its turn, needsYou = it asks a question or waits for approval, errors = a chat run by this app failed. Settings can override these per machine.",
+  "_notifyHelp": "Windows toasts while the window is in the background. done = a session finished its turn, needsYou = it asks a question or waits for approval, errors = a chat run by this app failed, skipDesktop = no toast for sessions the Claude desktop app runs (it shows its own). Settings can override these per machine.",
   "notify": {
     "done": true,
     "needsYou": true,
     "errors": true,
-    "sound": true
+    "sound": true,
+    "skipDesktop": true
   },
 
   "_vscodeHelp": "VS Code itself (the editor, not the Claude extension). autoUpdate = when a newer stable VS Code is out, download it into VS Code's own update cache and install it beside the running one; VS Code switches to it the next time you restart it (the app never closes VS Code by itself). Only the Windows user setup updates automatically; system-wide and zip installs are manual. Settings can override this per machine.",

@@ -144,7 +144,7 @@
     return { showFinished: ui.showFinished !== false }[k];
   };
   // Notification switches: config.json "notify" is the default, the Settings menu overrides per machine.
-  const NOTIFY_KEYS = ['done', 'needsYou', 'errors', 'sound'];
+  const NOTIFY_KEYS = ['done', 'needsYou', 'errors', 'sound', 'skipDesktop'];
   const notifyPref = (k) => {
     const v = store.get(`notify.${k}`, null);
     if (v != null) return v;

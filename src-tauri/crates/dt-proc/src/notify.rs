@@ -14,13 +14,17 @@
 //! implements [`Notifier`] with tauri-plugin-notification and does the toast, the flash and the click.
 use crate::js;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// How long a chat's done toast waits for the transcript to say whether background tasks still run.
 pub const HOLD_MS: u64 = 1500;
+
+/// The entrypoint the Claude desktop app writes in its transcripts. It toasts for its own sessions, so
+/// with notify.skipDesktop on this app stays quiet for them.
+pub const DESKTOP_ENTRYPOINT: &str = "claude-desktop";
 
 /// kind -> (pref in config.notify, toast title)
 fn kind_of(kind: &str) -> Option<(&'static str, &'static str)> {
@@ -130,6 +134,8 @@ struct State {
     last: HashMap<String, String>,  // sessionId -> last main-agent kind (done | ask | error | working)
     pending: HashMap<String, f64>,  // sessionId -> background tasks running at the main agent's last turn end
     held: HashMap<String, u64>,     // sessionId -> the hold holding a chat's done toast
+    desktop: HashSet<String>,       // sessions the Claude desktop app started (transcript entrypoint)
+    ours: HashSet<String>,          // sessions a chat in this app runs (it reported a chat event)
 }
 
 struct Inner {
@@ -163,10 +169,10 @@ impl Notifications {
         self.st().prefs = p.and_then(Value::as_object).cloned().unwrap_or_default();
     }
 
-    /// { done, needsYou, errors, sound } defaults, then config.notify, then the prefs.
+    /// { done, needsYou, errors, sound, skipDesktop } defaults, then config.notify, then the prefs.
     pub fn opts(&self) -> Value {
         let mut o = Map::new();
-        for k in ["done", "needsYou", "errors", "sound"] {
+        for k in ["done", "needsYou", "errors", "sound", "skipDesktop"] {
             o.insert(k.into(), json!(true));
         }
         if let Value::Object(c) = self.inner.host.config() {
@@ -190,6 +196,9 @@ impl Notifications {
             return;
         }
         let id = js::string(ev.get("sessionId"));
+        if ev.get("entrypoint").and_then(Value::as_str) == Some(DESKTOP_ENTRYPOINT) {
+            self.st().desktop.insert(id.clone());
+        }
         let state = ev.get("state").and_then(Value::as_str).unwrap_or("");
         if state == "done" {
             // The user stopped it themselves; nothing to tell them.
@@ -223,6 +232,7 @@ impl Notifications {
             return;
         }
         let id = js::string(ev.get("sessionId"));
+        self.st().ours.insert(id.clone());
         let ty = ev.get("type").and_then(Value::as_str).unwrap_or("");
         if ty == "result" && !js::truthy(ev.get("error")) {
             self.hold_done(&id);
@@ -293,13 +303,20 @@ impl Notifications {
         self.show(id, kind, detail, fallback);
     }
 
+    /// The Claude desktop app runs this session and shows its own toasts; a desktop session resumed
+    /// in a chat here is ours, so it still toasts.
+    fn left_to_desktop(&self, id: &str, opts: &Value) -> bool {
+        let st = self.st();
+        js::truthy(opts.get("skipDesktop")) && st.desktop.contains(id) && !st.ours.contains(id)
+    }
+
     /// Shows the toast for a session now (no dedupe), when its kind is switched on and its window is
     /// not in front; flashes the owner window.
     pub fn show(&self, id: &str, kind: &str, detail: Option<&Value>, fallback: Option<Value>) {
         let host = &self.inner.host;
         let opts = self.opts();
         let Some((pref, _)) = kind_of(kind) else { return };
-        if !js::truthy(opts.get(pref)) || !host.supported() {
+        if !js::truthy(opts.get(pref)) || !host.supported() || self.left_to_desktop(id, &opts) {
             return;
         }
         let info = host.session_info(id).filter(|v| js::truthy(Some(v))).or(fallback).unwrap_or_else(|| json!({}));
@@ -476,6 +493,10 @@ mod tests {
     fn working() -> Value {
         json!({ "kind": "agent", "agentId": "main", "sessionId": "s1", "state": "thinking", "detail": "" })
     }
+    fn from(mut ev: Value, entrypoint: &str) -> Value {
+        ev["entrypoint"] = json!(entrypoint);
+        ev
+    }
 
     #[test]
     fn turn_ends_with_background_tasks_running_one_toast_at_the_last_one() {
@@ -496,6 +517,41 @@ mod tests {
         n.on_watcher_event(&working());
         n.on_watcher_event(&main_done("Second.", 0));
         assert_eq!(h.made().len(), 2);
+    }
+
+    #[test]
+    fn desktop_app_session_no_toast_of_any_kind() {
+        let (n, h) = setup(vec![win(Some("C:\\Y"), false)], true);
+        n.on_watcher_event(&from(main_done("All done.", 0), DESKTOP_ENTRYPOINT));
+        n.on_watcher_event(&from(json!({ "kind": "agent", "agentId": "main", "sessionId": "s1", "state": "needs-you", "tool": "Bash" }), DESKTOP_ENTRYPOINT));
+        n.on_permission(&json!({ "sessionId": "s1", "tool": "Edit" }));
+        assert!(h.made().is_empty());
+        assert!(h.flashes(0).is_empty());
+    }
+
+    #[test]
+    fn desktop_app_session_toasts_with_skip_desktop_off() {
+        let (n, h) = setup(vec![win(Some("C:\\Y"), false)], true);
+        n.set_prefs(Some(&json!({ "skipDesktop": false })));
+        n.on_watcher_event(&from(main_done("All done.", 0), DESKTOP_ENTRYPOINT));
+        assert_eq!(h.made().len(), 1);
+    }
+
+    #[test]
+    fn other_entrypoints_still_toast() {
+        for ep in ["cli", "claude-vscode", "sdk-ts"] {
+            let (n, h) = setup(vec![win(Some("C:\\Y"), false)], true);
+            n.on_watcher_event(&from(main_done("All done.", 0), ep));
+            assert_eq!(h.made().len(), 1, "{ep}");
+        }
+    }
+
+    #[test]
+    fn desktop_session_resumed_in_a_chat_here_still_toasts() {
+        let (n, h) = setup(vec![win(Some("C:\\Y"), false)], true);
+        n.on_chat_event(&json!({ "type": "assistant", "sessionId": "s1" }));
+        n.on_watcher_event(&from(main_done("All done.", 0), DESKTOP_ENTRYPOINT));
+        assert_eq!(h.made().len(), 1);
     }
 
     #[test]

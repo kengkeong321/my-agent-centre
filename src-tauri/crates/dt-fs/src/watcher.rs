@@ -1798,6 +1798,7 @@ fn emit_agent(emitter: &Emitter, config: &Value, s: &Session, ch: &Value, ts: f6
         "project": opt(&s.cwd), "title": title_of(s), "ts": node::ms_value(ts), "replay": replay,
         "agentId": field(ch, "agentId"), "parentId": field(ch, "parentId"), "agentType": field(ch, "agentType"), "label": field(ch, "label"),
         "state": field(ch, "state"), "detail": or("detail", json!("")), "tool": or("tool", Value::Null),
+        "entrypoint": opt(&s.entrypoint),
     });
     if some_str(&s.first_prompt) {
         ev["firstPrompt"] = opt(&s.first_prompt);
