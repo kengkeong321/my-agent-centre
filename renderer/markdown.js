@@ -48,7 +48,10 @@
     return html;
   }
 
-  function render(src) {
+  // The shell fence languages (the same list as TermCommand.shellFor in lib/term-command.js).
+  const SHELL_FENCE = /^(?:bash|sh|shell|zsh|console|powershell|ps1|pwsh|ps|cmd|bat|batch)$/i;
+
+  function render(src, opts) {
     const lines = String(src).replace(/\r\n/g, '\n').split('\n');
     const out = [];
     let i = 0;
@@ -63,8 +66,11 @@
         // The copy button sits outside <pre> so it stays in the corner while a long line scrolls.
         // Its icon is CSS only; app.js handles the click. data-lang is the fence's language, which app.js
         // reads to draw a finished ```chart or ```mermaid block as a graph (lib/chat-graphs.js).
+        // With opts.run (finished chat replies), a shell fence (```bash, ```powershell, ```cmd …) also gets
+        // a ▶ Run button; app.js runs the block in the bottom Terminal.
         const lang = fence[1] ? ` data-lang="${esc(fence[1].toLowerCase())}"` : '';
-        out.push(`<div class="code-wrap"${lang}><pre><code>${esc(buf.join('\n'))}</code></pre><button type="button" class="code-copy" title="Copy" aria-label="Copy"></button></div>`);
+        const run = opts && opts.run && SHELL_FENCE.test(fence[1]) ? '<button type="button" class="code-run" title="Run in terminal" aria-label="Run in terminal"></button>' : '';
+        out.push(`<div class="code-wrap"${lang}><pre><code>${esc(buf.join('\n'))}</code></pre>${run}<button type="button" class="code-copy" title="Copy" aria-label="Copy"></button></div>`);
         continue;
       }
       if (/^\s*\|.*\|\s*$/.test(line)) {

@@ -71,3 +71,14 @@ test('![alt](src) shows the target as code, never an <img>', () => {
   onlyOwnTags(q);
   assert.ok(!/<img/i.test(q), q);
 });
+
+test('fences: with opts.run only shell languages get a Run button, before the copy button', () => {
+  const RUN = '<button type="button" class="code-run" title="Run in terminal" aria-label="Run in terminal"></button>';
+  for (const lang of ['bash', 'sh', 'PowerShell', 'ps1', 'pwsh', 'cmd', 'console']) {
+    assert.equal(render(`\`\`\`${lang}\nls\n\`\`\``, { run: true }), `<div class="code-wrap" data-lang="${lang.toLowerCase()}"><pre><code>ls</code></pre>${RUN}${COPY}</div>`);
+  }
+  for (const lang of ['', 'js', 'sql', 'csharp', 'bash"x', 'mermaid']) {
+    assert.ok(!render(`\`\`\`${lang}\nls\n\`\`\``, { run: true }).includes('code-run'), lang);
+  }
+  assert.ok(!render('```bash\nls\n```').includes('code-run')); // not without opts.run
+});

@@ -67,6 +67,15 @@ window.stage = {
     openFile: call('github:openFile'), // a conflicted file, opened in a main window's editor
   },
   onOpenFile: on('stage:open-file'), // main windows: open this file in the editor
+  // The browser pane beside the chat (src-tauri/src/browser.rs): a window of its own laid over the pane.
+  browser: {
+    show: call('browser:show'), // { url, x, y, w, h } in physical pixels; url is used when the pane is first made
+    hide: call('browser:hide'),
+    go: call('browser:go'),
+    history: call('browser:history'), // 'back' | 'forward' | 'reload'
+    state: call('browser:state'),
+    onNav: on('browser:nav'), // { url, loading }
+  },
   folders: {
     pick: call('folders:pick'),
     validate: call('folders:validate'),

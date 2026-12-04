@@ -166,6 +166,21 @@ body.agents-window .titlebar, body.github-window .titlebar { display: none; }
 #btnExpandChat .ic-collapse, #btnExpandChat.on .ic-expand { display: none; }
 #btnExpandChat.on .ic-collapse { display: block; }
 .editor-body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+/* The chat and the browser pane side by side (app.js Browser pane; the site is a native window over .br-view). */
+.editor-row { flex: 1; min-height: 0; display: flex; }
+.editor-row > .editor-body { min-width: 0; }
+.editor-row > .resizer[hidden], .browser-pane[hidden] { display: none; }
+.browser-pane { width: var(--browser-w, 45%); min-width: 260px; max-width: calc(100% - 300px); flex-shrink: 0; display: flex; flex-direction: column; background: var(--bg); border-left: 1px solid var(--border); }
+.br-bar { position: relative; display: flex; align-items: center; gap: 2px; height: 34px; padding: 0 6px; flex-shrink: 0; }
+.br-bar .icon-sm:disabled { opacity: .4; cursor: default; background: transparent; }
+.br-url { flex: 1; min-width: 0; height: 26px; margin: 0 4px; padding: 0 10px !important; font: 12px var(--font); color: var(--text); }
+.br-url[aria-invalid="true"] { border-color: var(--danger) !important; }
+.br-bar.loading::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--brand), transparent); background-size: 50% 100%; background-repeat: no-repeat; animation: br-load 1.1s linear infinite; }
+@keyframes br-load { from { background-position: -50% 0; } to { background-position: 150% 0; } }
+@media (prefers-reduced-motion: reduce) { .br-bar.loading::after { animation: none; background: var(--brand); opacity: .6; } }
+.br-view { flex: 1; min-height: 0; background: #fff; }
+.br-view.empty { background: var(--bg); }
+#btnBrowser.on { color: var(--text); background: var(--surface-3); }
 .editor-body .messages { padding-inline: 14px; }
 .icon-sm { width: 24px; height: 24px; display: inline-grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; flex-shrink: 0; }
 .icon-sm:hover { background: var(--surface-2); color: var(--text); }
@@ -558,6 +573,16 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .code-copy.done::before {
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E");
           mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E"); }
+/* ▶ Run on a shell block in a finished chat reply, left of the copy icon (app.js runs it in the bottom Terminal). */
+.code-wrap:has(> .code-run) > pre, .msg.assistant .code-wrap:has(> .code-run) > pre { padding-right: 64px; }
+.code-run { position: absolute; top: 6px; right: 34px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center; }
+.code-run::before { content: ''; width: 14px; height: 14px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M7 4.5v15l12-7.5z'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M7 4.5v15l12-7.5z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.code-run:hover { color: var(--ok); background: var(--surface-2); }
+.code-run:focus-visible { outline: 1px solid var(--accent, var(--text)); outline-offset: 1px; }
+.code-run.done { color: var(--ok); }
+.code-run:disabled { opacity: .5; cursor: progress; }
 .tool .io .md-body, .tool .result .md-body { max-height: 460px; overflow: auto; }
 .tool .result .md-body { padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
 .todos { list-style: none; margin: 0; display: flex; flex-direction: column; gap: 5px; }

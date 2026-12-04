@@ -46,6 +46,10 @@ fn s(v: &Value) -> Option<String> {
 pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Value>) -> Result<Value, String> {
     let Some(app) = App::state(window.app_handle()) else { return Err("The app is still starting.".into()) };
     let from = window.label().to_string();
+    // The browser pane shows other sites: never a caller, even if a page there reached the IPC.
+    if crate::browser::is_browser(&from) {
+        return Err("Not allowed.".into());
+    }
     let w = &app.windows;
     let a0 = arg(&args, 0);
     match ch.as_str() {
@@ -92,6 +96,14 @@ pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Valu
             }
             Ok(w.show_session(&key, a0["project"].as_str()))
         }
+        // ─────────────────────────────────────────────────────────
+
+        // ───── Browser pane (browser.rs) ────────────────────────────────────────────────────
+        "browser:show" => Ok(crate::browser::show(window.app_handle(), &from, &a0)),
+        "browser:hide" => Ok(crate::browser::hide(window.app_handle(), &from)),
+        "browser:go" => Ok(crate::browser::go(window.app_handle(), &from, &a0)),
+        "browser:history" => Ok(crate::browser::history(window.app_handle(), &from, a0.as_str().unwrap_or(""))),
+        "browser:state" => Ok(crate::browser::state(window.app_handle(), &from)),
         // ─────────────────────────────────────────────────────────
 
         // ───── Files and folders (dt-fs) ────────────────────────────────────────────────────

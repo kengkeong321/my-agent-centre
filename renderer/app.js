@@ -646,6 +646,7 @@
     renderEditor();
     ghSync();
     flutterSync();
+    browserSync();
   }
 
   // The bottom panel's tab strip: one tab per open view, as in VS Code's panel. A tab's × closes that
@@ -1873,7 +1874,7 @@
   function itemNode(it, key, now, next, cwd) {
     if (it.role === 'user') return userBubble(it.text);
     if (it.role === 'assistant') {
-      const n = el('div', { class: 'msg assistant tl', html: Markdown.render(it.text) });
+      const n = el('div', { class: 'msg assistant tl', html: Markdown.render(it.text, { run: true }) });
       upgradeGraphs(n);
       const strip = mediaStrip(ChatMedia.mediaRefs(it.text, cwd));
       if (strip) n.append(strip);
@@ -2577,7 +2578,9 @@
       }
       if (e.key === 'Tab' && e.shiftKey && !C.slash) { e.preventDefault(); cycleMode(); return; }
       if (e.key === 'Escape' && liveChat(chatTarget()) && liveChat(chatTarget()).busy) { e.preventDefault(); e.stopPropagation(); stopChat(); return; }
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendPrompt(); }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendPrompt(); return; }
+      // Shift+Enter while Claude works: straight into the running turn (as the queue's Steer). Idle, it is a new line.
+      if (e.key === 'Enter' && e.shiftKey && !e.isComposing && steerable(chatTarget())) { e.preventDefault(); sendPrompt({ steer: true }); }
     });
     u.ta.addEventListener('blur', () => setTimeout(closeSlash, 150));
     // The menu follows the caret: clicking or arrowing onto a `/word` opens it, off one closes it.
@@ -2906,12 +2909,13 @@
     const u = C.ui;
     const attachments = files.map(({ path, name: n, type, size }) => ({ path, name: n, type, size }));
     const req = { chatId: c.chatId, sessionId: t.sessionId, cwd: t.cwd, prompt: text, attachments, ...chatOpts() };
-    ChatRules.holdAdd(HQ, { chatId: c.chatId, sessionId: t.sessionId || c.sessionId, req, text, files }, Date.now());
+    const it = ChatRules.holdAdd(HQ, { chatId: c.chatId, sessionId: t.sessionId || c.sessionId, req, text, files }, Date.now());
     if (u.key === t.key) { u.ta.value = ''; autosize(); }
     C.drafts.delete(t.key);
     C.files.delete(t.key); // not dropFiles: the thumbnails come back if the prompt is edited
     renderFiles();
     updateComposer();
+    return it;
   }
 
   // Sends one held prompt now: at a turn's end, or by hand from a paused queue (which resumes it).
@@ -3950,7 +3954,14 @@
     window.stage.chat.options({ chatId: c.chatId, ...o });
   }
 
-  async function sendPrompt() {
+  // This app's own Claude chat, working: a prompt sent now is held (Enter) or steered (Shift+Enter).
+  function steerable(t) {
+    const c = t && liveChat(t);
+    return !!(c && c.busy) && composeMode(t) !== 'vscode' && chatEngine(t) !== 'codex';
+  }
+
+  async function sendPrompt(opts) {
+    const steer = !!(opts && opts.steer);
     const u = C.ui;
     let t = chatTarget();
     if (!t) {
@@ -4010,7 +4021,12 @@
     const c = liveChat(t);
     if (t.start && !c) { setStatus(`${startHint(t.start)} Your draft is kept.`, true); return; }
     // Claude busy in this app's own chat: held in the queue panel until the turn ends. Codex keeps steering mid-turn.
-    if (c && c.busy && mode !== 'vscode' && chatEngine(t) !== 'codex') { holdPrompt(t, c, text, files); return; }
+    // Shift+Enter steers it instead, through the queue's own Steer path; a /command still waits its turn.
+    if (c && c.busy && mode !== 'vscode' && chatEngine(t) !== 'codex') {
+      const it = holdPrompt(t, c, text, files);
+      if (steer && !text.startsWith('/')) steerHeld(it.id);
+      return;
+    }
     u.sending = true;
     updateComposer();
     let r;
@@ -7165,11 +7181,12 @@
 
   // A new terminal (group null) or a new pane beside the focused one in group g (split). T.creating
   // counts opens in flight, so showing the view meanwhile does not start a second shell of its own.
-  async function termOpen(g, cwd) {
+  // shell: 'bash' (Git Bash) or 'cmd' for a chat block's ▶ Run; the default is PowerShell.
+  async function termOpen(g, cwd, shell) {
     T.creating++;
-    try { return await termOpenNow(g, cwd); } finally { T.creating--; }
+    try { return await termOpenNow(g, cwd, shell); } finally { T.creating--; }
   }
-  async function termOpenNow(g, cwd) {
+  async function termOpenNow(g, cwd, shell) {
     if (!shown('terminal')) activate('terminal');
     let lib;
     try { lib = await ensureXterm(); } catch (e) { showBanner(`Terminal: ${e.message}`); return null; }
@@ -7192,7 +7209,7 @@
     divDrag(p);
     termFit(p);
     xt.focus();
-    const r = await window.stage.terminal.create({ cwd: p.cwd, cols: xt.cols, rows: xt.rows }).catch((e) => ({ ok: false, error: e.message }));
+    const r = await window.stage.terminal.create({ cwd: p.cwd, cols: xt.cols, rows: xt.rows, ...(shell ? { shell } : {}) }).catch((e) => ({ ok: false, error: e.message }));
     if (!p.group) { if (r && r.ok) window.stage.terminal.kill(r.id); return null; } // killed while starting
     if (!r || !r.ok) {
       p.exited = true;
@@ -7408,6 +7425,48 @@
   }
   function termKillAll() {
     for (const p of termPanes()) termKill(p);
+  }
+
+  // ▶ Run on a shell block in a finished chat reply: the block runs in the bottom Terminal, in a shell of
+  // its language's kind (Git Bash, PowerShell or cmd) in the chat's folder. A pane of that shell and
+  // folder sitting at its prompt is reused (the folder its prompt shows now, not the one it started in);
+  // otherwise a new one opens and gets the block once its first prompt is on screen. Resolves true once
+  // the block was sent.
+  const termIdle = (p) => !!p.id && !p.exited && !p.held && p.xt.buffer.active.type === 'normal' && TermCommand.promptIdle(termLine(p.xt), p.shell);
+  function termPromptDir(p) {
+    if (!termIdle(p)) return null;
+    const b = p.xt.buffer.active;
+    const above = b.getLine(b.baseY + b.cursorY - 1);
+    return TermCommand.promptDir(termLine(p.xt), above ? above.translateToString(true) : '', p.shell);
+  }
+  async function termRun(code, lang) {
+    const shell = TermCommand.shellFor(lang);
+    const text = shell ? TermCommand.runText(code, lang) : '';
+    if (!text) return false;
+    const t = chatTarget();
+    const cwd = (t && t.cwd) || explorerRoot() || null;
+    let p = cwd ? termPanes().find((q) => q.shell === shell && Paths.same(termPromptDir(q), cwd)) : null;
+    if (!p) {
+      p = await termOpen(null, cwd, shell);
+      if (!p || !p.id || !(await termReady(p))) return false;
+    }
+    termShow(p);
+    window.stage.terminal.write(p.id, text);
+    return true;
+  }
+  // A new pane is ready at its prompt, or (a custom prompt the check does not know) once its first
+  // output has been quiet for 800 ms. False when it ended or closed first; 15 s at most.
+  function termReady(p) {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      const check = () => {
+        if (!p.group || p.exited || !p.id) { resolve(false); return; }
+        const now = performance.now();
+        if (termIdle(p) || (p.parsedAt && now - p.parsedAt > 800) || now - t0 > 15000) { resolve(true); return; }
+        setTimeout(check, 100);
+      };
+      check();
+    });
   }
 
   function termNew() { return termOpen(null); }
@@ -7958,6 +8017,23 @@
       clearTimeout(b._t);
       b._t = setTimeout(() => { b.classList.remove('done'); b.title = 'Copy'; }, 1500);
     });
+    // ▶ Run on a shell block in a finished chat reply (markdown.js draws it): runs the block in the
+    // bottom Terminal (termRun). Disabled while its shell starts, so a double click runs it once.
+    document.addEventListener('click', async (e) => {
+      const b = e.target instanceof Element && e.target.closest('.code-run');
+      if (!b || b.disabled) return;
+      const wrap = b.parentElement;
+      const code = wrap && wrap.querySelector('pre > code');
+      if (!code) return;
+      b.disabled = true;
+      let ok = false;
+      try { ok = await termRun(code.textContent, wrap.dataset.lang); } catch (err) { showBanner(`Run: ${err.message}`); }
+      b.disabled = false;
+      b.classList.toggle('done', ok);
+      b.title = ok ? 'Sent to the terminal' : 'Could not run';
+      clearTimeout(b._t);
+      b._t = setTimeout(() => { b.classList.remove('done'); b.title = 'Run in terminal'; }, 1500);
+    });
     document.addEventListener('pointerup', () => { chatInput.held = false; });
     document.addEventListener('pointercancel', () => { chatInput.held = false; });
     // No browser menu (Back, Refresh, Save as, Print) on right-click. Our own menus call preventDefault
@@ -8049,6 +8125,7 @@
     makeResizer($('#resizerSide'), '--side-w', 'sideW', (ev) => ev.clientX - $('#actbar').offsetWidth, () => 180, () => window.innerWidth * 0.45);
     // The bottom panel sits on the window's bottom edge, so its height is the distance up to the pointer.
     makeResizer($('#resizerDock'), '--dock-h', 'dockH', (ev) => window.innerHeight - ev.clientY, () => 120, () => window.innerHeight * 0.7);
+    wireBrowser();
   }
 
   // Drag handle for one panel edge: the size lives in a CSS variable and is remembered per edge.
@@ -8082,6 +8159,140 @@
       handle.addEventListener('pointermove', move);
       handle.addEventListener('pointerup', up);
     });
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Browser pane ────────────────────────────────────────────────────
+  // A website beside the chat: the title row's globe opens it, the bar has back, forward, reload and the
+  // address. The site is a window of its own (src-tauri/src/browser.rs) that the page lays over #browserView
+  // in physical pixels; it sits above the page, so it is hidden whenever the pane is off screen or a menu or
+  // dialog would fall under it. Open/closed and the address are kept per folder (BrowserUrl.storeKey).
+  const BR = { key: null, open: false, url: '', made: false, sig: '', loading: false, checked: false };
+  const brStoreKey = () => BrowserUrl.storeKey(S.project ? normPath(S.project) : null);
+  const brSave = () => { if (BR.key) store.set(BR.key, { open: BR.open, url: BR.url }); };
+
+  function brPaintUrl() {
+    const i = $('#browserUrl');
+    if (document.activeElement !== i && i.value !== BR.url) i.value = BR.url;
+    i.removeAttribute('aria-invalid');
+  }
+
+  // The folder's saved pane, read when the window changes folder. A pane already made loads its address.
+  function brLoad() {
+    const k = brStoreKey();
+    if (BR.key === k) return;
+    BR.key = k;
+    const v = store.get(k, null) || {};
+    const before = BR.url;
+    BR.open = !!v.open;
+    BR.url = typeof v.url === 'string' ? v.url : '';
+    if (BR.made && BR.url && BR.url !== before) window.stage.browser.go(BR.url);
+    brPaintUrl();
+  }
+
+  // A menu or dialog over the pane would sit under the site's window.
+  function brCovered(r) {
+    if (document.querySelector('[aria-modal="true"]')) return true;
+    for (const m of document.querySelectorAll('.menu')) {
+      const b = m.getBoundingClientRect();
+      if (b.width && b.height && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top) return true;
+    }
+    return false;
+  }
+
+  function browserSync() {
+    if (!K.persistsShell || !S.ui) return;
+    brLoad();
+    const on = BR.open && editorTab() === 'chat';
+    const pane = $('#browserPane');
+    if (pane.hidden !== !on) { pane.hidden = !on; $('#resizerBrowser').hidden = !on; }
+    const btn = $('#btnBrowser');
+    if (btn.classList.contains('on') !== BR.open) {
+      toggle(btn, 'on', BR.open);
+      btn.setAttribute('aria-pressed', String(BR.open));
+      btn.title = BR.open ? 'Hide the browser' : 'Show the browser';
+    }
+    const view = $('#browserView');
+    toggle(view, 'empty', !BR.url);
+    toggle($('#browserBar'), 'loading', on && BR.loading);
+    for (const id of ['#btnBrBack', '#btnBrForward', '#btnBrReload']) $(id).disabled = !BR.url;
+    let want = null;
+    if (on && BR.url && !document.hidden) {
+      const r = view.getBoundingClientRect();
+      if (r.width >= 1 && r.height >= 1 && !brCovered(r)) {
+        const d = window.devicePixelRatio || 1;
+        want = { x: Math.round(r.left * d), y: Math.round(r.top * d), w: Math.round(r.width * d), h: Math.round(r.height * d) };
+      }
+    }
+    const sig = want ? `${want.x},${want.y},${want.w},${want.h}` : '';
+    if (sig === BR.sig) return;
+    BR.sig = sig;
+    if (!want) { if (BR.made) window.stage.browser.hide(); return; }
+    window.stage.browser.show({ url: BR.url, ...want }).then(async (res) => {
+      if (!res || !res.ok) { BR.sig = ''; return; }
+      BR.made = true;
+      // A pane left from before this page loaded (a reload) still shows its old site.
+      if (!BR.checked) {
+        BR.checked = true;
+        const st = await window.stage.browser.state();
+        if (st && st.url && st.url !== BR.url) window.stage.browser.go(BR.url);
+      }
+    });
+  }
+  // Layout moves the pane without a renderShell (side panel drag, banners, zoom): re-placed on the next frame.
+  let brRaf = 0;
+  const brSchedule = () => { if (!brRaf) brRaf = requestAnimationFrame(() => { brRaf = 0; browserSync(); }); };
+
+  function brSetOpen(open) {
+    brLoad();
+    BR.open = open;
+    brSave();
+    browserSync();
+    if (open && !BR.url) $('#browserUrl').focus();
+  }
+
+  function brGo(text) {
+    const url = BrowserUrl.normalize(text);
+    const i = $('#browserUrl');
+    if (!url) { i.setAttribute('aria-invalid', 'true'); i.title = 'Enter an http or https address'; return; }
+    i.removeAttribute('aria-invalid');
+    i.title = '';
+    BR.url = url;
+    i.value = url;
+    brSave();
+    if (BR.made) window.stage.browser.go(url);
+    BR.sig = ''; // shown again even where nothing moved
+    browserSync();
+  }
+
+  function wireBrowser() {
+    if (!K.persistsShell) return;
+    $('#btnBrowser').addEventListener('click', () => brSetOpen(!BR.open));
+    $('#btnBrClose').addEventListener('click', () => brSetOpen(false));
+    $('#btnBrBack').addEventListener('click', () => window.stage.browser.history('back'));
+    $('#btnBrForward').addEventListener('click', () => window.stage.browser.history('forward'));
+    $('#btnBrReload').addEventListener('click', () => window.stage.browser.history('reload'));
+    const i = $('#browserUrl');
+    $('#browserBar').addEventListener('submit', (e) => { e.preventDefault(); brGo(i.value); i.blur(); });
+    i.addEventListener('focus', () => i.select());
+    i.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); i.value = BR.url; i.removeAttribute('aria-invalid'); i.blur(); } });
+    i.addEventListener('input', () => i.removeAttribute('aria-invalid'));
+    // Links clicked in the site, redirects and back/forward: the address bar follows.
+    window.stage.browser.onNav(({ url, loading }) => {
+      BR.loading = !!loading;
+      if (url && url !== BR.url) { BR.url = url; brSave(); }
+      brPaintUrl();
+      browserSync();
+    });
+    // The pane's width is the distance from the pointer to the window's right edge.
+    makeResizer($('#resizerBrowser'), '--browser-w', 'browserW', (ev) => $('.editor-row').getBoundingClientRect().right - ev.clientX,
+      () => 260, () => Math.max(260, $('.editor-row').getBoundingClientRect().width - 300));
+    const ro = new ResizeObserver(brSchedule);
+    for (const id of ['#editorBody', '#browserView', '#shell']) ro.observe($(id));
+    window.addEventListener('resize', brSchedule);
+    document.addEventListener('visibilitychange', brSchedule);
+    // Menus and dialogs are added to the page and removed again.
+    new MutationObserver(brSchedule).observe(document.body, { childList: true });
   }
   // ─────────────────────────────────────────────────────────
 
@@ -8420,6 +8631,8 @@
 
   // Dev hook used by DT_SCRIPT screenshots.
   window.__dt = {
+    // The browser pane: open/close it, load an address, read the page's view of it and the native window's.
+    browser: { open: () => brSetOpen(true), close: () => brSetOpen(false), go: brGo, ui: () => ({ ...BR }), native: () => window.stage.browser.state() },
     office: () => (O.view ? O.view.state() : null),
     // Idle-cost counters since launch: full renders, renderShell runs, terminal fits, label-only ticks,
     // and the office's drawn frames and shadow-casting meshes.

@@ -68,6 +68,9 @@
       <button id="btnSql" class="tool-btn page-btn" hidden title="SQL written in this chat"><span class="ic db" aria-hidden="true"></span><span class="lbl">SQL</span><span class="flag" hidden></span></button>
       <button id="btnAgents" class="tool-btn page-btn" title="Open the Agents window"><span class="ic agents" aria-hidden="true"></span><span class="lbl">Agents</span></button>
       <span class="grow"></span>
+      <button id="btnBrowser" class="icon-sm" title="Show the browser" aria-label="Browser" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+      </button>
       <button id="btnOpenFolder" class="icon-sm" hidden title="Open this session's folder" aria-label="Open folder">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H7l-3 8"/><path d="M3 7v10a2 2 0 0 0 2 2h13l3-9H7"/></svg>
       </button>
@@ -86,7 +89,30 @@
       </button>
     </div>
 
-    <div id="editorBody" class="editor-body"></div>
+    <!-- The chat (editor body) and, beside it, the browser pane: app.js Browser pane section. The site
+         itself is a window of its own (src-tauri/src/browser.rs) laid over #browserView. -->
+    <div class="editor-row">
+      <div id="editorBody" class="editor-body"></div>
+      <div id="resizerBrowser" class="resizer" role="separator" aria-label="Resize the browser" title="Drag to resize · double-click to reset" hidden></div>
+      <section id="browserPane" class="browser-pane" aria-label="Browser" hidden>
+        <form id="browserBar" class="br-bar" autocomplete="off">
+          <button type="button" id="btnBrBack" class="icon-sm" title="Back" aria-label="Back">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <button type="button" id="btnBrForward" class="icon-sm" title="Forward" aria-label="Forward">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+          </button>
+          <button type="button" id="btnBrReload" class="icon-sm" title="Reload" aria-label="Reload">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>
+          </button>
+          <input id="browserUrl" class="br-url" type="text" spellcheck="false" aria-label="Address" placeholder="localhost:5000">
+          <button type="button" id="btnBrClose" class="icon-sm" title="Close the browser" aria-label="Close the browser">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </form>
+        <div id="browserView" class="br-view"></div>
+      </section>
+    </div>
 
     <!-- Bottom panel: Activity, Flutter or Terminal, under the editor (app.js, renderShell moves the panel in). -->
     <div id="resizerDock" class="resizer h" role="separator" aria-label="Resize the bottom panel" title="Drag to resize · double-click to reset"></div>
@@ -408,6 +434,7 @@
 <script src="lib/search-query.js"></script>
 <script src="lib/flutter-devices.js"></script>
 <script src="lib/flutter-tabs.js"></script>
+<script src="lib/browser-url.js"></script>
 <script src="lib/shortcuts.js"></script>
 <script src="lib/ghost-text.js"></script>
 <script src="lib/git-rules.js"></script>

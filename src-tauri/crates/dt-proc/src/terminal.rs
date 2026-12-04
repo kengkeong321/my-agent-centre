@@ -36,6 +36,39 @@ pub fn default_shell() -> Shell {
     Shell { file: "powershell.exe".into(), args: vec!["-NoLogo".into()], name: "powershell".into() }
 }
 
+/// The interactive shell asked for by name (a chat code block's ▶ Run picks it from the fence's
+/// language): "bash" is Git Bash, "cmd" is cmd.exe, anything else the default PowerShell.
+pub fn named_shell(name: &str) -> Result<Shell, String> {
+    match name {
+        "bash" => git_bash()
+            .map(|file| Shell { file: file.to_string_lossy().into_owned(), args: vec!["--login".into(), "-i".into()], name: "bash".into() })
+            .ok_or_else(|| "Git Bash was not found. Install Git for Windows to run bash commands.".to_string()),
+        "cmd" => Ok(Shell { file: "cmd.exe".into(), args: vec![], name: "cmd".into() }),
+        _ => Ok(default_shell()),
+    }
+}
+
+/// Git for Windows' bash.exe: beside the git.exe on PATH (…\Git\cmd\git.exe -> …\Git\bin\bash.exe),
+/// else in the usual install folders.
+fn git_bash() -> Option<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if dir.join("git.exe").is_file() {
+                if let Some(root) = dir.parent() {
+                    found.push(root.join("bin").join("bash.exe"));
+                }
+            }
+        }
+    }
+    for (var, rel) in [("ProgramW6432", "Git"), ("ProgramFiles", "Git"), ("ProgramFiles(x86)", "Git"), ("LOCALAPPDATA", "Programs\\Git")] {
+        if let Some(base) = std::env::var_os(var) {
+            found.push(PathBuf::from(base).join(rel).join("bin").join("bash.exe"));
+        }
+    }
+    found.into_iter().find(|p| p.is_file())
+}
+
 /// One command line run through the same shell instead of an interactive prompt, so PATH, profile
 /// aliases and quoting resolve exactly as if it had been typed there; the pty ends when it does.
 /// PowerShell gets it base64-encoded (UTF-16LE), which needs no quoting at all.
@@ -117,7 +150,8 @@ impl Terminals {
     }
 
     /// Starts a shell in cwd (the user's home when cwd is missing or gone) for the page in window `owner`.
-    /// With opts.command it runs that one command line instead (the middle tab's terminal Claude).
+    /// With opts.command it runs that one command line instead (the middle tab's terminal Claude);
+    /// opts.shell ("bash", "cmd", "powershell") picks the interactive shell (see [`named_shell`]).
     pub fn create(&self, owner: &str, opts: &Value) -> CallResult {
         let cwd = opts.get("cwd");
         let dir: PathBuf = match cwd {
@@ -126,7 +160,7 @@ impl Terminals {
         };
         let sh = match opts.get("command") {
             Some(Value::String(c)) if !c.trim().is_empty() => command_shell(c),
-            _ => default_shell(),
+            _ => named_shell(opts.get("shell").and_then(Value::as_str).unwrap_or(""))?,
         };
         let dim = |v: Option<&Value>, fallback: i32, min: i32| {
             let n = js::int32(js::number(v));
@@ -141,6 +175,10 @@ impl Terminals {
         // node-pty on Windows does not put its `name` (xterm-256color) into TERM; neither does this.
         cmd.env("TERM_PROGRAM", "DevTool");
         cmd.env("COLORTERM", "truecolor");
+        // Git Bash's login profile stays in the folder it started in instead of going home.
+        if sh.name == "bash" {
+            cmd.env("CHERE_INVOKING", "1");
+        }
         let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         // The console closes once the master is the last handle on it.
         drop(pair.slave);
@@ -342,6 +380,55 @@ mod tests {
         let bytes = base64::engine::general_purpose::STANDARD.decode(&sh.args[i + 1]).unwrap();
         let units: Vec<u16> = bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         assert_eq!(String::from_utf16(&units).unwrap(), "claude \"fix the bug\"");
+    }
+
+    #[test]
+    fn named_shell_picks_cmd_bash_or_the_default() {
+        assert_eq!(named_shell("cmd").unwrap().file, "cmd.exe");
+        assert_eq!(named_shell("powershell").unwrap(), default_shell());
+        assert_eq!(named_shell("").unwrap(), default_shell());
+        match named_shell("bash") {
+            Ok(sh) => {
+                assert_eq!(sh.name, "bash");
+                assert!(sh.file.to_lowercase().ends_with("bash.exe"), "{}", sh.file);
+            }
+            Err(e) => assert!(e.contains("Git Bash"), "{e}"),
+        }
+    }
+
+    #[test]
+    fn cmd_shell_starts_in_its_folder_and_runs_a_line() {
+        let rec = Recorder::new();
+        let t = Terminals::new(rec.clone());
+        let dir = std::env::temp_dir();
+        let r = t.create("win-c", &json!({ "shell": "cmd", "cwd": dir.to_string_lossy() })).unwrap();
+        assert_eq!(r["shell"], "cmd");
+        let id = r["id"].as_str().unwrap().to_string();
+        answer_cursor_query(&t, &rec, &id);
+        // Its prompt shows the folder it was started in.
+        let prompt = format!("{}>", dir.file_name().unwrap().to_string_lossy());
+        assert!(wait_for(&rec, |_| output(&rec).contains(&prompt)), "{:?}", output(&rec));
+        assert_eq!(t.write(&id, "echo mark^er\r"), json!({ "ok": true }));
+        assert!(wait_for(&rec, |_| output(&rec).contains("marker")), "{:?}", output(&rec));
+        t.kill_owned_by("win-c");
+    }
+
+    #[test]
+    fn git_bash_stays_in_the_folder_it_started_in() {
+        if named_shell("bash").is_err() {
+            return; // no Git for Windows on this machine
+        }
+        let rec = Recorder::new();
+        let t = Terminals::new(rec.clone());
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let r = t.create("win-d", &json!({ "shell": "bash", "cwd": dir.to_string_lossy() })).unwrap();
+        assert_eq!(r["shell"], "bash");
+        let id = r["id"].as_str().unwrap().to_string();
+        answer_cursor_query(&t, &rec, &id);
+        assert_eq!(t.write(&id, "echo \"at:$(basename \"$PWD\")\"\r"), json!({ "ok": true }));
+        let want = format!("at:{}", dir.file_name().unwrap().to_string_lossy());
+        assert!(wait_for(&rec, |_| output(&rec).contains(&want)), "{:?}", output(&rec));
+        t.kill_owned_by("win-d");
     }
 
     fn wait_for(rec: &Recorder, what: impl Fn(&[(Option<String>, String, Value)]) -> bool) -> bool {

@@ -79,6 +79,8 @@ pub struct Windows {
 fn kind_of(label: &str) -> &str {
     if label == AGENTS || label == GITHUB {
         label
+    } else if crate::browser::is_browser(label) {
+        "browser"
     } else {
         "main"
     }
@@ -141,8 +143,9 @@ impl Windows {
     }
 
     // ───── Lookup ────────────────────────────────────────────────────
+    /// This app's own pages: every window but the browser panes (browser.rs), which show other sites.
     pub fn pages(&self) -> Vec<WebviewWindow> {
-        self.app.webview_windows().into_values().collect()
+        self.app.webview_windows().into_values().filter(|w| kind_of(w.label()) != "browser").collect()
     }
     pub fn main_windows(&self) -> Vec<WebviewWindow> {
         let mut v: Vec<WebviewWindow> = self.pages().into_iter().filter(|w| kind_of(w.label()) == "main").collect();
@@ -523,7 +526,8 @@ impl Windows {
                     self.send_mains("github:state", json!(false));
                 }
                 // window-all-closed -> quit (the tray keeps hidden windows alive, so they still count).
-                if self.app.webview_windows().keys().all(|l| l == &label) {
+                // A browser pane is part of its main window and never keeps the app running.
+                if self.pages().iter().all(|w| w.label() == label) {
                     crate::quit(&self.app, 0);
                 }
             }
@@ -1024,6 +1028,7 @@ mod tests {
         assert_eq!(query(&[("project", "C:\\a b\\c".into()), ("new", "1".into())]), "project=C%3A%5Ca%20b%5Cc&new=1");
         assert_eq!(kind_of("main-3"), "main");
         assert_eq!(kind_of("github"), "github");
+        assert_eq!(kind_of("browser-main-2"), "browser");
     }
 
     #[test]
