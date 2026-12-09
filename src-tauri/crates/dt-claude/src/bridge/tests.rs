@@ -427,7 +427,9 @@ async fn a_host_that_hangs_up_drops_its_card() {
     s.write_all(format!("{head}\r\n{body}").as_bytes()).await.unwrap();
     dt_test_until(|| t.approvals.list().len() == 1).await;
     drop(s);
-    dt_test_until(|| t.approvals.list().is_empty()).await;
+    // cancel() empties the list before it emits permission-done and the hold ends after both, so wait on
+    // the event and the hold count too: on the multi-thread runtime the list can be seen empty in between.
+    dt_test_until(|| t.approvals.list().is_empty() && !t.rec.named("permission-done").is_empty() && t.bridge.holds() == 0).await;
     assert_eq!(t.rec.named("permission-done").len(), 1);
     assert_eq!(t.bridge.holds(), 0);
     t.bridge.stop();
