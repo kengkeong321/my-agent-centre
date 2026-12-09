@@ -272,14 +272,21 @@ async fn dt_test_until(mut f: impl FnMut() -> bool) {
 
 #[tokio::test]
 async fn start_takes_the_next_free_port_and_keeps_the_stored_token() {
-    let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = taken.local_addr().unwrap().port();
+    // A random port can sit just below the top of the range or a block Windows reserves (CI runners have
+    // Hyper-V ones), leaving start() nothing to move on to: take one whose next port is bindable.
+    let (_taken, port) = loop {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p = l.local_addr().unwrap().port();
+        if p < 65000 && std::net::TcpListener::bind(("127.0.0.1", p + 1)).is_ok() {
+            break (l, p);
+        }
+    };
     let t = new_bridge(json!({ "bridge": { "port": port } }));
     let token = "a".repeat(48);
     std::fs::write(t.dir.path().join("bridge.json"), json!({ "token": token }).to_string()).unwrap();
     t.bridge.start().await;
     let s = t.bridge.status();
-    assert_eq!(s["running"], true);
+    assert_eq!(s["running"], true, "{s}");
     assert!(s["port"].as_u64().unwrap() > u64::from(port), "{s}");
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(t.dir.path().join("bridge.json")).unwrap()).unwrap();
     assert_eq!(saved["token"], json!(token));

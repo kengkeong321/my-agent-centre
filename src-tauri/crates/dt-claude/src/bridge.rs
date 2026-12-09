@@ -308,7 +308,7 @@ impl Bridge {
             }
         }
         if lock(&self.inner.port).is_none() && lock(&self.inner.error).is_none() {
-            *lock(&self.inner.error) = Some(format!("Ports {}–{} are all in use.", want, want + 9));
+            *lock(&self.inner.error) = Some(format!("Ports {}–{} are all in use or reserved by Windows.", want, want + 9));
         }
         self.save_state();
         owner_only(&self.inner.state_path);
@@ -324,7 +324,7 @@ impl Bridge {
         self.inner.emitter.emit("status", self.status());
     }
 
-    /// Binds 127.0.0.1:port (0 = any free one) and serves. Err((address in use, message)).
+    /// Binds 127.0.0.1:port (0 = any free one) and serves. Err((in use or reserved: try the next, message)).
     pub async fn listen(&self, port: i64) -> Result<u16, (bool, String)> {
         if !(0..65536).contains(&port) {
             return Err((false, format!("options.port should be >= 0 and < 65536. Received type number ({port}).")));
@@ -333,8 +333,11 @@ impl Bridge {
             Ok(l) => l,
             Err(e) => {
                 let in_use = e.kind() == std::io::ErrorKind::AddrInUse || e.raw_os_error() == Some(10048);
+                // WSAEACCES: a port inside a range Windows reserves (Hyper-V, WinNAT, Docker) refuses the bind
+                // instead of reporting it in use; start() moves on to the next port for it just the same.
+                let reserved = cfg!(windows) && e.raw_os_error() == Some(10013);
                 let msg = if in_use { format!("listen EADDRINUSE: address already in use 127.0.0.1:{port}") } else { e.to_string() };
-                return Err((in_use, msg));
+                return Err((in_use || reserved, msg));
             }
         };
         let bound = listener.local_addr().map(|a| a.port()).unwrap_or(port as u16);
