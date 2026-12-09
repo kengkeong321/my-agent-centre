@@ -206,7 +206,9 @@ impl Default for Sources {
 async fn get_text(http: &reqwest::Client, url: &str, range: Option<&str>) -> Result<(String, bool), String> {
     let mut rq = http.get(url).timeout(Duration::from_secs(30));
     if let Some(r) = range {
-        rq = rq.header(reqwest::header::RANGE, r);
+        // A range of a gzipped body is a cut gzip stream that cannot be decoded (GitHub gzips CHANGELOG.md,
+        // and once the compressed file outgrew the range every read failed), so the range asks for plain bytes.
+        rq = rq.header(reqwest::header::RANGE, r).header(reqwest::header::ACCEPT_ENCODING, "identity");
     }
     let r = rq.send().await.map_err(|e| format!("Could not reach {url}: {e}"))?;
     let partial = r.status().as_u16() == 206;
@@ -217,10 +219,11 @@ async fn get_text(http: &reqwest::Client, url: &str, range: Option<&str>) -> Res
 }
 
 async fn claude_notes(http: &reqwest::Client, src: &Sources, from: Option<&str>, to: &str) -> Result<(Vec<Value>, bool), String> {
-    let (mut text, partial) = get_text(http, &src.claude_raw, Some(CLAUDE_RANGE)).await?;
-    if partial && !claude_complete(&text, from, to) {
-        text = get_text(http, &src.claude_raw, None).await?.0;
-    }
+    // A failed ranged read falls back to the whole file rather than failing the notes.
+    let text = match get_text(http, &src.claude_raw, Some(CLAUDE_RANGE)).await {
+        Ok((text, partial)) if !partial || claude_complete(&text, from, to) => text,
+        _ => get_text(http, &src.claude_raw, None).await?.0,
+    };
     Ok(claude_sections(&text, from, to, MAX_CLAUDE_VERSIONS))
 }
 
@@ -405,6 +408,15 @@ mod tests {
         assert_eq!(v["ok"], true);
         assert_eq!(v["versions"].as_array().unwrap().len(), 3);
         assert_eq!(v["url"], CLAUDE_CHANGELOG_PAGE);
+    }
+
+    #[tokio::test]
+    async fn claude_notes_fall_back_to_the_whole_file_when_the_range_fails() {
+        let base = serve(|_, range| if range { (500, "x".into()) } else { (200, LOG.into()) }).await;
+        let src = Sources { claude_raw: format!("{base}/CHANGELOG.md"), codex_api: String::new() };
+        let v = fetch(&reqwest::Client::new(), &src, "claude", Some("2.1.310"), "2.1.330").await;
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["versions"].as_array().unwrap().len(), 3);
     }
 
     #[tokio::test]
