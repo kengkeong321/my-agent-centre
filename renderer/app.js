@@ -2578,9 +2578,10 @@
       }
       if (e.key === 'Tab' && e.shiftKey && !C.slash) { e.preventDefault(); cycleMode(); return; }
       if (e.key === 'Escape' && liveChat(chatTarget()) && liveChat(chatTarget()).busy) { e.preventDefault(); e.stopPropagation(); stopChat(); return; }
+      // Enter while Claude works steers into the running turn (as the queue's Steer).
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendPrompt(); return; }
-      // Shift+Enter while Claude works: straight into the running turn (as the queue's Steer). Idle, it is a new line.
-      if (e.key === 'Enter' && e.shiftKey && !e.isComposing && steerable(chatTarget())) { e.preventDefault(); sendPrompt({ steer: true }); }
+      // Shift+Enter while Claude works: held in the queue until the turn ends. Idle, it is a new line.
+      if (e.key === 'Enter' && e.shiftKey && !e.isComposing && steerable(chatTarget())) { e.preventDefault(); sendPrompt({ queue: true }); }
     });
     u.ta.addEventListener('blur', () => setTimeout(closeSlash, 150));
     // The menu follows the caret: clicking or arrowing onto a `/word` opens it, off one closes it.
@@ -2872,7 +2873,7 @@
     let icon = '↑';
     let label = 'Send (Enter)';
     if (busy && empty) { icon = '■'; label = 'Stop (Esc)'; }
-    else if (busy) label = eng === 'codex' ? 'Send — Codex reads it at its next step (Enter)' : 'Queue — sent when Claude finishes this turn (Enter)';
+    else if (busy) label = eng === 'codex' ? 'Send — Codex reads it at its next step (Enter)' : 'Steer — Claude reads it at its next step (Enter). Shift+Enter queues it for after this turn';
     else if (mode === 'vscode') label = 'Send to VS Code (Enter)';
     setText(u.send, icon);
     u.send.title = label;
@@ -3954,14 +3955,14 @@
     window.stage.chat.options({ chatId: c.chatId, ...o });
   }
 
-  // This app's own Claude chat, working: a prompt sent now is held (Enter) or steered (Shift+Enter).
+  // This app's own Claude chat, working: a prompt sent now is steered (Enter, Send) or held (Shift+Enter).
   function steerable(t) {
     const c = t && liveChat(t);
     return !!(c && c.busy) && composeMode(t) !== 'vscode' && chatEngine(t) !== 'codex';
   }
 
   async function sendPrompt(opts) {
-    const steer = !!(opts && opts.steer);
+    const steer = !(opts && opts.queue);
     const u = C.ui;
     let t = chatTarget();
     if (!t) {
@@ -4021,7 +4022,8 @@
     const c = liveChat(t);
     if (t.start && !c) { setStatus(`${startHint(t.start)} Your draft is kept.`, true); return; }
     // Claude busy in this app's own chat: held in the queue panel until the turn ends. Codex keeps steering mid-turn.
-    // Shift+Enter steers it instead, through the queue's own Steer path; a /command still waits its turn.
+    // Enter and Send steer it straight on, through the queue's own Steer path; Shift+Enter leaves it held.
+    // A /command always waits its turn.
     if (c && c.busy && mode !== 'vscode' && chatEngine(t) !== 'codex') {
       const it = holdPrompt(t, c, text, files);
       if (steer && !text.startsWith('/')) steerHeld(it.id);
