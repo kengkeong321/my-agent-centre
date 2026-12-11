@@ -8498,7 +8498,7 @@
     lines.push('Click for /usage');
     return lines.join('\n');
   }
-  // Codex sign-in and plan usage, on the Claude poll's beat (every minute and on focus): a status read, whose
+  // Codex sign-in and plan usage, on each Claude poll and its own minute beat: a status read, whose
   // answer (and engines' changed event) lands in onUsageEngines, which reads the rows once per refresh.
   function codexRows(rows) { UM.codex = Array.isArray(rows) ? rows : []; renderUsage(); }
   function refreshCodexUsage(force) {

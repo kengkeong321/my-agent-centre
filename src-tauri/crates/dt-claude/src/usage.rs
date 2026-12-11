@@ -1,8 +1,10 @@
 //! Plan usage for the title-bar meter: the same data as /usage (5-hour window,
 //! week, per-model week), polled from one idle Claude process that is kept for the life of the app,
-//! started with no MCP servers so it holds no MCP or database connections (Chats probe, lean). A poll also
-//! runs on window focus, and shortly after activity in any session (app chats, VS Code, terminal), so the
-//! meter follows usage without a reload.
+//! started with no MCP servers so it holds no MCP or database connections (Chats probe, lean). It polls
+//! every 5 minutes, on window focus, and shortly after activity in any session (app chats, VS Code,
+//! terminal), at most once per 2 minutes, so the meter follows usage without a reload. When the CLI
+//! answers no plan limits for a plan that has them (Anthropic's usage endpoint refused, 429), it backs
+//! off for 10 minutes and keeps the last numbers on screen, marked stale.
 //!
 //! Events: 'update' (the state). The app calls nudge() on the chats' 'rate-limit' event, on their
 //! 'result' chat events and on live watcher 'agent' events, as the app wires it.
@@ -21,10 +23,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::AbortHandle;
 
-const POLL_MS: u64 = 60 * 1000;
-const FOCUS_RECHECK_MS: u64 = 15 * 1000;
+// Each poll makes the CLI call Anthropic's /api/oauth/usage, which answers 429 (and the CLI then stops
+// asking for about 50 minutes) when it is read too often. Plan usage moves slowly: read it sparingly.
+const POLL_MS: u64 = 5 * 60 * 1000;
+const FOCUS_RECHECK_MS: u64 = 2 * 60 * 1000;
 const NUDGE_MS: u64 = 3 * 1000;
-const MIN_GAP_MS: u64 = 15 * 1000;
+const MIN_GAP_MS: u64 = 2 * 60 * 1000;
+/// After the CLI answered no plan limits for a plan that has them (the endpoint refused), no poll asks
+/// again for this long; a sign-in (restart) asks at once.
+const BACKOFF_MS: u64 = 10 * 60 * 1000;
 
 /// A JSON number as JavaScript writes it (18, not 18.0).
 pub(crate) fn num(f: f64) -> Value {
@@ -88,6 +95,8 @@ struct Inner {
     state: Mutex<Value>,
     busy: Mutex<Option<Shared<BoxFuture<'static, Value>>>>,
     checked_at: Mutex<u64>,
+    /// No poll asks before this time (ms); 0 = no back-off.
+    retry_at: Mutex<u64>,
     timer: Mutex<Option<AbortHandle>>,
     nudge_timer: Mutex<Option<AbortHandle>>,
     enabled: AtomicBool,
@@ -118,6 +127,7 @@ impl Usage {
                 state: Mutex::new(json!({ "ok": false, "loading": true, "available": null, "rows": [], "at": 0, "error": null })),
                 busy: Mutex::new(None),
                 checked_at: Mutex::new(0),
+                retry_at: Mutex::new(0),
                 timer: Mutex::new(None),
                 nudge_timer: Mutex::new(None),
                 enabled: AtomicBool::new(true),
@@ -145,9 +155,10 @@ impl Usage {
         }
     }
 
-    /// Overlapping polls share one request. With Claude off it returns the last state and asks nothing.
+    /// Overlapping polls share one request. With Claude off, or while backing off after the endpoint
+    /// refused, it returns the last state and asks nothing.
     pub async fn poll(&self) -> Value {
-        if !self.enabled() {
+        if !self.enabled() || now_ms() < *lock(&self.inner.retry_at) {
             return self.get();
         }
         let fut = {
@@ -161,8 +172,20 @@ impl Usage {
                     let r = (inner.control)(json!({ "kind": "usage", "keep": true, "lean": true })).await;
                     let state = {
                         let mut st = lock(&inner.state);
-                        if r["ok"] == json!(true) {
-                            let d = if r["data"].is_null() { json!({}) } else { r["data"].clone() };
+                        let d = if r["data"].is_null() { json!({}) } else { r["data"].clone() };
+                        let has_plan = d.get("rate_limits_available") != Some(&Value::Bool(false));
+                        if r["ok"] == json!(true) && has_plan && !d["rate_limits"].is_object() {
+                            // The plan has limits but the CLI's read of them failed (Anthropic's usage
+                            // endpoint answers 429 for a while after too many reads): it answers
+                            // rate_limits: null. Keep the last good numbers on screen and say they are stale,
+                            // rather than hiding the meter as if the account had no limits.
+                            // Asking again soon would only prolong the refusal: back off.
+                            st["loading"] = json!(false);
+                            st["available"] = json!(true);
+                            st["error"] = json!("Anthropic did not return plan limits (usage endpoint busy or rate-limited). Retrying in 10 minutes.");
+                            *lock(&inner.retry_at) = now_ms() + BACKOFF_MS;
+                        } else if r["ok"] == json!(true) {
+                            *lock(&inner.retry_at) = 0;
                             *st = json!({ "ok": true, "loading": false, "available": d.get("rate_limits_available") != Some(&Value::Bool(false)), "rows": usage_rows(&d), "at": now_ms(), "error": null });
                         } else {
                             // Keep the last good numbers on screen and say they are stale.
@@ -221,6 +244,8 @@ impl Usage {
         if let Some(b) = in_flight {
             b.await;
         }
+        // A new sign-in asks at once, whatever back-off the old process's answers set.
+        *lock(&self.inner.retry_at) = 0;
         self.poll().await;
     }
 
@@ -345,6 +370,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn null_limits_on_a_plan_keep_the_last_numbers_and_report_stale() {
+        let answer = Arc::new(Mutex::new(json!({ "ok": true, "data": { "rate_limits_available": true, "rate_limits": { "seven_day": { "utilization": 40, "resets_at": R2 } } } })));
+        let a = answer.clone();
+        let u = Usage::with_control(Recorder::new(), Arc::new(move |_| { let r = lock(&a).clone(); async move { r }.boxed() }));
+        u.poll().await;
+        let at = u.get()["at"].clone();
+        *lock(&answer) = json!({ "ok": true, "data": { "rate_limits_available": true, "rate_limits": null } });
+        u.poll().await;
+        assert_eq!(cols(&u.get()["rows"]), vec![json!(["Week", 40, R2])]);
+        assert_eq!(u.get()["at"], at, "the age is the last good read's");
+        assert!(u.get()["error"].is_string());
+        assert_eq!(u.get()["available"], true);
+        assert_eq!(u.get()["loading"], false);
+    }
+
+    #[tokio::test]
+    async fn null_limits_on_the_first_poll_is_an_error_not_no_plan() {
+        let u = Usage::with_control(
+            Recorder::new(),
+            Arc::new(|_| async { json!({ "ok": true, "data": { "rate_limits_available": true, "rate_limits": null } }) }.boxed()),
+        );
+        u.poll().await;
+        assert_eq!(u.get()["rows"], json!([]));
+        assert!(u.get()["error"].is_string());
+        assert_eq!(u.get()["available"], true);
+        assert_eq!(u.get()["loading"], false);
+    }
+
+    #[tokio::test]
+    async fn after_null_limits_polls_back_off_until_a_sign_in() {
+        let n = Arc::new(Mutex::new(0));
+        let n2 = n.clone();
+        let u = Usage::with_control(
+            Recorder::new(),
+            Arc::new(move |_| {
+                *lock(&n2) += 1;
+                async { json!({ "ok": true, "data": { "rate_limits_available": true, "rate_limits": null } }) }.boxed()
+            }),
+        );
+        u.poll().await;
+        assert_eq!(*lock(&n), 1);
+        u.poll().await;
+        assert_eq!(*lock(&n), 1, "a poll while backing off asks nothing");
+        assert!(u.get()["error"].is_string(), "and the stale state stays");
+        u.restart().await;
+        assert_eq!(*lock(&n), 2, "a sign-in asks at once");
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_error_does_not_back_off() {
+        let n = Arc::new(Mutex::new(0));
+        let n2 = n.clone();
+        let u = Usage::with_control(
+            Recorder::new(),
+            Arc::new(move |_| {
+                *lock(&n2) += 1;
+                async { json!({ "ok": false, "error": "offline" }) }.boxed()
+            }),
+        );
+        u.poll().await;
+        u.poll().await;
+        assert_eq!(*lock(&n), 2);
+    }
+
+    #[tokio::test]
     async fn overlapping_polls_share_one_request() {
         let n = Arc::new(Mutex::new(0));
         let n2 = n.clone();
@@ -354,7 +444,7 @@ mod tests {
                 *lock(&n2) += 1;
                 async {
                     tokio::time::sleep(Duration::from_millis(10)).await;
-                    json!({ "ok": true, "data": {} })
+                    json!({ "ok": true, "data": { "rate_limits_available": true, "rate_limits": { "five_hour": { "utilization": 1, "resets_at": R1 } } } })
                 }
                 .boxed()
             }),

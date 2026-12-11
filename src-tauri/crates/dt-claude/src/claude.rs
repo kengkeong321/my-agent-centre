@@ -1735,7 +1735,7 @@ impl Inner {
     // ───── Probes and panels ────────────────────────────────────────────────────
     /// A CLI that is never sent a message: the pop-ups read from it when no chat is live for a session.
     /// `resume` makes it load that session, so /context reports that session's numbers. Kept 2 minutes,
-    /// or for the life of the app with `keep` (the title-bar usage meter polls it every minute).
+    /// or for the life of the app with `keep` (the title-bar usage meter polls it every 5 minutes).
     /// `lean` starts it with no MCP servers at all (--strict-mcp-config with none given): the usage meter
     /// needs none, and a process kept for the life of the app must not hold MCP or database connections.
     fn probe(self: &Arc<Self>, cwd: Option<&str>, resume: Option<&str>, keep: bool, lean: bool) -> Result<Arc<Query>, String> {
