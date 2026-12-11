@@ -219,6 +219,17 @@ fn a_background_agent_runs_until_it_reports_back_in_any_of_three_records() {
 }
 
 #[test]
+fn a_background_command_stopped_with_task_stop_ends_on_the_stop_result() {
+    let mut tools = Tools::default();
+    let launch = user(json!([tool_result("c1", json!("Command running in background with ID: b5tn0oqok. Output is being written to: C:\\Temp\\b5tn0oqok.output."), false)]), json!({}));
+    let mut main = fed(&[at(0, a(json!([tool_use("c1", "Bash", json!({ "command": "dotnet run", "description": "Run gateway", "run_in_background": true }))]))), at(1, launch)], &mut tools);
+    assert_eq!(ids(&running_of(&main, &[], &tools)), vec!["b5tn0oqok"]);
+    let stop = user(json!([tool_result("k1", json!(r#"{"message":"Successfully stopped task: b5tn0oqok (dotnet run)","task_id":"b5tn0oqok","task_type":"local_bash"}"#), false)]), json!({}));
+    feed(&mut main, &jsonl(&[at(90, a(json!([tool_use("k1", "TaskStop", json!({ "task_id": "b5tn0oqok" }))]))), at(91, stop)]), &mut tools, &classify);
+    assert!(running_of(&main, &[], &tools).is_empty());
+}
+
+#[test]
 fn an_agent_with_no_file_yet_is_named_by_its_call_and_a_foreground_one_is_not_listed() {
     let mut tools = Tools::default();
     let main = fed(&[agent_call("c0"), user(json!([tool_result("c0", json!("the report"), false)]), json!({})), agent_call("c1"), launched("c1", "ag1")], &mut tools);

@@ -381,6 +381,17 @@ pub fn task_notification_ids_of(text: &str) -> Vec<String> {
     out
 }
 
+// A task stopped with TaskStop writes no <task-notification>: the stop's own tool result is its end.
+static TASK_STOP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    let s = js::SPACE_CLASS;
+    re(&format!(r#"^[{s}]*\{{"message":"Successfully stopped task:[{s}]*([0-9A-Za-z_-]+)"#))
+});
+
+/// A tool result's text -> the background task id a TaskStop call stopped, or None.
+pub fn stopped_task_id_of(text: &str) -> Option<String> {
+    TASK_STOP_RE.captures(text).and_then(|m| m.get(1)).map(|g| g.as_str().to_string())
+}
+
 /// A user record's text -> the (first) task id a <task-notification> reports finished, or None.
 pub fn task_notification_id_of(text: &str) -> Option<String> {
     TASK_NOTE_RE.captures(text).and_then(|m| m.get(1)).map(|g| g.as_str().to_string())

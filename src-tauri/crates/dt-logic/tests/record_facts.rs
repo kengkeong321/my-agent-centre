@@ -311,6 +311,26 @@ fn background_id_of_each_launch() {
 }
 
 #[test]
+fn stopped_task_id_of_a_task_stop_result() {
+    let stop = r#"{"message":"Successfully stopped task: b5tn0oqok (cd \"C:/x\" && dotnet run)","task_id":"b5tn0oqok","task_type":"local_bash"}"#;
+    assert_eq!(f::stopped_task_id_of(stop).as_deref(), Some("b5tn0oqok"));
+    assert_eq!(f::stopped_task_id_of(r#"{"message":"Successfully stopped task: a18f733ca4da2285e (Find)"}"#).as_deref(), Some("a18f733ca4da2285e"));
+    assert_eq!(f::stopped_task_id_of(r#"the log says {"message":"Successfully stopped task: x"}"#), None);
+    assert_eq!(f::stopped_task_id_of(BASH_LAUNCH), None);
+    assert_eq!(f::stopped_task_id_of(""), None);
+}
+
+#[test]
+fn interpret_ends_a_background_task_on_its_task_stop_result() {
+    let mut sess = new_session_state();
+    let result = |id: &str, content: &str| json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "content": content }] } });
+    interpret(&mut sess, "main", &result("t1", BASH_LAUNCH), &classify);
+    assert_eq!(sess.bg.len(), 1);
+    interpret(&mut sess, "main", &result("k1", r#"{"message":"Successfully stopped task: bb5z7xg0p (x)","task_id":"bb5z7xg0p"}"#), &classify);
+    assert_eq!(sess.bg.len(), 0);
+}
+
+#[test]
 fn task_notification_id_of_reports() {
     assert_eq!(f::task_notification_id_of(&note("a1b8022b1d792c2aa", "completed")).as_deref(), Some("a1b8022b1d792c2aa"));
     assert_eq!(f::task_notification_id_of(&note("bb5z7xg0p", "killed")).as_deref(), Some("bb5z7xg0p"));

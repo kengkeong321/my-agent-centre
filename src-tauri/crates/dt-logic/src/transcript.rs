@@ -9,7 +9,7 @@ use crate::classify::Classify;
 use crate::interpret::{clean_reply, cut, prompt_of, text_of, tool_results_of, view_of, PROSE_RESULTS};
 use crate::js;
 use crate::jsregex::JsRegex;
-use crate::record_facts::{background_id_of, command_of, is_spawn_tool, re, task_notification_ids_of};
+use crate::record_facts::{background_id_of, command_of, is_spawn_tool, re, stopped_task_id_of, task_notification_ids_of};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -167,8 +167,12 @@ fn note_background(t: &mut Transcript, o: &Value) {
         Some("user") => {
             let results = tool_results_of(o);
             for b in &results {
-                if let Some(id) = background_id_of(&text_of(b.get("content"))) {
+                let text = text_of(b.get("content"));
+                if let Some(id) = background_id_of(&text) {
                     t.bg.set(id, BgTask { call: js::map_key(b.get("tool_use_id")), start: at });
+                } else if let Some(id) = stopped_task_id_of(&text) {
+                    let e = t.bg_ends.entry(id).or_insert(at);
+                    *e = e.max(at);
                 }
             }
             if !results.is_empty() {

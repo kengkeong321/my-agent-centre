@@ -7441,18 +7441,28 @@
     const above = b.getLine(b.baseY + b.cursorY - 1);
     return TermCommand.promptDir(termLine(p.xt), above ? above.translateToString(true) : '', p.shell);
   }
+  // A pane a Run picked is its own until the block has been answered: claimed while its shell starts,
+  // then busy until output came after the block and it has sat quiet at its prompt for 500 ms. Its
+  // prompt is still on screen right after the write, so a second Run would otherwise type into it too.
+  const termRunFree = (p, now) => !p.runClaim && (!p.ranAt || (p.parsedAt > p.ranAt && now - p.parsedAt > 500));
   async function termRun(code, lang) {
     const shell = TermCommand.shellFor(lang);
     const text = shell ? TermCommand.runText(code, lang) : '';
     if (!text) return false;
     const t = chatTarget();
     const cwd = (t && t.cwd) || explorerRoot() || null;
-    let p = cwd ? termPanes().find((q) => q.shell === shell && Paths.same(termPromptDir(q), cwd)) : null;
+    const now = performance.now();
+    let p = cwd ? termPanes().find((q) => q.shell === shell && termRunFree(q, now) && Paths.same(termPromptDir(q), cwd)) : null;
     if (!p) {
       p = await termOpen(null, cwd, shell);
-      if (!p || !p.id || !(await termReady(p))) return false;
+      if (!p) return false;
+      p.runClaim = true;
+      const ready = !!p.id && (await termReady(p));
+      p.runClaim = false;
+      if (!ready) return false;
     }
     termShow(p);
+    p.ranAt = performance.now();
     window.stage.terminal.write(p.id, text);
     return true;
   }
