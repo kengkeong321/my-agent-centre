@@ -507,6 +507,12 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .msg.assistant p { margin: 6px 0; }
 .msg.assistant ul, .msg.assistant ol { margin: 6px 0; padding-left: 22px; }
 .msg.assistant li { margin: 2px 0; }
+/* Markdown.render shifts headings two levels (# → h3 … #### → h6); without these, browser defaults put h5/h6 below the 14px body. */
+.msg.assistant h3, .msg.assistant h4, .msg.assistant h5, .msg.assistant h6 { margin: 16px 0 6px; font-weight: 600; line-height: 1.3; color: var(--text); }
+.msg.assistant h3 { font-size: 18px; }
+.msg.assistant h4 { font-size: 16px; }
+.msg.assistant h5 { font-size: 15px; }
+.msg.assistant h6 { font-size: 14px; }
 .msg.assistant pre { background: var(--surface); border: 1px solid var(--border); padding: 8px 12px; border-radius: 6px; overflow: auto; }
 .msg.assistant code { background: var(--surface-3); border: 1px solid var(--border); padding: 1px 5px; border-radius: var(--radius-sm); font-size: 12px; }
 .msg.assistant pre code { background: none; border: 0; padding: 0; }
