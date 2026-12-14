@@ -1721,6 +1721,50 @@
     }
   }
 
+  // A diagram's own fills (classDef / style, often pastel like fill:#fdd) keep the theme's light label
+  // colour and turn unreadable. Every node and subgraph label whose text falls under 4.5:1 against its
+  // fill takes the theme's dark or light text, whichever reads better. Inline !important beats
+  // mermaid's own !important rules and survives the PNG / SVG export.
+  const rgbOf = (c) => {
+    const m = /^rgba?\(([^)]+)\)/.exec(c || '');
+    const p = m ? m[1].split(/[\s,/]+/).filter(Boolean).map(Number) : [];
+    return p.length >= 3 && !(p.length > 3 && p[3] === 0) ? p.slice(0, 3) : null;
+  };
+  const luminance = (rgb) => rgb.reduce((s, v, i) => {
+    const c = v / 255;
+    return s + [0.2126, 0.7152, 0.0722][i] * (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const cssRgb = (c) => {
+    const s = el('span', { style: `color:${c}` });
+    document.body.append(s);
+    const v = rgbOf(getComputedStyle(s).color);
+    s.remove();
+    return v;
+  };
+  function readableLabels(svg, tries = 0) {
+    if (!svg) return;
+    // Computed fills need the SVG in the document; a reply's node is attached right after it is built.
+    if (!svg.isConnected) { if (tries < 20) requestAnimationFrame(() => readableLabels(svg, tries + 1)); return; }
+    const t = graphTheme();
+    const inks = [[t.bg, cssRgb(t.bg)], [t.text, cssRgb(t.text)]].filter(([, rgb]) => rgb);
+    for (const g of svg.querySelectorAll('g.node, g.cluster')) {
+      const shape = [...g.querySelectorAll('rect, polygon, circle, ellipse, path')]
+        .find((s) => !s.closest('.label, .cluster-label, text') && rgbOf(getComputedStyle(s).fill));
+      if (!shape) continue;
+      const bg = rgbOf(getComputedStyle(shape).fill);
+      for (const txt of g.querySelectorAll('text, tspan')) {
+        const ink = rgbOf(getComputedStyle(txt).fill);
+        if (ink && contrast(ink, bg) >= 4.5) continue;
+        const best = inks.reduce((a, b) => (contrast(b[1], bg) > contrast(a[1], bg) ? b : a), inks[0]);
+        if (best) txt.style.setProperty('fill', best[0], 'important');
+      }
+    }
+  }
+
   // The graph as a standalone SVG file: real width and height (mermaid draws at width 100%), the
   // namespace, and the chat's background so dark-theme text stays readable in any viewer.
   function graphFile(view) {
@@ -1859,7 +1903,7 @@
         card.dataset.name = /^(graph|flowchart)$/i.test(first) ? 'flowchart' : first;
         view.append(el('div', { class: 'graph-wait', text: 'Drawing diagram…' }));
         // mermaid's parse errors are several lines (where, a caret, what it expected): keep the first and last.
-        mermaidSvg(src).then(ready, (e) => {
+        mermaidSvg(src).then((svg) => { ready(svg); readableLabels(view.querySelector('svg')); }, (e) => {
           const lines = String((e && (e.str || e.message)) || e).split('\n').map((l) => l.trim()).filter(Boolean);
           const why = lines.length > 1 ? `${lines[0]} ${lines[lines.length - 1]}` : lines[0] || 'unknown error';
           fail(`Diagram could not be drawn: ${why.length > 200 ? `${why.slice(0, 199)}…` : why}`);
