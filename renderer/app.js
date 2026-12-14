@@ -1872,7 +1872,7 @@
   // next: the item that follows, so a thinking block can say how long it took. cwd: the chat's project
   // folder, which a relative media path in a reply is read against.
   function itemNode(it, key, now, next, cwd) {
-    if (it.role === 'user') return userBubble(it.text);
+    if (it.role === 'user') return userBubble(it.text, `u:${key}`);
     if (it.role === 'assistant') {
       const n = el('div', { class: 'msg assistant tl', html: Markdown.render(it.text, { run: true }) });
       upgradeGraphs(n);
@@ -3134,9 +3134,32 @@
 
   // A sent message ends with "Attached files:" and one "- path (type, size)" line per file (see
   // messageContent in claude.rs); the bubble shows those as chips that open the file's folder.
-  function userBubble(text) {
+  // A long prompt (a pasted log or transcript) folds to its first lines; its toggle opens and shuts it.
+  // id: where the open state is remembered across redraws (none for a prompt still waiting to send).
+  const USER_FOLD_LINES = 8;
+  const USER_FOLD_CHARS = 800;
+  function userText(body, id) {
+    const n = el('div', { class: 'user-text', text: body });
+    if (body.split('\n').length <= USER_FOLD_LINES && body.length <= USER_FOLD_CHARS) return n;
+    const btn = el('button', { class: 'user-fold', type: 'button' });
+    const wrap = el('div', { class: 'user-long' }, n, btn);
+    const set = (open) => {
+      toggle(wrap, 'shut', !open);
+      setText(btn, open ? 'Show less' : 'Show more');
+      btn.setAttribute('aria-expanded', String(open));
+    };
+    set(id ? isOpen(id, S.chatExpand) : S.chatExpand);
+    btn.addEventListener('click', () => {
+      const open = wrap.classList.contains('shut');
+      set(open);
+      if (id) S.activity.open.set(id, open);
+    });
+    wrap._setOpen = set;
+    return wrap;
+  }
+  function userBubble(text, id) {
     const m = /\n\nAttached files:\n((?:- .+(?:\n|$))+)$/.exec(text);
-    if (!m) return el('div', { class: 'msg user', text });
+    if (!m) return el('div', { class: 'msg user' }, userText(text, id));
     const files = m[1].trim().split('\n').map((l) => {
       const x = /^- (.+?)(?: \(([^,)]*)(?:, ([^)]*))?\))?$/.exec(l.trim()) || [];
       const p = x[1] || l.slice(2);
@@ -3151,7 +3174,7 @@
         onclick: () => (/^image\//.test(f.type) ? viewSentImage(f) : window.stage.attach.open(f.path).then((r) => { if (!r.ok) showBanner(r.error); })),
       }, el('span', { class: 'att-ic', 'aria-hidden': 'true', text: attIcon(f.type) }), el('span', { class: 'att-nm', text: f.name }),
       f.size ? el('span', { class: 'att-sz', text: f.size }) : null))),
-      body && body !== 'See the attached files.' ? el('div', { text: body }) : null);
+      body && body !== 'See the attached files.' ? userText(body, id) : null);
   }
 
   function onSendButton() {
@@ -8124,6 +8147,7 @@
       S.activity.open = new Map();
       const box = S.activity.view && S.activity.view.querySelector('.messages');
       if (box) for (const d of box.querySelectorAll('details.tool, details.thinking')) d.open = S.chatExpand;
+      if (box) for (const u of box.querySelectorAll('.user-long')) u._setOpen(S.chatExpand);
       renderTitleRow();
     });
     $('#btnOpenFolder').addEventListener('click', () => { const f = (curSession() || {}).project || C.newFor || S.project; if (f) window.stage.folders.open(f); });
