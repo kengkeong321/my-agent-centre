@@ -568,6 +568,10 @@ impl Windows {
                     i.zoom.remove(&label);
                     i.saved.remove(&label);
                     i.closed.remove(&label);
+                    if i.spare.as_deref() == Some(label.as_str()) {
+                        i.spare = None;
+                        i.spare_ready = false;
+                    }
                     i.primary.as_deref() == Some(label.as_str())
                 };
                 if was_primary {
@@ -778,7 +782,8 @@ impl Windows {
         }
         let page = if q.is_empty() { "index.html".to_string() } else { format!("index.html?{q}") };
         let url = w.url()?.join(&page).map_err(|e| tauri::Error::Anyhow(e.into()))?;
-        w.navigate(url)?;
+        // Replaced, not navigated: Back must not land on the blank page.
+        w.eval(format!("location.replace({})", Value::String(url.to_string())))?;
         self.capture(&w);
         self.prepare_spare();
         Ok(w)
