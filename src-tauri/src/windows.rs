@@ -51,6 +51,11 @@ struct Inner {
     /// A main window opened this run. A run started on the GitHub window alone (--github) never saves
     /// the main-window set, so the windows of the last full run still reopen.
     had_main: bool,
+    /// The spare: a hidden main window built ahead of time on renderer/spare.html, so a folder opens
+    /// without waiting for WebView2 (seconds). Left out of pages() until it is taken. Ready once loaded.
+    spare: Option<String>,
+    spare_started: bool,
+    spare_ready: bool,
 }
 
 pub struct Windows {
@@ -73,9 +78,29 @@ pub struct Windows {
     pub on_reload: OnceLock<Arc<dyn Fn(&str) + Send + Sync>>,
     /// Wakes the writer of windows-state.json (debounced).
     persist_tx: Mutex<mpsc::Sender<()>>,
+    /// The event-loop thread (Windows::new runs in setup): it never waits for the spare to load.
+    main_thread: std::thread::ThreadId,
 }
 
 // ───── Helpers ────────────────────────────────────────────────────
+/// A new main window's query: its folder, and what to start on there.
+fn main_query(project: Option<&str>, new_session: bool, session: &Option<String>, open_file: &Option<String>) -> String {
+    let mut pairs: Vec<(&str, String)> = vec![];
+    if let Some(p) = project {
+        pairs.push(("project", p.to_string()));
+        if new_session {
+            pairs.push(("new", "1".into()));
+        }
+        if let Some(s) = session {
+            pairs.push(("session", s.clone()));
+        }
+        if let Some(f) = open_file {
+            pairs.push(("open", f.clone()));
+        }
+    }
+    query(&pairs)
+}
+
 fn kind_of(label: &str) -> &str {
     if label == AGENTS || label == GITHUB {
         label
@@ -97,6 +122,10 @@ fn enc(s: &str) -> String {
     }
     out
 }
+/// make()'s query for the spare window: it loads renderer/spare.html instead of the app.
+const SPARE: &str = "\u{0}spare";
+const SPARE_PAGE: &str = "spare.html";
+
 fn query(pairs: &[(&str, String)]) -> String {
     pairs.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&")
 }
@@ -117,6 +146,7 @@ impl Windows {
             on_closed: OnceLock::new(),
             on_reload: OnceLock::new(),
             persist_tx: Mutex::new(tx),
+            main_thread: std::thread::current().id(),
         });
         Self::spawn_writer(Arc::downgrade(&me), rx);
         me
@@ -144,8 +174,10 @@ impl Windows {
 
     // ───── Lookup ────────────────────────────────────────────────────
     /// This app's own pages: every window but the browser panes (browser.rs), which show other sites.
+    /// The spare window (not yet taken) is not one of them.
     pub fn pages(&self) -> Vec<WebviewWindow> {
-        self.app.webview_windows().into_values().filter(|w| kind_of(w.label()) != "browser").collect()
+        let spare = self.inner.lock().unwrap().spare.clone();
+        self.app.webview_windows().into_values().filter(|w| kind_of(w.label()) != "browser" && Some(w.label()) != spare.as_deref()).collect()
     }
     pub fn main_windows(&self) -> Vec<WebviewWindow> {
         let mut v: Vec<WebviewWindow> = self.pages().into_iter().filter(|w| kind_of(w.label()) == "main").collect();
@@ -376,7 +408,13 @@ impl Windows {
     // ───── makeWindow ────────────────────────────────────────────────────
     #[allow(clippy::too_many_arguments)]
     fn make(self: &Arc<Self>, label: &str, b: Bounds, min: (f64, f64), title: &str, title_bar: bool, maximize: bool, q: &str, phys: Option<window_state::Rect>) -> tauri::Result<WebviewWindow> {
-        let url = if q.is_empty() { "renderer/index.html".to_string() } else { format!("renderer/index.html?{q}") };
+        let url = if q == SPARE {
+            format!("renderer/{SPARE_PAGE}")
+        } else if q.is_empty() {
+            "renderer/index.html".to_string()
+        } else {
+            format!("renderer/index.html?{q}")
+        };
         let kind = kind_of(label).to_string();
         let shot = self.shot_kind.as_deref() == Some(kind.as_str()) && (kind != "main" || self.inner.lock().unwrap().primary.as_deref() == Some(label));
         let me_load = Arc::clone(self);
@@ -392,6 +430,16 @@ impl Windows {
             .zoom_hotkeys_enabled(false)
             .disable_drag_drop_handler()
             .on_page_load(move |w, p| {
+                // The spare's blank page: ready to be taken; it stays hidden and is not a reload.
+                if p.url().path().ends_with(SPARE_PAGE) {
+                    if matches!(p.event(), tauri::webview::PageLoadEvent::Finished) {
+                        let mut i = me_load.inner.lock().unwrap();
+                        if i.spare.as_deref() == Some(w.label()) {
+                            i.spare_ready = true;
+                        }
+                    }
+                    return;
+                }
                 if matches!(p.event(), tauri::webview::PageLoadEvent::Started) && loaded.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     if let Some(f) = me_load.on_reload.get() {
                         f(w.label());
@@ -511,14 +559,18 @@ impl Windows {
                 if let Some(f) = self.on_closed.get() {
                     f(&label);
                 }
-                let mut i = self.inner.lock().unwrap();
-                i.project.remove(&label);
-                i.normal.remove(&label);
-                i.zoom.remove(&label);
-                i.saved.remove(&label);
-                i.closed.remove(&label);
-                if i.primary.as_deref() == Some(label.as_str()) {
-                    drop(i);
+                // The lock is released before anything below: quit() saves the window set, which takes it
+                // again, and a held lock there froze the main thread (no window, relaunch did nothing).
+                let was_primary = {
+                    let mut i = self.inner.lock().unwrap();
+                    i.project.remove(&label);
+                    i.normal.remove(&label);
+                    i.zoom.remove(&label);
+                    i.saved.remove(&label);
+                    i.closed.remove(&label);
+                    i.primary.as_deref() == Some(label.as_str())
+                };
+                if was_primary {
                     let next = self.main_windows().into_iter().find(|x| x.label() != label).map(|x| x.label().to_string());
                     self.inner.lock().unwrap().primary = next;
                 }
@@ -556,6 +608,13 @@ impl Windows {
     }
 
     fn open_main(self: &Arc<Self>, project: Option<String>, new_session: bool, session: Option<String>, open_file: Option<String>, restore: Option<Entry>) -> tauri::Result<WebviewWindow> {
+        if restore.is_none() {
+            if let Some(spare) = self.take_spare() {
+                let b = self.cascade(self.read_bounds("main", (1440.0, 900.0)));
+                let q = main_query(project.as_deref(), new_session, &session, &open_file);
+                return self.adopt(spare, b, project, &q);
+            }
+        }
         let (primary, label) = {
             let mut i = self.inner.lock().unwrap();
             let primary = i.primary.as_ref().and_then(|l| self.app.get_webview_window(l)).is_none();
@@ -581,29 +640,11 @@ impl Windows {
             return self.reopen(label, b, e);
         }
         if !primary {
-            // Cascaded from the window in front.
-            let from = self.pages().into_iter().find(|w| w.is_focused().unwrap_or(false) && kind_of(w.label()) == "main").or_else(|| self.primary());
-            if let Some(f) = from {
-                if let Some(r) = self.inner.lock().unwrap().normal.get(f.label()).copied() {
-                    b = Bounds { x: r.x.map(|x| x + 30.0), y: r.y.map(|y| y + 30.0), width: r.width, height: r.height, maximized: false };
-                }
-            }
-        }
-        let mut pairs: Vec<(&str, String)> = vec![];
-        if let Some(p) = &project {
-            pairs.push(("project", p.clone()));
-            if new_session {
-                pairs.push(("new", "1".into()));
-            }
-            if let Some(s) = &session {
-                pairs.push(("session", s.clone()));
-            }
-            if let Some(f) = &open_file {
-                pairs.push(("open", f.clone()));
-            }
+            b = self.cascade(b);
         }
         let kind = if project.is_some() { "folder" } else { "main" };
-        let w = self.make(&label, b, (380.0, 520.0), "Dev Tool", true, !primary || b.maximized, &query(&pairs), None)?;
+        let q = main_query(project.as_deref(), new_session, &session, &open_file);
+        let w = self.make(&label, b, (380.0, 520.0), "Dev Tool", true, !primary || b.maximized, &q, None)?;
         let sf = w.scale_factor().unwrap_or(1.0);
         {
             let mut i = self.inner.lock().unwrap();
@@ -615,8 +656,134 @@ impl Windows {
             i.saved.insert(label, e);
         }
         self.capture(&w);
+        self.prepare_spare();
         Ok(w)
     }
+
+    /// Cascaded from the main window in front (or the primary): 30 px down and right of its normal bounds.
+    fn cascade(&self, b: Bounds) -> Bounds {
+        let from = self.pages().into_iter().find(|w| w.is_focused().unwrap_or(false) && kind_of(w.label()) == "main").or_else(|| self.primary());
+        let r = from.and_then(|f| self.inner.lock().unwrap().normal.get(f.label()).copied());
+        match r {
+            Some(r) => Bounds { x: r.x.map(|x| x + 30.0), y: r.y.map(|y| y + 30.0), width: r.width, height: r.height, maximized: false },
+            None => b,
+        }
+    }
+
+    // ───── Spare window ────────────────────────────────────────────────────
+    // Building a WebView2 window takes seconds; loading the app into one takes a fraction of that. So one
+    // hidden main window is built ahead on a blank page, and the next folder window takes it: sized, then
+    // pointed at the app's page, shown when that page has loaded, exactly like a freshly built one.
+
+    /// Builds the next spare once the window just opened has settled, when there is none and a primary
+    /// window is open. Its label is reserved at once. A folder chosen before the build starts cancels the
+    /// reservation and builds its own window; one chosen during the build waits for it (two WebView2
+    /// windows built together are each much slower).
+    fn prepare_spare(self: &Arc<Self>) {
+        let label = {
+            let mut i = self.inner.lock().unwrap();
+            if i.spare.is_some() || i.quitting {
+                return;
+            }
+            let label = loop {
+                i.next += 1;
+                let l = format!("main-{}", i.next);
+                if self.app.get_webview_window(&l).is_none() {
+                    break l;
+                }
+            };
+            i.spare = Some(label.clone());
+            i.spare_started = false;
+            i.spare_ready = false;
+            label
+        };
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(4)); // the window just opened loads and starts up first
+            let Some(me) = me.upgrade() else { return };
+            let give_up = |me: &Windows| {
+                let mut i = me.inner.lock().unwrap();
+                if i.spare.as_deref() == Some(label.as_str()) {
+                    i.spare = None;
+                }
+            };
+            {
+                let mut i = me.inner.lock().unwrap();
+                if i.spare.as_deref() != Some(label.as_str()) {
+                    return; // taken back by a folder chosen meanwhile
+                }
+                if i.quitting || i.primary.as_ref().and_then(|l| me.app.get_webview_window(l)).is_none() {
+                    i.spare = None;
+                    return;
+                }
+                i.spare_started = true;
+            }
+            let b = me.read_bounds("main", (1440.0, 900.0));
+            if let Err(e) = me.make(&label, Bounds { x: None, y: None, maximized: false, ..b }, (380.0, 520.0), "Dev Tool", true, false, SPARE, None) {
+                eprintln!("windows: building the spare window failed: {e}");
+                give_up(&me);
+            }
+        });
+    }
+
+    /// The loaded spare, now no longer spare. None: there is none, or no primary window to sit behind.
+    /// One still being built is waited for (up to 15 s): building a second window beside it is slower.
+    /// Not on the event-loop thread, which the spare needs in order to finish loading.
+    fn take_spare(&self) -> Option<WebviewWindow> {
+        let until = std::time::Instant::now() + Duration::from_secs(15);
+        let wait = std::thread::current().id() != self.main_thread;
+        let mut i = self.inner.lock().unwrap();
+        if i.spare.is_some() && !i.spare_started {
+            i.spare = None; // not started yet: the caller builds its own window now, alone
+            return None;
+        }
+        while wait && i.spare.is_some() && !i.spare_ready && std::time::Instant::now() < until {
+            drop(i);
+            std::thread::sleep(Duration::from_millis(50));
+            i = self.inner.lock().unwrap();
+        }
+        if !i.spare_ready || i.primary.as_ref().and_then(|l| self.app.get_webview_window(l)).is_none() {
+            return None;
+        }
+        let w = i.spare.take().and_then(|l| self.app.get_webview_window(&l));
+        i.spare_ready = false;
+        w
+    }
+
+    /// The spare becomes a main window on `project` (query q): what open_main does for a new window.
+    fn adopt(self: &Arc<Self>, w: WebviewWindow, b: Bounds, project: Option<String>, q: &str) -> tauri::Result<WebviewWindow> {
+        let label = w.label().to_string();
+        let _ = w.set_size(tauri::LogicalSize::new(b.width, b.height));
+        match (b.x, b.y) {
+            (Some(x), Some(y)) => {
+                let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+            }
+            _ => {
+                let _ = w.center();
+            }
+        }
+        // A folder window opens maximized, as open_main's make(…, !primary || …) does.
+        let _ = w.maximize();
+        fit_restore_size(&w);
+        let sf = w.scale_factor().unwrap_or(1.0);
+        {
+            let mut i = self.inner.lock().unwrap();
+            i.normal.insert(label.clone(), Bounds { maximized: false, ..b });
+            let kind = if project.is_some() { "folder" } else { "main" };
+            if let Some(p) = project {
+                i.project.insert(label.clone(), p);
+            }
+            let e = Entry { kind: kind.into(), width: (b.width * sf).round() as u32, height: (b.height * sf).round() as u32, ..Default::default() };
+            i.saved.insert(label, e);
+        }
+        let page = if q.is_empty() { "index.html".to_string() } else { format!("index.html?{q}") };
+        let url = w.url()?.join(&page).map_err(|e| tauri::Error::Anyhow(e.into()))?;
+        w.navigate(url)?;
+        self.capture(&w);
+        self.prepare_spare();
+        Ok(w)
+    }
+    // ─────────────────────────────────────────────────────────
 
     /// One saved main window: same kind, folder and chat, at its physical place, maximized if it was.
     /// The page (?restore=1) picks the chat back up once the session is listed.
@@ -646,6 +813,7 @@ impl Windows {
             i.saved.insert(label, Entry { kind: kind.into(), ..e });
         }
         self.capture(&w);
+        self.prepare_spare();
         Ok(w)
     }
 

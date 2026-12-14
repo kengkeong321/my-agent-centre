@@ -4,6 +4,7 @@
 use crate::node::{self, field, truthy};
 use crate::watcher::{ignore_regex, projects_root};
 use crate::{GetConfig, PickFn, Shell};
+use dt_core::paths;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
@@ -46,6 +47,10 @@ pub struct Folders {
     pub hidden_path: PathBuf,
     /// ~/.claude/projects (PROJECTS_ROOT); tests point it elsewhere.
     pub projects_root: PathBuf,
+    /// The home folder: a transcript folder never rolls up into it (main_folder).
+    pub home: String,
+    /// Transcript folders under these are left out of the list: ~/AppData holds scratch and temp folders.
+    pub excluded_roots: Vec<String>,
     get_config: GetConfig,
     pick: PickFn,
     shell: Arc<dyn Shell>,
@@ -58,6 +63,8 @@ impl Folders {
             recent_path: user_dir.join("recent.json"),
             hidden_path: user_dir.join("hidden-folders.json"),
             projects_root: projects_root(),
+            home: dt_core::dirs::home().to_string_lossy().into_owned(),
+            excluded_roots: vec![dt_core::dirs::home().join("AppData").to_string_lossy().into_owned()],
             get_config,
             pick,
             shell,
@@ -203,16 +210,28 @@ impl Folders {
                 }
             }
         }
+        // Folders that have transcripts, each shown as its main folder (main_folder); none under AppData.
         let ignore = ignore_regex(&cfg);
+        let mut cwds = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&self.projects_root) {
             for d in rd.flatten() {
                 let name = d.file_name().to_string_lossy().into_owned();
                 if d.file_type().is_ok_and(|t| t.is_dir()) && !ignore.as_ref().is_some_and(|r| r.test(&name)) {
                     if let Some(c) = self.cwd_of_project_dir(&name) {
-                        add(&c, None, "claude");
+                        if !self.excluded_roots.iter().any(|r| paths::is_under(&c, r) || paths::same(&c, r)) {
+                            cwds.push(c);
+                        }
                     }
                 }
             }
+        }
+        let mut listed: Vec<String> = self.recent();
+        if let Value::Array(repos) = field(&cfg, "repos") {
+            listed.extend(repos.iter().filter_map(|r| r.get("path").filter(|p| truthy(p)).map(node::js_string)));
+        }
+        listed.extend(cwds.iter().cloned());
+        for c in &cwds {
+            add(&main_folder(c, &listed, &self.home, &paths::git_root), None, "claude");
         }
         Value::Array(out)
     }
@@ -240,6 +259,21 @@ impl Folders {
     // ─────────────────────────────────────────────────────────
 }
 
+/// The main folder of a folder sessions ran in, so the list has one row per project: a Claude worktree
+/// (<repo>\.claude\worktrees\<name>) is its repo; otherwise the git work tree holding it; outside git,
+/// the topmost other listed folder above it. Never the home folder or a drive root.
+fn main_folder(p: &str, listed: &[String], home: &str, git_root: &dyn Fn(&str) -> Option<String>) -> String {
+    let top = |k: &str| paths::same(k, home) || !paths::norm(k).contains('\\');
+    let slashed = p.replace('/', "\\").to_ascii_lowercase();
+    if let Some(i) = slashed.find("\\.claude\\worktrees\\").filter(|&i| i > 0) {
+        return p[..i].to_string();
+    }
+    if let Some(r) = git_root(p).filter(|r| !top(r)) {
+        return r;
+    }
+    listed.iter().filter(|k| paths::is_under(p, k) && !top(k)).min_by_key(|k| paths::norm(k).len()).cloned().unwrap_or_else(|| p.to_string())
+}
+
 /// A JSON array's strings; None when the file is missing, corrupt or not an array.
 fn read_strings(file: &Path) -> Option<Vec<String>> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
@@ -258,6 +292,7 @@ mod tests {
         });
         let mut f = Folders::new(dir, Arc::new(move || cfg.clone()), p, Arc::new(NoShell));
         f.projects_root = dir.join("projects");
+        f.excluded_roots = vec![];
         f
     }
 
@@ -310,5 +345,54 @@ mod tests {
         assert_eq!(v["path"], repo.as_str());
         assert_eq!(f.known().as_array().unwrap().len(), 1, "picking a removed folder brings it back");
         assert_eq!(folders(d.path(), json!({}), None).pick("main", &Value::Null).await, Value::Null);
+    }
+
+    #[test]
+    fn main_folder_rolls_a_subfolder_up_to_its_project() {
+        let home = "C:\\Users\\me";
+        let git = |p: &str| -> Option<String> {
+            let n = paths::norm(p);
+            if n.starts_with("c:\\users\\me\\repo") {
+                Some("C:\\Users\\me\\Repo".into())
+            } else if n.starts_with("c:\\users\\me\\wt\\.claude") {
+                Some(p.into()) // a live worktree: its own .git file
+            } else {
+                None
+            }
+        };
+        let listed: Vec<String> = ["C:\\Users\\me", "C:\\Users\\me\\tok", "C:\\Users\\me\\tok\\work\\a", "C:\\Users\\me\\tok\\work\\a\\deep"].map(String::from).to_vec();
+        assert_eq!(main_folder("C:\\Users\\me\\Repo\\src", &listed, home, &git), "C:\\Users\\me\\Repo", "the git work tree");
+        assert_eq!(main_folder("C:\\Users\\me\\WT\\.claude\\worktrees\\fix-1", &listed, home, &git), "C:\\Users\\me\\WT", "a Claude worktree is its repo");
+        assert_eq!(main_folder("C:/Users/me/WT/.Claude/Worktrees/fix-2", &listed, home, &git), "C:/Users/me/WT", "any slash, any case");
+        assert_eq!(main_folder("C:\\Users\\me\\tok\\work\\a\\deep", &listed, home, &git), "C:\\Users\\me\\tok", "the topmost listed folder above, outside git");
+        assert_eq!(main_folder("C:\\Users\\me\\tok", &listed, home, &git), "C:\\Users\\me\\tok", "never the home folder");
+        assert_eq!(main_folder("C:\\Users\\me\\other", &listed, home, &git), "C:\\Users\\me\\other", "nothing above it: itself");
+        assert_eq!(main_folder("D:\\x\\y", &["D:\\".into()], home, &|_| Some("D:\\".into())), "D:\\x\\y", "never a drive root");
+    }
+
+    #[test]
+    fn known_lists_main_folders_and_skips_excluded_roots() {
+        let d = tempfile::tempdir().unwrap();
+        let real = node::realpath(&d.path().to_string_lossy()).unwrap();
+        let mk = |rel: &str| {
+            let p = node::join(&[&real, rel]);
+            std::fs::create_dir_all(&p).unwrap();
+            p
+        };
+        let repo = mk("Repo");
+        std::fs::create_dir_all(node::join(&[&repo, ".git"])).unwrap();
+        let tok = mk("tok");
+        let cwds = [node::join(&[&repo, "src"]), node::join(&[&repo, ".claude\\worktrees\\x"]), tok.clone(), node::join(&[&tok, "work\\a"]), node::join(&[&real, "AppData\\Local\\scratch-1"])];
+        for (i, c) in cwds.iter().enumerate() {
+            std::fs::create_dir_all(c).unwrap();
+            let pdir = d.path().join("projects").join(format!("p{i}"));
+            std::fs::create_dir_all(&pdir).unwrap();
+            std::fs::write(pdir.join("a.jsonl"), format!("{}\n", json!({ "type": "user", "cwd": c }))).unwrap();
+        }
+        let mut f = folders(d.path(), json!({}), None);
+        f.excluded_roots = vec![node::join(&[&real, "AppData"])];
+        let mut got: Vec<String> = f.known().as_array().unwrap().iter().map(|k| k["path"].as_str().unwrap().to_string()).collect();
+        got.sort();
+        assert_eq!(got, vec![repo, tok], "one row per main folder, nothing under AppData");
     }
 }

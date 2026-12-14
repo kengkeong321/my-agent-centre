@@ -7802,11 +7802,11 @@
   // shows a folder opens the new one in its own window; a window already on it comes to the front.
   async function chooseFolder(p) {
     window.stage.folders.unhide(p); // a folder removed from the list comes back once chosen again
-    if (S.project && normPath(S.project) === normPath(p)) { closeMenus(); return; }
+    closeMenus(); // at once: a chosen folder closes the whole sessions pop-up, not only the folder list
+    if (S.project && normPath(S.project) === normPath(p)) return;
     const r = await window.stage.window.openFolder(p, { inPlace: !S.project });
     if (!r || !r.ok) { showBanner((r && r.error) || 'Could not open the folder.'); return; }
     if (r.inPlace) setProject(r.path);
-    closeMenus(); // a chosen folder closes the whole sessions pop-up, not only the folder list
   }
 
   async function openProjectMenu(hint) {
