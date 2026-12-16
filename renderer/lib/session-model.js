@@ -5,13 +5,14 @@
 // <script> that sets window.SessionModel) and the tests (require, module.exports). It never touches
 // the DOM, window.stage, localStorage or app.js state; app.js keeps thin adapters with the old names.
 //
-// ctx, where a function takes one: { cfg, asks, marks, now }
+// ctx, where a function takes one: { cfg, asks, marks, now, isBusy }
 //   cfg   — config.json as the page has it (cfg.ui, cfg.states)
 //   asks  — the prompts this app holds: a Map reqId -> ask (C.asks) or an array of asks; chat prompts
 //           and bridged ones (p.bridge) count alike
 //   marks — inactive marks, session key -> lastTs when marked (localStorage dt.inactiveSessions); may
 //           be a getter, it is read only when a session would otherwise draw as live
 //   now   — the timestamp the rules measure quiet time against
+//   isBusy — optional, sessionId -> true while a chat this app runs is in the middle of a turn there
 (function (root, factory) {
   if (typeof module === 'object' && module && module.exports) module.exports = factory(require('./paths'));
   else root.SessionModel = factory(root.Paths);
@@ -164,9 +165,12 @@
   // Marked inactive (right-click menu) at or after the session's latest activity.
   const isMarkedInactive = (marks, s) => ((marks || {})[s.key] || -1) >= s.lastTs;
 
-  // A session marked inactive draws as idle until newer activity arrives. Only the drawing changes.
+  // A chat this app runs is live until its turn ends: a slow command writes nothing to the transcript, so
+  // the quiet rule alone would draw it as finished. A session marked inactive draws as idle until newer
+  // activity arrives. Only the drawing changes.
   function sessionStatus(ctx, s) {
-    const st = rawStatus(ctx, s);
+    const raw = rawStatus(ctx, s);
+    const st = raw === 'idle' && s.sessionId && ctx.isBusy && ctx.isBusy(s.sessionId) ? 'live' : raw;
     return st === 'live' && isMarkedInactive(ctx.marks, s) ? 'idle' : st;
   }
 

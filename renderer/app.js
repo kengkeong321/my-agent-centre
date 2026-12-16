@@ -174,8 +174,9 @@
   }
   // The session rules live in lib/session-model.js (window.SessionModel); the functions below with the
   // old names gather this page's state into its inputs. sm(now) is that input: config, the held asks,
-  // the inactive marks (read from storage only when a rule needs them) and the time.
-  const sm = (now) => ({ cfg: S.cfg, asks: C.asks, get marks() { return store.get('inactiveSessions', {}); }, now });
+  // the inactive marks (read from storage only when a rule needs them), the time and which chats are mid-turn.
+  const chatBusy = (sessionId) => { for (const c of C.chats.values()) if (c.busy && c.sessionId === sessionId) return true; return false; };
+  const sm = (now) => ({ cfg: S.cfg, asks: C.asks, get marks() { return store.get('inactiveSessions', {}); }, now, isBusy: chatBusy });
   const isActiveState = (name) => SessionModel.isActiveState(S.cfg, name);
   const agentInfo = (type) => (S.cfg.agents || {})[type] || {};
   const bodyColor = (type) => agentInfo(type).color || hashColor(type || 'agent');
@@ -1496,6 +1497,7 @@
       S.activity.sql = [];
       S.activity.running = [];
       S.activity.model = null;
+      S.activity.last = null;
       S.activity.stick = true;
       if (S.ui && S.ui.tab !== 'chat' && !A.solo) { S.ui.tab = 'chat'; saveShell(); }
       S.activity.view = UI.skeleton('activity');
@@ -1645,6 +1647,8 @@
   // A finished reply's media (lib/chat-media.js) under its text: pictures and GIFs as thumbnails that open
   // full size, audio and video as players that never start on their own. A tile shows only once its file
   // loads, so a missing file leaves the path as plain text and no broken icon; an empty row goes.
+  // Under a player: its file name, and for a file on this computer a button that shows it in File Explorer,
+  // in place of the player's Download item. An online file keeps Download; its progress shows here too.
   function mediaStrip(refs) {
     if (!refs.length) return null;
     const row = el('div', { class: 'msg-media' });
@@ -1658,14 +1662,64 @@
         img.addEventListener('load', () => { tile.hidden = false; });
         img.addEventListener('error', () => drop(tile));
       } else {
-        const media = el(r.kind, { src: r.src, controls: true, preload: 'metadata', title: r.path || r.src, 'aria-label': r.name });
-        tile = el('div', { class: `media-tile ${r.kind}`, hidden: true }, media);
+        const media = el(r.kind, { src: r.src, controls: true, controlslist: r.path ? 'nodownload' : null, preload: 'metadata', title: r.path || r.src, 'aria-label': r.name });
+        tile = el('div', { class: `media-tile ${r.kind}`, hidden: true }, media,
+          el('div', { class: 'media-file', 'data-url': r.path ? null : media.src }));
+        paintMediaFile(tile.lastChild, r);
         media.addEventListener('loadedmetadata', () => { tile.hidden = false; });
         media.addEventListener('error', () => drop(tile));
       }
       row.append(tile);
     }
     return row;
+  }
+
+  // Online files downloaded from a player, by address: the newest "download:state" of each, so a reply
+  // drawn again still shows it (src-tauri/src/downloads.rs opens File Explorer once the file is saved).
+  const downloads = new Map();
+  function paintMediaFile(row, r) {
+    const d = (!r.path && downloads.get(row.dataset.url)) || {};
+    const file = r.path || d.path;
+    const note = d.state === 'progress' ? `Downloading…${d.pct == null ? '' : ` ${d.pct}%`}`
+      : d.state === 'done' ? 'Downloaded' : d.state === 'failed' ? `Download failed: ${d.error}` : '';
+    row.replaceChildren(...[
+      el('span', { class: 'media-name', text: d.name || r.name, title: file || r.src }),
+      note ? el('span', { class: `media-note${d.state === 'failed' ? ' bad' : ''}`, text: note }) : null,
+      file ? el('button', { type: 'button', class: 'btn sm',
+        onclick: () => window.stage.explorer.reveal(file).then((x) => { if (!x.ok) showBanner(x.error); }) }, 'Open in File Explorer') : null,
+      d.state === 'progress' && d.pct != null ? el('i', { class: 'media-bar', style: `width:${d.pct}%`, 'aria-hidden': 'true' }) : null,
+    ].filter(Boolean));
+  }
+  // A link that redirects downloads from another address than its player has. The player's Download item
+  // hides its clicks from the page but not its focus, so such a download belongs to the last focused one.
+  let lastPlayer = null;
+  document.addEventListener('focusin', (e) => {
+    const row = /^(VIDEO|AUDIO)$/.test(e.target.tagName) && e.target.parentElement.querySelector('.media-file[data-url]');
+    if (row) lastPlayer = { url: row.dataset.url, kind: e.target.tagName.toLowerCase() };
+  });
+  const mediaRows = (url) => [...document.querySelectorAll('.media-file[data-url]')].filter((x) => x.dataset.url === url);
+  const downloadOf = new Map(); // a running download's id -> { url: the player it belongs to, banner: shown there }
+  function onDownload(d) {
+    let own = downloadOf.get(d.id);
+    if (!own) {
+      const kind = ChatMedia.kindOf(d.name);
+      const redirected = !mediaRows(d.url).length && lastPlayer && (!kind || kind === lastPlayer.kind) && mediaRows(lastPlayer.url).length;
+      own = { url: redirected ? lastPlayer.url : d.url, banner: false };
+      downloadOf.set(d.id, own);
+    }
+    if (d.state !== 'progress') downloadOf.delete(d.id);
+    downloads.set(own.url, d);
+    const key = `download:${d.id}`;
+    const rows = mediaRows(own.url);
+    for (const row of rows) paintMediaFile(row, { name: d.name, src: own.url, path: null });
+    if (rows.length) { UI.banner.clear(key); own.banner = false; return; }
+    // Its player is not on screen (another chat is open): the banner carries it, until dismissed.
+    if (d.state === 'progress') {
+      if (own.banner && !UI.banner.get(key)) return;
+      own.banner = true;
+      UI.banner(`Downloading ${d.name}…${d.pct == null ? '' : ` ${d.pct}%`}`, { key, severity: 'info' });
+    } else if (d.state === 'done') UI.banner(`Downloaded ${d.name}`, { key, severity: 'info', clearAfter: 8000 });
+    else UI.banner(`Could not download ${d.name}: ${d.error}.`, { key, severity: 'error' });
   }
 
   // ───── Chat graphs ────────────────────────────────────────────────────
@@ -1991,6 +2045,7 @@
     S.activity.sql = r.sql || [];
     S.activity.running = r.running || [];
     S.activity.model = r.model || null;
+    S.activity.last = r.lastPrompt || null;
     dirty();
 
     const oldBox = S.activity.view && S.activity.view.querySelector('.messages');
@@ -2038,7 +2093,7 @@
       if (pin.hidden !== !show) pin.hidden = !show;
       if (!show || pin._target === cur) return;
       pin._target = cur;
-      const text = [...cur.childNodes].filter((n) => !(n.classList && n.classList.contains('att-row'))).map((n) => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
+      const text = [...cur.childNodes].filter((n) => !(n.classList && (n.classList.contains('att-row') || n.classList.contains('edit-sent')))).map((n) => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
       setText(pin.querySelector('.pin-t'), (text || 'Attached files').slice(0, 200));
     };
     pin.addEventListener('click', () => {
@@ -2164,16 +2219,65 @@
   // under the turn, marked "Waiting", until the transcript has it (lib/chat-rules.js addPending,
   // prunePending). seen: the transcript items last drawn, so an older prompt with the same words never
   // stands in for a new one.
-  const PT = new Map(); // sessionId -> [{ id, text, key, at, seen, idleAt }]
+  const PT = new Map(); // sessionId (pendKey before there is one) -> [{ id, text, key, at, seen, idleAt, own }]
   const seen = { sessionId: null, items: [] };
+  const seenItems = (sessionId) => (seen.sessionId === sessionId ? seen.items : []);
+  // Where a chat's sent prompts are kept: under its session, or under the chat until the session has an id.
+  function pendKey(chatId, sessionId) {
+    const st = startOf(chatId);
+    const c = C.chats.get(chatId);
+    return sessionId || (st && st.sessionId) || (c && c.sessionId) || `chat:${chatId}`;
+  }
   function prunePending(sessionId, items) {
     seen.sessionId = sessionId;
     seen.items = items;
-    ChatRules.prunePending(PT, sessionId, items, Date.now());
+    dropPending(sessionId);
   }
-  function addPending(sessionId, text, quiet) {
-    ChatRules.addPending(PT, sessionId, text, seen.sessionId === sessionId ? seen.items : [], Date.now(), quiet);
+  // Drops what the transcript now has, with the thumbnails kept in case it was edited. → how many went.
+  function dropPending(sessionId) {
+    const was = PT.get(sessionId) || [];
+    const n = ChatRules.prunePending(PT, sessionId, seen.items, Date.now());
+    if (n) {
+      const left = PT.get(sessionId) || [];
+      for (const p of was) if (p.own && !left.includes(p)) freeThumbs(p.own.files);
+    }
+    return n;
+  }
+  // items: what the transcript had before the send, when the send was awaited first. → the new entry.
+  function addPending(sessionId, text, quiet, own, items) {
+    const p = ChatRules.addPending(PT, sessionId, text, items || seenItems(sessionId), Date.now(), quiet, own);
     paintStreamSoon(sessionId);
+    return p;
+  }
+  // The key an entry is under now (its chat may have got its session id since), or null once it is gone.
+  function keyOfPending(p) {
+    for (const [k, list] of PT) if (list.includes(p)) return k;
+    return null;
+  }
+  // Edit on a waiting message: Claude gives it back unread and it returns to the text box. If Claude has
+  // read it by then it stays in the chat.
+  async function editPending(sessionId, id, btn) {
+    const p = (PT.get(sessionId) || []).find((x) => x.id === id);
+    const t = chatTarget();
+    if (!p || !p.own || !t || pendKey(t.chatId, t.sessionId) !== sessionId) return;
+    btn.disabled = true;
+    let r;
+    try {
+      r = await window.stage.chat.unsend({ chatId: p.own.chatId, messageId: p.own.messageId });
+    } catch (e) { r = { ok: false, error: e.message }; }
+    btn.disabled = false;
+    if (!r || !r.ok) { setStatus(`Could not take the message back: ${(r && r.error) || 'no answer'}`, true); return; }
+    if (!r.cancelled) {
+      p.own.messageId = null;
+      setStatus('Claude has already read this message, so it can no longer be edited.', true);
+    } else {
+      ChatRules.takePending(PT, keyOfPending(p), id);
+      setStatus('');
+      // A starting chat whose session opened meanwhile: its text box is the session's now.
+      const s = t.start && !C.starting.has(t.start.id) && [...S.sessions.values()].find((x) => x.sessionId === t.start.sessionId);
+      toComposer(s ? { key: s.key } : t, p.own.text, p.own.files);
+    }
+    paintStreamSoon(keyOfPending(p) || sessionId);
   }
   // The turn ended: what it did not take in loses its "Waiting" mark, and goes once the transcript is final.
   function idlePending(sessionId) {
@@ -2181,12 +2285,13 @@
     ChatRules.idlePending(PT, sessionId, Date.now());
     paintStreamSoon(sessionId);
     setTimeout(() => {
-      if (seen.sessionId === sessionId && ChatRules.prunePending(PT, sessionId, seen.items, Date.now())) paintStreamSoon(sessionId);
+      if (seen.sessionId === sessionId && dropPending(sessionId)) paintStreamSoon(sessionId);
     }, 15100);
   }
-  function paintPending(box) {
-    const c = box._pending;
-    const want = ChatRules.pendingFor(PT, box._streamFor);
+  // c: the container; key: whose prompts; ro: the chat's size observer, if it has one.
+  function paintPending(c, key, ro) {
+    const want = ChatRules.pendingFor(PT, key);
+    c._key = key;
     const have = new Map([...c.children].map((n) => [n.dataset.k, n]));
     for (const [k, n] of have) if (!want.some((p) => p.id === k)) n.remove();
     for (const p of want) {
@@ -2194,12 +2299,15 @@
       if (!n) {
         n = userBubble(p.text);
         n.dataset.k = p.id;
-        n.append(el('span', { class: 'wait-tag', text: 'Waiting' }));
+        n.append(el('div', { class: 'wait-tag' }, el('span', { text: 'Waiting' }),
+          el('button', { class: 'btn sm', type: 'button', title: 'Take this message back into the text box, if Claude has not read it yet', onclick: (e) => editPending(c._key, p.id, e.currentTarget) }, 'Edit')));
         c.append(n);
-        if (box._ro) box._ro.observe(n);
+        if (ro) ro.observe(n);
       }
       const tag = n.querySelector('.wait-tag');
       if (tag.hidden !== !p.waiting) tag.hidden = !p.waiting;
+      const edit = tag.querySelector('button');
+      if (edit.hidden !== !p.editable) edit.hidden = !p.editable;
     }
   }
   // ── Background agents, commands and workflows still running: a row each at the chat's end until they
@@ -2255,7 +2363,7 @@
     box._streamFor = sessionId;
     paintStream(box);
     paintBg(box);
-    paintPending(box);
+    paintPending(box._pending, sessionId, box._ro);
   }
   const paintTimers = new Map();
   function paintStreamSoon(sessionId) {
@@ -2264,6 +2372,7 @@
       paintTimers.delete(sessionId);
       const box = S.activity.view && S.activity.view.querySelector('.messages');
       const t = chatTarget();
+      if (t && t.start) { if (pendKey(t.chatId, null) === sessionId) paintStart(t.start); return; }
       if (box && box._nodes && t && t.sessionId === sessionId) placeStream(box, sessionId);
     }, 60));
   }
@@ -2351,6 +2460,7 @@
   // { key, mode } picked on a target that has no live chat yet, so the next render keeps it.
   const C = {
     runtime: null, runtimeAt: 0, lists: new Map(), chats: new Map(), asks: new Map(), drafts: new Map(), files: new Map(), queued: [],
+    edits: new Map(), // chat key -> { uuid, prev: { text, files } }: the sent message being edited, and the draft it set aside
     newFor: null, newView: null, selectWhenSeen: null, slash: null, ui: null, pendingMode: null,
     // starting: id -> { id, chatId, cwd, engine, label, shown: [text], sessionId, sending, ended, view } for a new
     // chat whose session the watcher has not listed yet; it has its own tab (startKey) meanwhile.
@@ -2516,16 +2626,20 @@
       el('b', { text: 'New session' }),
       el('div', { class: 'path', text: e.cwd }),
       el('div', { class: 'small muted hint', text: startHint(e) })),
-    el('div', { class: 'sent-first' }, ...e.shown.map(userBubble)));
+    el('div', { class: 'sent-first' }, ...e.shown.map(userBubble)),
+    el('div', { class: 'sent-first pending-sent' }));
     v._hint = v.querySelector('.hint');
     v._sent = v.querySelector('.sent-first');
+    v._pending = v.querySelector('.pending-sent');
     e.view = v;
+    paintStart(e);
     return v;
   }
   function paintStart(e) {
     if (!e.view) return;
     setText(e.view._hint, startHint(e));
     if (e.view._sent.children.length !== e.shown.length) e.view._sent.replaceChildren(...e.shown.map(userBubble));
+    if (e.chatId) paintPending(e.view._pending, pendKey(e.chatId, e.sessionId), null);
   }
 
   // Swaps each starting chat whose session is now listed for that session, in its tab slot, and moves
@@ -2592,6 +2706,8 @@
     u.status = el('span', { class: 'cstatus', 'aria-live': 'polite' });
     u.runtime = el('span', { class: 'runtime' });
     u.files = el('div', { class: 'att-strip', hidden: true });
+    u.edit = el('div', { class: 'edit-strip', hidden: true }, el('span', { text: 'Editing your last message' }),
+      el('button', { class: 'btn sm', type: 'button', title: 'Keep the message as it was sent', onclick: () => cancelEdit() }, 'Cancel'));
     u.picker = el('input', { type: 'file', multiple: true, hidden: true });
     u.attach = el('button', { class: 'plus', title: 'Attach files — or paste / drop them here', 'aria-label': 'Attach files', onclick: () => u.picker.click() }, '+');
     // "● 3 agents" sits in the bar left of the model pill and opens the Agents tab.
@@ -2602,7 +2718,7 @@
     u.clock = el('span', { class: 'clock-pill', hidden: true },
       el('span', { class: 'ic-clock', 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>' }),
       el('span', { class: 'n' }));
-    u.card = el('div', { class: 'card' }, u.menu, u.files, el('div', { class: 'ta-row' }, u.ta),
+    u.card = el('div', { class: 'card' }, u.menu, u.edit, u.files, el('div', { class: 'ta-row' }, u.ta),
       el('div', { class: 'bar' }, u.attach, u.slash, u.busy, u.clock, u.agents, u.enginePill, u.modelPill, el('span', { class: 'grow' }), u.modePill, u.stop, u.send),
       u.model, u.effort, u.mode, u.picker);
     u.root = el('div', { class: 'composer' }, u.asks, u.other, u.note, u.flash, u.card,
@@ -2921,6 +3037,10 @@
     if (busy && empty) { icon = '■'; label = 'Stop (Esc)'; }
     else if (busy) label = eng === 'codex' ? 'Send — Codex reads it at its next step (Enter)' : 'Steer — Claude reads it at its next step (Enter). Shift+Enter queues it for after this turn';
     else if (mode === 'vscode') label = 'Send to VS Code (Enter)';
+    const editing = !!(t && C.edits.has(t.key));
+    if (editing && !(busy && empty)) label = busy ? 'Stop Claude and send the edited message (Enter)' : 'Send the edited message (Enter)';
+    if (u.edit.hidden !== !editing) u.edit.hidden = !editing;
+    paintEditSent(t);
     setText(u.send, icon);
     u.send.title = label;
     u.send.setAttribute('aria-label', label);
@@ -2966,21 +3086,30 @@
     return it;
   }
 
+  // One send at a time per chat, in the order they were made. → the send's answer, never a throw.
+  const sendLine = new Map(); // chatId -> the last send still under way
+  function sendInLine(chatId, send) {
+    const p = (sendLine.get(chatId) || Promise.resolve()).then(send).catch((e) => ({ ok: false, error: e.message })).then((r) => {
+      if (sendLine.get(chatId) === p) { sendLine.delete(chatId); HQ.sending.delete(chatId); }
+      return r;
+    });
+    sendLine.set(chatId, p);
+    HQ.sending.add(chatId);
+    return p;
+  }
+
   // Sends one held prompt now: at a turn's end, or by hand from a paused queue (which resumes it).
   async function sendHeld(id) {
     const it = HQ.items.find((x) => x.id === id);
     if (!it || HQ.sending.has(it.chatId)) return;
     const c = C.chats.get(it.chatId);
     if (c && c.busy) return;
-    HQ.sending.add(it.chatId);
     ChatRules.holdTake(HQ, id);
     if (c) c.busy = true; // before the await: a prompt typed meanwhile is held, not sent alongside
+    const before = seenItems(it.sessionId);
+    const sent = sendInLine(it.chatId, () => window.stage.chat.send({ ...it.req, chatId: c ? c.chatId : null, sessionId: it.sessionId || it.req.sessionId || null }));
     updateComposer();
-    let r;
-    try {
-      r = await window.stage.chat.send({ ...it.req, chatId: c ? c.chatId : null, sessionId: it.sessionId || it.req.sessionId || null });
-    } catch (e) { r = { ok: false, error: e.message }; }
-    HQ.sending.delete(it.chatId);
+    const r = await sent;
     if (!r || !r.ok) {
       if (c) c.busy = false;
       ChatRules.holdRestore(HQ, { ...it, error: null }, (r && r.error) || 'Could not send.');
@@ -2995,7 +3124,8 @@
     // Out of the panel, into the chat at once: the transcript takes a few seconds to have it.
     const shown = shownText(it.text || 'See the attached files.', it.files);
     const st = startOf(r.chatId);
-    if (st && !st.sessionId) { st.shown.push(shown); paintStart(st); } else if (it.sessionId && !it.text.startsWith('/')) addPending(it.sessionId, shown, true);
+    if (!it.text.startsWith('/')) addPending(pendKey(r.chatId, it.sessionId), shown, true, null, before);
+    else if (st) { st.shown.push(shown); paintStart(st); }
     if (r.runtime) { C.runtime = { ok: true, ...r.runtime }; renderRuntime(); }
     S.activity.stick = true;
     updateComposer();
@@ -3003,31 +3133,34 @@
 
   // Steers one held prompt into the busy chat's running turn: Claude reads it at its next step, or runs it
   // as the next turn if this one ends first (claude.rs push_text). The rest of the queue waits as before.
+  // It is in the chat at once, marked Waiting, also while an earlier send is still under way.
   async function steerHeld(id) {
     const it = HQ.items.find((x) => x.id === id);
-    if (!it || HQ.sending.has(it.chatId)) return;
+    if (!it) return;
     const c = C.chats.get(it.chatId);
     if (!c || !c.busy) { sendHeld(id); return; }
-    HQ.sending.add(it.chatId);
     ChatRules.holdTake(HQ, id);
-    updateComposer();
-    let r;
-    try {
-      // Only the words and files: the model, effort and mode the prompt was queued with are left out, so
-      // the running turn keeps its own.
-      const { cwd, prompt, attachments } = it.req;
-      r = await window.stage.chat.send({ chatId: c.chatId, sessionId: it.sessionId || it.req.sessionId || null, cwd, prompt, attachments });
-    } catch (e) { r = { ok: false, error: e.message }; }
-    HQ.sending.delete(it.chatId);
-    if (!r || !r.ok) {
-      ChatRules.holdRestore(HQ, { ...it, error: null }, (r && r.error) || 'Could not steer.');
-      updateComposer();
-      return;
-    }
-    for (const a of it.files) if (a.thumb) URL.revokeObjectURL(a.thumb);
-    const sid = it.sessionId || c.sessionId;
-    if (sid) addPending(sid, shownText(it.text || 'See the attached files.', it.files));
+    // own: what Edit puts back in the text box, once the send's answer names the message; the thumbnails
+    // are freed once Claude has read it (dropPending).
+    const own = { chatId: c.chatId, messageId: null, text: it.text, files: it.files };
+    const p = addPending(pendKey(it.chatId, it.sessionId), shownText(it.text || 'See the attached files.', it.files), false, own);
     S.activity.stick = true;
+    // Only the words and files: the model, effort and mode the prompt was queued with are left out, so
+    // the running turn keeps its own.
+    const { cwd, prompt, attachments } = it.req;
+    const sent = sendInLine(it.chatId, () => window.stage.chat.send({ chatId: c.chatId, sessionId: it.sessionId || c.sessionId || null, cwd, prompt, attachments }));
+    updateComposer();
+    const r = await sent;
+    const key = keyOfPending(p);
+    if (!r || !r.ok) {
+      if (key) ChatRules.takePending(PT, key, p.id);
+      ChatRules.holdRestore(HQ, { ...it, error: null }, (r && r.error) || 'Could not steer.');
+    } else {
+      own.chatId = r.chatId;
+      own.messageId = r.messageId || null;
+      if (!r.messageId) p.quiet = true; // the turn had ended by then: it is being read, not waiting
+    }
+    if (key) paintStreamSoon(key);
     updateComposer();
   }
 
@@ -3038,20 +3171,136 @@
     if (it) sendHeld(it.id);
   }
 
-  // Back into the text box: after any draft already there, with its files.
   function editHeld(id, t) {
+    if (!C.ui || !t) return;
     const it = ChatRules.holdTake(HQ, id);
+    if (it) toComposer(t, it.text, it.files);
+  }
+
+  // Back into chat t's text box: after any draft already there, with its files. With another chat on
+  // screen by now, it waits there as that chat's draft.
+  function toComposer(t, text, files) {
     const u = C.ui;
-    if (!it || !u || !t) return;
-    const cur = u.ta.value.trim();
-    u.ta.value = cur ? `${u.ta.value.replace(/\s+$/, '')}\n\n${it.text}` : it.text;
-    C.drafts.set(t.key, u.ta.value);
-    if (it.files.length) C.files.set(t.key, [...(C.files.get(t.key) || []), ...it.files].slice(0, MAX_FILES));
+    const here = u.key === t.key;
+    const draft = (here ? u.ta.value : C.drafts.get(t.key)) || '';
+    const next = draft.trim() ? `${draft.replace(/\s+$/, '')}\n\n${text}` : text;
+    C.drafts.set(t.key, next);
+    if (files.length) C.files.set(t.key, [...(C.files.get(t.key) || []), ...files].slice(0, MAX_FILES));
+    if (!here) return;
+    u.ta.value = next;
     renderFiles();
     autosize();
     updateComposer();
     u.ta.focus();
     u.ta.setSelectionRange(u.ta.value.length, u.ta.value.length);
+  }
+
+  // ── Edit on the last sent message: its words and files go back in the text box, and nothing changes
+  // until the edited one is sent. Then Claude forgets the old message and its reply (a running turn stops
+  // first) and answers the new one (claude.rs rewind). Files the old reply changed stay as they are.
+  // The last message of chat t when it can be edited now: { uuid, node, text }, else null.
+  function editableSent(t) {
+    const last = S.activity.last;
+    if (!t || !t.s || !last || S.activity.key !== t.key || chatEngine(t) === 'codex' || composeMode(t) !== 'app') return null;
+    const c = liveChat(t);
+    if (C.ui.sending || PT.has(t.sessionId) || (c && HQ.sending.has(c.chatId))) return null;
+    if (!(c && c.busy) && sessionStatus(t.s, Date.now()) === 'live') return null; // another app's turn
+    const box = S.activity.view && S.activity.view.querySelector('.messages');
+    const i = box && box._nodes ? box._nodes.length - 1 - last.after : -1;
+    const it = seenItems(t.sessionId)[i];
+    return i >= 0 && it && it.role === 'user' ? { uuid: last.uuid, node: box._nodes[i], text: it.text } : null;
+  }
+  function paintEditSent(t) {
+    const e = t && !C.edits.has(t.key) ? editableSent(t) : null;
+    const have = document.querySelector('.messages .edit-sent');
+    if (have && e && have.parentNode === e.node) return;
+    if (have) have.remove();
+    if (e) e.node.append(el('button', { class: 'btn sm edit-sent', type: 'button', title: 'Edit this message and send it again', onclick: () => startEdit() }, 'Edit'));
+  }
+  async function startEdit() {
+    const t = chatTarget();
+    const e = editableSent(t);
+    if (!e || C.edits.has(t.key)) return;
+    const { body, files } = ChatRules.sentParts(e.text);
+    C.edits.set(t.key, { uuid: e.uuid, prev: { text: C.ui.ta.value, files: C.files.get(t.key) || [] } });
+    setDraft(t.key, body, []);
+    const edit = C.edits.get(t.key);
+    const list = [];
+    const gone = [];
+    for (const f of files) {
+      const a = await window.stage.attach.info(f.path).catch(() => null);
+      if (!a || !a.ok) { gone.push(f.name); continue; }
+      a.type = f.type || a.type;
+      const img = /^image\//.test(a.type) ? await window.stage.attach.image(f.path).catch(() => null) : null;
+      a.thumb = img && img.ok ? URL.createObjectURL(new Blob([img.bytes], { type: img.type })) : null;
+      list.push(a);
+    }
+    if (C.edits.get(t.key) !== edit) { freeThumbs(list); return; } // cancelled or sent meanwhile
+    if (list.length) {
+      C.files.set(t.key, [...list, ...(C.files.get(t.key) || [])].slice(0, MAX_FILES));
+      if (C.ui.key === t.key) renderFiles();
+      updateComposer();
+    }
+    if (gone.length) setStatus(`No longer on disk, so not attached: ${gone.join(', ')}`, true);
+  }
+  // Puts a chat's draft in place: in the text box when that chat is on screen.
+  function setDraft(key, text, files) {
+    const u = C.ui;
+    if (text) C.drafts.set(key, text); else C.drafts.delete(key);
+    if (files.length) C.files.set(key, files); else C.files.delete(key);
+    if (u.key === key) {
+      u.ta.value = text;
+      renderFiles();
+      autosize();
+      u.ta.focus();
+      u.ta.setSelectionRange(text.length, text.length);
+    }
+    updateComposer();
+  }
+  // The edit is over: the draft it set aside comes back.
+  function endEdit(key) {
+    const e = C.edits.get(key);
+    if (!e) return;
+    C.edits.delete(key);
+    freeThumbs(C.files.get(key));
+    setDraft(key, e.prev.text, e.prev.files);
+  }
+  function cancelEdit() {
+    const t = chatTarget();
+    if (!t || C.ui.sending) return;
+    endEdit(t.key);
+    setStatus('');
+  }
+  async function sendEdit(t, text, files) {
+    const u = C.ui;
+    const edit = C.edits.get(t.key);
+    const last = S.activity.key === t.key ? S.activity.last : null;
+    if (composeMode(t) !== 'app') { setStatus('VS Code is working in this session, so the message can’t be changed now.', true); return; }
+    if (!last || last.uuid !== edit.uuid) { setStatus('Another message was sent since, so this one can no longer be changed. Copy your text if you need it, then Cancel.', true); return; }
+    const c = liveChat(t);
+    const busy = !!(c && c.busy);
+    if (busy && ChatRules.holdFor(HQ, c.chatId).length) HQ.paused.add(c.chatId); // as stopChat
+    u.sending = true;
+    updateComposer();
+    setStatus(busy ? 'Stopping…' : c ? '' : 'Starting Claude…');
+    const before = seenItems(t.sessionId);
+    const attachments = files.map(({ path, name: n, type, size }) => ({ path, name: n, type, size }));
+    const req = { chatId: c && c.chatId, sessionId: t.sessionId, cwd: t.cwd, prompt: text, attachments, ...chatOpts(), rewindTo: edit.uuid };
+    const send = () => window.stage.chat.send(req);
+    const r = await (c ? sendInLine(c.chatId, send) : send().catch((e) => ({ ok: false, error: e.message })));
+    u.sending = false;
+    if (!r || !r.ok) { setStatus((r && r.error) || 'Could not send.', true); updateComposer(); return; }
+    setStatus('');
+    // What the stopped reply had streamed goes with it.
+    const live = (ST.get(t.sessionId) || []).filter((m) => !m.final);
+    if (live.length) ST.set(t.sessionId, live); else ST.delete(t.sessionId);
+    const x = C.chats.get(r.chatId);
+    if (x) x.busy = true; else C.chats.set(r.chatId, { chatId: r.chatId, sessionId: t.sessionId, busy: true, engine: 'claude', ...chatOpts() });
+    if (!text.startsWith('/')) addPending(t.sessionId, shownText(text || 'See the attached files.', files), true, null, before);
+    if (r.runtime) { C.runtime = { ok: true, ...r.runtime }; renderRuntime(); }
+    S.activity.stick = true;
+    endEdit(t.key);
+    if (S.activity.key === t.key) scheduleActivityReload();
   }
 
   function cancelHeld(id) {
@@ -3153,10 +3402,11 @@
     u.ta.focus();
   }
 
+  const freeThumbs = (files) => { for (const a of files || []) if (a.thumb) URL.revokeObjectURL(a.thumb); };
   // Drops a draft's attachments and frees their image thumbnails' blob URLs (a sent message never shows
   // a draft thumb: the send passes path, name, type and size only).
   function dropFiles(key) {
-    for (const a of C.files.get(key) || []) if (a.thumb) URL.revokeObjectURL(a.thumb);
+    freeThumbs(C.files.get(key));
     C.files.delete(key);
   }
 
@@ -3179,8 +3429,7 @@
       }, '×'))));
   }
 
-  // A sent message ends with "Attached files:" and one "- path (type, size)" line per file (see
-  // messageContent in claude.rs); the bubble shows those as chips that open the file's folder.
+  // A sent message shows its attached files (ChatRules.sentParts) as chips that open the file's folder.
   // A long prompt (a pasted log or transcript) folds to its first lines; its toggle opens and shuts it.
   // id: where the open state is remembered across redraws (none for a prompt still waiting to send).
   const USER_FOLD_LINES = 8;
@@ -3205,14 +3454,8 @@
     return wrap;
   }
   function userBubble(text, id) {
-    const m = /\n\nAttached files:\n((?:- .+(?:\n|$))+)$/.exec(text);
-    if (!m) return el('div', { class: 'msg user' }, userText(text, id));
-    const files = m[1].trim().split('\n').map((l) => {
-      const x = /^- (.+?)(?: \(([^,)]*)(?:, ([^)]*))?\))?$/.exec(l.trim()) || [];
-      const p = x[1] || l.slice(2);
-      return { path: p, name: p.split(/[\\/]/).pop(), type: x[2] || typeFromName(p), size: x[3] || '' };
-    });
-    const body = text.slice(0, m.index);
+    const { body, files } = ChatRules.sentParts(text);
+    if (!files.length) return el('div', { class: 'msg user' }, userText(text, id));
     return el('div', { class: 'msg user' },
       // An image chip opens the image at full size; any other file shows in its folder.
       el('div', { class: 'att-row' }, files.map((f) => el('button', {
@@ -3221,7 +3464,7 @@
         onclick: () => (/^image\//.test(f.type) ? viewSentImage(f) : window.stage.attach.open(f.path).then((r) => { if (!r.ok) showBanner(r.error); })),
       }, el('span', { class: 'att-ic', 'aria-hidden': 'true', text: attIcon(f.type) }), el('span', { class: 'att-nm', text: f.name }),
       f.size ? el('span', { class: 'att-sz', text: f.size }) : null))),
-      body && body !== 'See the attached files.' ? userText(body, id) : null);
+      body ? userText(body, id) : null);
   }
 
   function onSendButton() {
@@ -3884,6 +4127,7 @@
   }
   // ─────────────────────────────────────────────────────────
 
+  const LISTS_FAILED = 'Could not load models and commands';
   function ensureLists(cwd) {
     const k = normPath(cwd);
     const have = C.lists.get(k);
@@ -3893,7 +4137,8 @@
     C.lists.set(k, { loading: true, models: [], commands: [], at: Date.now() });
     window.stage.chat.lists(cwd).then((r) => {
       C.lists.set(k, { models: r.models || [], commands: r.commands || [], defaults: r.defaults || {}, error: r.ok ? null : r.error, at: Date.now() });
-      if (!r.ok) setStatus(`Could not load models and commands: ${r.error}`, true);
+      if (!r.ok) setStatus(`${LISTS_FAILED}: ${r.error}`, true);
+      else if (C.ui && C.ui.flash.textContent.startsWith(LISTS_FAILED)) C.ui.flash.hidden = true; // an earlier try's error
       const t = listsTarget();
       if (t && normPath(t.cwd) === k) fillPickers(t);
       // A `/word` typed while the list was loading: show the menu now.
@@ -4030,7 +4275,7 @@
   // This app's own Claude chat, working: a prompt sent now is steered (Enter, Send) or held (Shift+Enter).
   function steerable(t) {
     const c = t && liveChat(t);
-    return !!(c && c.busy) && composeMode(t) !== 'vscode' && chatEngine(t) !== 'codex';
+    return !!(c && c.busy) && !C.edits.has(t.key) && composeMode(t) !== 'vscode' && chatEngine(t) !== 'codex';
   }
 
   async function sendPrompt(opts) {
@@ -4091,6 +4336,7 @@
     }
     // A first message makes the chat's own tab at once, before the engine has even started.
     if (!t.sessionId && !t.start) { startChat(t, text, files); return; }
+    if (C.edits.has(t.key)) { sendEdit(t, text, files); return; }
     const c = liveChat(t);
     if (t.start && !c) { setStatus(`${startHint(t.start)} Your draft is kept.`, true); return; }
     // Claude busy in this app's own chat: held in the queue panel until the turn ends. Codex keeps steering mid-turn.
@@ -4105,6 +4351,7 @@
     updateComposer();
     let r;
     let wasBusy = false;
+    const before = seenItems(t.sessionId);
     if (mode === 'vscode') {
       setStatus('Opening VS Code…');
       // VS Code's input only takes text, so attachments travel as their paths.
@@ -4131,11 +4378,12 @@
       updateComposer();
       return;
     }
-    // Sent into a running turn: shown at once, as the transcript takes a while to have it. A slash
-    // command is left out: the transcript shows it as a command, never as these words.
-    if (wasBusy && t.sessionId && !text.startsWith('/')) addPending(t.sessionId, shownText(text || 'See the attached files.', files));
+    // Shown at once, as the transcript takes a while to have it: marked Waiting when sent into a running
+    // turn. A slash command is left out: the transcript shows it as a command, never as these words.
+    const shown = shownText(text || 'See the attached files.', files);
+    if (!text.startsWith('/')) addPending(pendKey(r.chatId, t.sessionId), shown, !wasBusy, null, before);
+    else if (t.start) { t.start.shown.push(shown); paintStart(t.start); }
     if (!C.chats.has(r.chatId)) C.chats.set(r.chatId, { chatId: r.chatId, sessionId: t.sessionId, busy: true, engine: r.engine || 'claude', ...chatOpts() });
-    if (t.start) { t.start.shown.push(shownText(text, files)); paintStart(t.start); }
     if (r.runtime) { C.runtime = { ok: true, ...r.runtime }; renderRuntime(); }
     S.activity.stick = true;
     updateComposer();
@@ -4222,9 +4470,11 @@
     const mine = () => { const x = liveChat(chatTarget()); return x && x.chatId === ev.chatId; };
     const st = startOf(ev.chatId);
     if (st && ev.sessionId && !st.sessionId) st.sessionId = ev.sessionId; // Codex names its thread after init
+    if (ev.sessionId) ChatRules.movePending(PT, `chat:${ev.chatId}`, ev.sessionId);
     if (ev.type === 'init') {
       // A resume that came back under a new id: open it once the watcher sees it. A new chat waits in its own tab.
       if (!st && ev.sessionId && ev.sessionId !== c.sessionId) { C.selectWhenSeen = ev.sessionId; ensureSdkSource(); }
+      if (c.sessionId && ev.sessionId) ChatRules.movePending(PT, c.sessionId, ev.sessionId);
       c.sessionId = ev.sessionId;
       ChatRules.holdRekey(HQ, ev.chatId, ev.sessionId);
       if (ev.mode) c.mode = ev.mode;
@@ -4262,6 +4512,8 @@
       if (ev.sessionId && ChatRules.endStreams(ST, ev.sessionId, Date.now())) paintStreamSoon(ev.sessionId);
     }
     if (st && st.sessionId) adoptStarted();
+    // The tab and the sessions list draw a busy chat as working (sessionStatus): redraw when that may change.
+    if (['busy', 'idle', 'result', 'closed'].includes(ev.type)) dirty();
     const t = chatTarget();
     if (t && ev.sessionId && t.sessionId === ev.sessionId) scheduleActivityReload();
     renderAsks(t);
@@ -8435,6 +8687,7 @@
     let ready = false;
     window.stage.onEvents((batch) => { if (ready) batch.forEach(handle); else early.push(...batch); });
     window.stage.chat.onEvent(onChatEvent);
+    window.stage.onDownload(onDownload);
     window.stage.chat.onQueue(onQueue);
     window.stage.chat.queueList().then(onQueue).catch(() => {});
     window.stage.chat.onPermission(onPermission);

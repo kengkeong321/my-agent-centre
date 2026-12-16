@@ -207,12 +207,90 @@ fn content_text_reads_strings_and_text_blocks_only() {
 async fn a_prompt_sent_while_busy_is_a_steer_and_keeps_the_turns_slash_flag() {
     let (c, _) = chats(json!({}));
     let ch = chat("c1", "s", "default");
-    c.inner.push_text(&ch, "/cost", json!("/cost"));
+    assert_eq!(c.inner.push_text(&ch, "/cost", json!("/cost")), None);
     assert!(ch.st().slash && ch.st().steers.is_empty());
     ch.st().busy = true;
-    c.inner.push_text(&ch, "also this", json!([{ "type": "text", "text": "also this" }]));
+    let id = c.inner.push_text(&ch, "also this", json!([{ "type": "text", "text": "also this" }])).expect("a steer has a message id");
     assert!(ch.st().slash, "a steer leaves the running command's flag");
-    assert_eq!(ch.st().steers, vec!["also this".to_string()]);
+    assert_eq!(ch.st().steers, vec![Steer { id, text: "also this".into() }]);
+}
+
+#[tokio::test]
+async fn a_turn_the_cli_starts_by_itself_makes_the_chat_busy_so_a_prompt_is_a_steer() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    let start = json!({ "type": "message_start", "message": { "id": "m1" } });
+    c.inner.on_stream(&ch, &start);
+    assert!(ch.st().busy);
+    assert!(c.inner.push_text(&ch, "also this", json!("also this")).is_some());
+    c.inner.on_stream(&ch, &json!({ "type": "message_start", "message": { "id": "m2" } }));
+    assert_eq!(chat_events(&rec).iter().filter(|t| *t == "busy").count(), 1, "only once per turn");
+    let spare = chat("c2", "s2", "default");
+    spare.st().spare = true;
+    c.inner.on_stream(&spare, &start);
+    assert!(!spare.st().busy);
+}
+
+#[tokio::test]
+async fn a_steer_taken_back_goes_by_its_id_and_the_running_turn_stays_busy() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    ch.st().busy = true;
+    let a = c.inner.push_text(&ch, "same", json!("same")).unwrap();
+    let b = c.inner.push_text(&ch, "same", json!("same")).unwrap();
+    c.inner.forget_steer(&ch, &b);
+    assert_eq!(ch.st().steers.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), vec![a.clone()]);
+    c.inner.forget_steer(&ch, &a);
+    assert!(ch.st().busy && chat_events(&rec).is_empty(), "the turn itself still runs");
+    assert!(!c.inner.steers_after_turn(&ch, false), "nothing unread: its end is the chat's end");
+}
+
+#[tokio::test]
+async fn taking_back_the_last_steer_after_its_turn_ended_makes_the_chat_idle() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    ch.st().busy = true;
+    let a = c.inner.push_text(&ch, "one", json!("one")).unwrap();
+    let b = c.inner.push_text(&ch, "two", json!("two")).unwrap();
+    assert!(c.inner.steers_after_turn(&ch, false));
+    c.inner.forget_steer(&ch, &a);
+    assert!(ch.st().busy && ch.st().steer_timer.is_some(), "another steer still waits");
+    c.inner.forget_steer(&ch, &b);
+    assert!(!ch.st().busy && ch.st().steer_timer.is_none());
+    assert_eq!(chat_events(&rec), vec!["idle", "result"]);
+    assert_eq!(rec.named("chat")[1]["more"], false);
+    let t = ch.st().timer.take();
+    if let Some(t) = t {
+        t.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_steer_read_as_the_next_turn_leaves_the_rest_to_that_turns_end() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    ch.st().busy = true;
+    let a = c.inner.push_text(&ch, "one", json!("one")).unwrap();
+    let b = c.inner.push_text(&ch, "two", json!("two")).unwrap();
+    assert!(c.inner.steers_after_turn(&ch, false));
+    c.inner.on_replay(&ch, &json!({ "type": "user", "isReplay": true, "uuid": a, "message": { "content": "one" } }));
+    c.inner.forget_steer(&ch, &b);
+    assert!(ch.st().busy && chat_events(&rec).is_empty(), "the turn the first steer started still runs");
+}
+
+#[tokio::test]
+async fn unsend_without_a_live_chat_is_an_error_not_a_throw() {
+    let (c, _) = chats(json!({}));
+    let r = c.inner.unsend(&json!({ "chatId": "gone", "messageId": "x" })).await;
+    assert_eq!(r["ok"], false);
+    assert!(r["error"].is_string());
+}
+
+#[test]
+fn a_refused_rewind_says_why() {
+    assert_eq!(super::rewind_error(&json!({ "rewound": false, "reason": "stale_target", "error": "stale target" })), "Claude can no longer take this message back.");
+    assert!(super::rewind_error(&json!({ "reason": "persist_failed", "error": "disk full" })).ends_with(": disk full"));
+    assert!(super::rewind_error(&Value::Null).ends_with(": no reason given"));
 }
 
 #[tokio::test]

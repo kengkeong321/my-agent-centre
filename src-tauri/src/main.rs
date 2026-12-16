@@ -6,6 +6,7 @@ mod app;
 mod browser;
 mod config;
 mod devshot;
+mod downloads;
 mod filepaths;
 mod host;
 mod hub;

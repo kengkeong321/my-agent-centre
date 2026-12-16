@@ -190,6 +190,18 @@ test('isMarkedInactive / sessionStatus: a mark at or after lastTs draws a live s
   assert.equal(SM.sessionStatus(ctx({ marks: { [ask.key]: T } }), ask), 'ask');
 });
 
+test('sessionStatus: a chat this app runs stays live through a long quiet command, until its turn ends', () => {
+  const isBusy = (id) => id === 's1';
+  const quiet = session({ lastTs: T - 83 * SEC }, agent({ ts: T - 83 * SEC }));
+  assert.equal(SM.sessionStatus(ctx(), quiet), 'idle'); // not run here: the quiet rule decides
+  assert.equal(SM.sessionStatus(ctx({ isBusy }), quiet), 'live');
+  assert.equal(SM.sessionStatus(ctx({ isBusy: () => false }), quiet), 'idle');
+  assert.equal(SM.rawStatus(ctx({ isBusy }), quiet), 'idle'); // sending (composeMode) is not affected
+  // A held prompt still wins, and so does an inactive mark.
+  assert.equal(SM.sessionStatus(ctx({ isBusy, asks: asksOf({ sessionId: 's1', tool: 'Bash' }) }), quiet), 'ask');
+  assert.equal(SM.sessionStatus(ctx({ isBusy, marks: { [quiet.key]: T } }), quiet), 'idle');
+});
+
 test('sessionStatus reads the marks only when the session would draw as live', () => {
   let reads = 0;
   const c = { cfg, asks: new Map(), now: T, get marks() { reads++; return {}; } };

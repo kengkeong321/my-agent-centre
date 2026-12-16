@@ -494,6 +494,17 @@ impl Query {
         }
         Ok(Value::Object(o))
     }
+    /// Takes back a user message the CLI has not read yet, by the uuid it was sent with. False: it was
+    /// already read (or is just being read), so it runs.
+    pub async fn cancel_async_message(&self, uuid: &str) -> Result<bool, String> {
+        let r = self.response_of(json!({ "subtype": "cancel_async_message", "message_uuid": uuid })).await?;
+        Ok(r.get("cancelled").and_then(Value::as_bool).unwrap_or(false))
+    }
+    /// Cuts the conversation back to just before a prompt, by its transcript uuid: that prompt and all after
+    /// it are forgotten. Files stay as they are. Answers { rewound, reason, error, … }.
+    pub async fn rewind_conversation(&self, uuid: &str) -> Result<Value, String> {
+        self.response_of(json!({ "subtype": "rewind_conversation", "target_message_uuid": uuid })).await
+    }
     pub async fn set_permission_mode(&self, mode: &str) -> Result<(), String> {
         self.request(json!({ "subtype": "set_permission_mode", "mode": mode })).await.map(|_| ())
     }

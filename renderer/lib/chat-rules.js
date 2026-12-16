@@ -213,11 +213,13 @@
   };
   let pendingSeq = 0;
   // items: the session's transcript items as last drawn. quiet: drawn without the "Waiting" mark (a held
-  // prompt that was just sent at a turn's end is being read, not waiting). → the new entry.
-  function addPending(st, sessionId, text, items, now, quiet) {
+  // prompt that was just sent at a turn's end is being read, not waiting). own: { chatId, messageId, text,
+  // files } of a prompt that can be taken back while Claude has not read it (messageId null: it cannot).
+  // → the new entry.
+  function addPending(st, sessionId, text, items, now, quiet, own) {
     let list = st.get(sessionId);
     if (!list) { list = []; st.set(sessionId, list); }
-    const p = { id: `p${++pendingSeq}`, text: String(text || ''), key: promptKey(text), at: now, seen: countKeys(items), idleAt: null, quiet: !!quiet };
+    const p = { id: `p${++pendingSeq}`, text: String(text || ''), key: promptKey(text), at: now, seen: countKeys(items), idleAt: null, quiet: !!quiet, own: own || null };
     list.push(p);
     return p;
   }
@@ -242,8 +244,28 @@
   function idlePending(st, sessionId, now) {
     for (const p of st.get(sessionId) || []) if (p.idleAt == null) p.idleAt = now;
   }
-  // The entries to draw, in send order: { id, text, waiting }.
-  const pendingFor = (st, sessionId) => (st.get(sessionId) || []).map((p) => ({ id: p.id, text: p.text, waiting: p.idleAt == null && !p.quiet }));
+  // Removes one entry (its prompt was taken back). → it, or null.
+  function takePending(st, sessionId, id) {
+    const list = st.get(sessionId) || [];
+    const p = list.find((x) => x.id === id);
+    if (!p) return null;
+    const keep = list.filter((x) => x !== p);
+    if (keep.length) st.set(sessionId, keep); else st.delete(sessionId);
+    return p;
+  }
+  // A chat's entries follow it to its session id: from its own key while it had none, or to a new id.
+  function movePending(st, from, to) {
+    const list = st.get(from);
+    if (!list || from === to) return;
+    st.set(to, [...(st.get(to) || []), ...list]);
+    st.delete(from);
+  }
+  // The entries to draw, in send order: { id, text, waiting, editable }. editable: still unread, and its
+  // engine can give it back (Codex cannot).
+  const pendingFor = (st, sessionId) => (st.get(sessionId) || []).map((p) => {
+    const waiting = p.idleAt == null && !p.quiet;
+    return { id: p.id, text: p.text, waiting, editable: waiting && !!(p.own && p.own.messageId) };
+  });
   // ─────────────────────────────────────────────────────────
 
   // ───── Held prompts ────────────────────────────────────────────────────
@@ -313,6 +335,21 @@
     const major = m.split('/')[0];
     return major === 'image' || major === 'video' || major === 'audio' ? `${major}/x` : '';
   };
+  // A sent prompt's text taken apart: { body, files: [{ path, name, type, size }] }. It ends with
+  // "Attached files:" and one "- path (type, size)" line per file (messageContent in claude.rs); files sent
+  // with no words had some put in for them, which are no body.
+  function sentParts(text) {
+    const s = String(text || '');
+    const m = /\n\nAttached files:\n((?:- .+(?:\n|$))+)$/.exec(s);
+    if (!m) return { body: s, files: [] };
+    const files = m[1].trim().split('\n').map((l) => {
+      const x = /^- (.+?)(?: \(([^,)]*)(?:, ([^)]*))?\))?$/.exec(l.trim()) || [];
+      const p = x[1] || l.slice(2);
+      return { path: p, name: p.split(/[\\/]/).pop(), type: x[2] || typeFromName(p), size: x[3] || '' };
+    });
+    const body = s.slice(0, m.index);
+    return { body: body === 'See the attached files.' ? '' : body, files };
+  }
   // ─────────────────────────────────────────────────────────
 
   // ───── / menu token ────────────────────────────────────────────────────
@@ -335,8 +372,8 @@
     capital, effortName, nextMode, modeLabel,
     liveChat, itemSig, runningTasks, runningChange, taskItem, engineFor, engineReady, meterRows, ENGINES,
     streamMsg, applyStream, pruneStream, endStreams, streamBlocks,
-    addPending, prunePending, idlePending, pendingFor,
+    addPending, prunePending, idlePending, takePending, movePending, pendingFor,
     holdState, holdAdd, holdFor, holdTake, holdRestore, holdRekey, holdMove, holdOnEnd, holdNext,
-    fmtBytes, attIcon, typeFromName,
+    fmtBytes, attIcon, typeFromName, sentParts,
   };
 });

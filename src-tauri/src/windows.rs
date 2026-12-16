@@ -488,6 +488,7 @@ impl Windows {
         }
         enable_app_region(&w);
         crate::filepaths::attach(&w);
+        crate::downloads::attach(&w);
         if shot {
             crate::devshot::attach(&w);
         }

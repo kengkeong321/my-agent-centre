@@ -355,3 +355,45 @@ test('sent prompts: a quiet entry is drawn without the waiting mark', () => {
   R.addPending(st, 's', 'quiet', [], 0, true);
   assert.deepEqual(R.pendingFor(st, 's').map((p) => p.waiting), [true, false]);
 });
+
+test('pending prompts: editable only while unread and with a message id; taking one back leaves the rest', () => {
+  const st = new Map();
+  const own = (messageId) => ({ chatId: 'c1', messageId, text: 'x', files: [] });
+  const a = R.addPending(st, 's', 'a', [], 0, false, own('m1'));
+  R.addPending(st, 's', 'codex', [], 0);
+  R.addPending(st, 's', 'no id', [], 0, false, own(null));
+  R.addPending(st, 's', 'being read', [], 0, true, own('m2'));
+  assert.deepEqual(R.pendingFor(st, 's').map((p) => p.editable), [true, false, false, false]);
+  assert.equal(R.takePending(st, 's', a.id), a);
+  assert.equal(R.takePending(st, 's', a.id), null);
+  assert.equal(R.takePending(st, 'none', 'p0'), null);
+  assert.deepEqual(R.pendingFor(st, 's').map((p) => p.text), ['codex', 'no id', 'being read']);
+  const b = R.addPending(st, 't', 'b', [], 0, false, own('m3'));
+  R.idlePending(st, 't', 10);
+  assert.equal(R.pendingFor(st, 't')[0].editable, false, 'the turn ended');
+  R.takePending(st, 't', b.id);
+  assert.equal(st.has('t'), false);
+});
+
+test('sentParts: a sent prompt gives back its words and files', () => {
+  assert.deepEqual(R.sentParts('just words'), { body: 'just words', files: [] });
+  assert.deepEqual(R.sentParts('look\n\nAttached files:\n- C:\\a b\\x (1).png (image/png, 12 KB)\n- C:\\n.zip'), {
+    body: 'look',
+    files: [{ path: 'C:\\a b\\x (1).png', name: 'x (1).png', type: 'image/png', size: '12 KB' }, { path: 'C:\\n.zip', name: 'n.zip', type: '', size: '' }],
+  });
+  assert.equal(R.sentParts('See the attached files.\n\nAttached files:\n- C:\\a.pdf (application/pdf, 1 KB)').body, '');
+  assert.equal(R.sentParts('Attached files:\nnot a list').body, 'Attached files:\nnot a list');
+});
+
+test('pending prompts: a chat without a session id keeps its own, and they follow it to the session in order', () => {
+  const st = new Map();
+  R.addPending(st, 's', 'already there', [], 0);
+  R.addPending(st, 'chat:c1', 'a', [], 1);
+  R.addPending(st, 'chat:c1', 'b', [], 2);
+  R.movePending(st, 'chat:c1', 's');
+  assert.equal(st.has('chat:c1'), false);
+  assert.deepEqual(R.pendingFor(st, 's').map((p) => [p.text, p.waiting]), [['already there', true], ['a', true], ['b', true]]);
+  R.movePending(st, 's', 's');
+  R.movePending(st, 'none', 's');
+  assert.equal(R.pendingFor(st, 's').length, 3);
+});

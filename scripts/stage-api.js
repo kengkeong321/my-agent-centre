@@ -49,6 +49,7 @@ window.stage = {
   // The Save dialog, then the file written: saveAs({ name, bytes | text }) -> { ok, path } | { ok: false, cancelled }.
   saveAs: call('file:saveAs'),
   paste: call('clipboard:read'),
+  onDownload: on('download:state'), // { id, url, name, state: 'progress' | 'done' | 'failed', pct, path, error } (src-tauri/src/downloads.rs)
   openVsSession: call('vscode:session'),
   openVsCode: call('vscode:open'),
   agents: {
@@ -106,6 +107,8 @@ window.stage = {
     onQueue: on('chat:queue'),
     options: call('chat:options'),
     interrupt: call('chat:interrupt'),
+    // Takes back a steered message Claude has not read yet: { chatId, messageId } → { ok, cancelled }.
+    unsend: call('chat:unsend'),
     reply: call('chat:reply'),
     state: call('chat:state'),
     control: call('chat:control'),

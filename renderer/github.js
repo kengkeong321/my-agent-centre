@@ -223,8 +223,14 @@ window.GitHubTab = function install(app) {
     ghRefresh();
     G.poll = setInterval(() => {
       if (G.polling || !GitRules.liveTick({ live: G.live, busy: !!G.busy, hidden: document.hidden })) return;
-      G.polling = ghRefresh().finally(() => { G.polling = null; }); // one read in flight: a slow repository never stacks them
+      ghPoll();
     }, GH_POLL_MS);
+  }
+  // One read in flight: a slow repository never stacks them, and a poll never throws away (and so restarts)
+  // the first read of a repository just picked.
+  function ghPoll() {
+    const p = ghRefresh().finally(() => { if (G.polling === p) G.polling = null; });
+    G.polling = p;
   }
   function ghSchedule(ms = 400) {
     clearTimeout(G.timer);
@@ -267,6 +273,17 @@ window.GitHubTab = function install(app) {
     ghLoadDraft();
     $('#tabs').dataset.sig = '';
   }
+  // Puts another repository on screen. Its name shows at once, with skeletons until its status arrives:
+  // the old repository never stays up while git reads the new one.
+  function ghSwitch(repo) {
+    if (normPath(repo) === normPath(G.cur) && (repo || !G.cur)) return;
+    ghReset(repo);
+    renderTabstrip(editorTab());
+    ghRender();
+    ghShowSelection();
+  }
+  // A repository is on screen and its first status has not arrived yet.
+  const ghLoading = () => !!G.cur && !G.info && !G.infoError;
   // Re-reads the status (and the history's first page when log is set) and redraws.
   async function ghRefresh(opts = {}) {
     const seq = ++G.seq;
@@ -276,7 +293,7 @@ window.GitHubTab = function install(app) {
     if (opts.ab) G.wantAb = true;
     const repo = G.repo || await ghAutoRepo();
     if (seq !== G.seq) return;
-    if (normPath(repo) !== normPath(G.cur) || (!repo && G.cur)) { ghReset(repo); renderTabstrip(editorTab()); }
+    ghSwitch(repo);
     if (!repo) { ghRender(); ghShowSelection(); return; }
     const r = await window.stage.git.info(repo);
     if (seq !== G.seq) return;
@@ -406,6 +423,7 @@ window.GitHubTab = function install(app) {
       if (G.hsel.size > 1) { setText($('#ghDiffPath'), ''); ghMultiMsg(); return; }
       const c = G.commit;
       if (!c && G.cmp) { setText($('#ghDiffPath'), ''); if (G.cmp.loading) { ghDiffSkel(); return; } ghDiffMsg('No commits', null, G.cmp.loading ? '' : G.cmp.tab === 'behind' ? `${G.info && G.info.branch ? G.info.branch : 'This branch'} has every commit of ${G.cmp.branch}.` : `${G.info && G.info.branch ? G.info.branch : 'This branch'} has no commits that ${G.cmp.branch} lacks.`); return; }
+      if (!c && (ghLoading() || (G.log && G.log.loading))) { setText($('#ghDiffPath'), ''); ghDiffSkel(); return; }
       if (!c) { setText($('#ghDiffPath'), ''); ghDiffMsg(G.log && !G.log.loading ? 'No commits yet.' : ''); return; }
       if (!c.files) { ghDiffSkel(); return; }
       const f = c.files.find((x) => x.path === c.file);
@@ -463,6 +481,7 @@ window.GitHubTab = function install(app) {
   // The right side with nothing changed, as GitHub Desktop has it: the next useful step.
   function ghNoChanges() {
     const i = G.info;
+    if (ghLoading()) { ghDiffSkel(); return; }
     if (!i) { ghDiffMsg(G.infoError || ''); return; }
     const acts = [];
     // No remote: Desktop's "Publish your repository to GitHub" (only once there is a commit to push).
@@ -495,10 +514,10 @@ window.GitHubTab = function install(app) {
     if (m.dataset.sig === sig) return;
     m.dataset.sig = sig;
     m.classList.remove('gh-diffmsg-skel');
-    m.replaceChildren(
+    m.replaceChildren(...[ // replaceChildren would write a null out as the word "null"
       text ? el('p', { class: 'gh-dm-t', text }) : null,
       sub ? el('p', { class: 'muted small', text: sub }) : null,
-      actions && actions.length ? el('div', { class: 'row' }, ...actions.map((a) => el('button', { class: `btn sm${a.primary ? ' primary' : ''}`, disabled: !!G.busy, onclick: a.run }, a.label))) : null);
+      actions && actions.length ? el('div', { class: 'row' }, ...actions.map((a) => el('button', { class: `btn sm${a.primary ? ' primary' : ''}`, disabled: !!G.busy, onclick: a.run }, a.label))) : null].filter(Boolean));
   }
   // The diff pane while a commit, stash or branch comparison loads: code-line bars from the top left.
   function ghDiffSkel() {
@@ -779,7 +798,7 @@ window.GitHubTab = function install(app) {
     $('#ghMain').hidden = !has;
     $('#ghEmpty').hidden = has;
     if (!has) {
-      $('#ghEmptyText').replaceChildren(el('b', { text: G.cur ? baseName(G.cur) : 'No repository' }), G.infoError ? el('span', { class: 'gh-err-inline', text: ` — ${G.infoError}` }) : null);
+      $('#ghEmptyText').replaceChildren(el('b', { text: G.cur ? baseName(G.cur) : 'No repository' }), G.infoError ? el('span', { class: 'gh-err-inline', text: ` — ${G.infoError}` }) : '');
       return;
     }
     for (const b of document.querySelectorAll('.gh-vtab[data-gh-view]')) { const on = b.dataset.ghView === G.view; toggle(b, 'on', on); b.setAttribute('aria-selected', String(on)); }
@@ -797,13 +816,16 @@ window.GitHubTab = function install(app) {
   function ghSyncState() {
     return GitRules.syncState({ info: G.info, busy: G.busy, tagsPending: G.info ? ghTagsPending() : [], forceHas: ghForceHas, ago: timeAgo });
   }
+  // One skeleton bar in place of a label that is still loading; setText writes over it.
+  const ghBarSkel = (e, width) => { if (!e.querySelector('.sk-bar')) e.replaceChildren(el('i', { class: 'sk-bar', style: `width:${width}px`, 'aria-hidden': 'true' })); };
   function ghRenderBar() {
     const i = G.info;
     setText($('#ghRepoName'), G.cur ? baseName(G.cur) : 'No repository');
     $('#ghRepoBtn').title = G.cur || 'Choose a repository';
     const det = !!(i && i.detached);
     setText($('#ghBranchK'), det ? 'Detached HEAD' : 'Current branch');
-    setText($('#ghBranchName'), !i ? '—' : det ? `On ${String(i.oid || '').slice(0, 7)}` : i.branch || '—');
+    if (ghLoading()) ghBarSkel($('#ghBranchName'), 90);
+    else setText($('#ghBranchName'), !i ? '—' : det ? `On ${String(i.oid || '').slice(0, 7)}` : i.branch || '—');
     $('#ghBranchBtn').disabled = !i;
     $('#ghBranchBtn').title = det ? 'You are on no branch (detached HEAD): commits made here belong to no branch. Choose a branch to switch back.'
       : i && i.upstream ? `${i.branch} → ${i.upstream}` : '';
@@ -837,13 +859,14 @@ window.GitHubTab = function install(app) {
     const m = $('#ghMsg');
     m.hidden = !G.msg;
     if (G.msg) {
+      // The same text and label keep the drawn button, so it runs whatever act is current when clicked.
       const sig = JSON.stringify([G.msg.text, G.msg.err, G.msg.act && G.msg.act.label, !!G.busy]);
       if (m.dataset.sig !== sig) {
         m.dataset.sig = sig;
         toggle(m, 'err', !!G.msg.err);
         toggle(m, 'ok', !G.msg.err);
         m.replaceChildren(...[el('span', { class: 'grow gh-msg-text', text: G.msg.text }),
-          G.msg.act ? el('button', { class: 'btn sm', disabled: !!G.busy, onclick: G.msg.act.run }, G.msg.act.label) : null,
+          G.msg.act ? el('button', { class: 'btn sm', disabled: !!G.busy, onclick: () => { if (G.msg && G.msg.act) G.msg.act.run(); } }, G.msg.act.label) : null,
           el('button', { class: 'icon-sm', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => ghSay(null), text: '×' })].filter(Boolean));
       }
     }
@@ -918,16 +941,19 @@ window.GitHubTab = function install(app) {
     const i = G.info;
     const files = i ? i.files : [];
     const merging = !!(i && i.state === 'merge');
-    setText($('#ghCount'), files.length === 1 ? '1 changed file' : `${files.length} changed files`);
+    const loading = ghLoading();
+    if (loading) ghBarSkel($('#ghCount'), 100);
+    else setText($('#ghCount'), files.length === 1 ? '1 changed file' : `${files.length} changed files`);
     const all = $('#ghAll');
     const n = files.filter((f) => !G.unchecked.has(f.path)).length;
     const part = files.some((f) => G.lines.has(f.path));
     all.checked = files.length > 0 && n === files.length && !part;
     all.indeterminate = (n > 0 && n < files.length) || part;
     all.disabled = !files.length || merging || !!G.busy;
-    const sig = JSON.stringify([files.map((f) => [f.path, f.oldPath, f.status, f.conflicted]), [...G.unchecked], [...G.lines.keys()], G.sel, i && i.stash, merging, !!G.busy, !!G.prv]);
+    const sig = JSON.stringify([files.map((f) => [f.path, f.oldPath, f.status, f.conflicted]), [...G.unchecked], [...G.lines.keys()], G.sel, i && i.stash, merging, !!G.busy, !!G.prv, loading]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
+    if (loading) { box.replaceChildren(UI.skeleton('repos')); return; }
     const rows = files.map((f) => ghFileRow(f, {
       checkbox: true, selected: !!(G.sel && G.sel.kind === 'file' && G.sel.path === f.path),
       onSelect: () => ghSelect({ kind: 'file', path: f.path }), menu: (e) => ghFileMenu(e, f),
@@ -952,7 +978,7 @@ window.GitHubTab = function install(app) {
     const summary = $('#ghSummary').value.trim();
     const btn = $('#ghCommit');
     const branch = i ? i.branch || 'HEAD' : '';
-    const label = merging ? ['Commit merge'] : amend ? ['Amend last commit'] : [`Commit ${n ? `${n} file${n === 1 ? '' : 's'} ` : ''}to `, el('b', { text: branch })];
+    const label = !i ? ['Commit'] : merging ? ['Commit merge'] : amend ? ['Amend last commit'] : [`Commit ${n ? `${n} file${n === 1 ? '' : 's'} ` : ''}to `, el('b', { text: branch })];
     const sig = JSON.stringify([merging, amend, n, branch]);
     if (btn.dataset.sig !== sig) { btn.dataset.sig = sig; btn.replaceChildren(...label); }
     const midOp = !!(i && (i.state === 'rebase' || i.state === 'cherry-pick'));
@@ -1491,7 +1517,8 @@ window.GitHubTab = function install(app) {
   function ghSetRepo(p, follow) {
     ghPin(follow ? null : p);
     ghSay(null);
-    ghRefresh();
+    if (p) ghSwitch(p); // now, not after the Explorer folder's repository is looked up again
+    ghPoll();
   }
   // Pins a repository (null: follow the Explorer folder) and moves it to the front of Recent.
   function ghPin(p) {
@@ -1578,8 +1605,11 @@ window.GitHubTab = function install(app) {
   }
   async function ghClone(prefill) {
     const v = await ghCloneSheet(prefill);
-    if (!v) return;
-    const r = await ghOp('clone', () => window.stage.git.clone(v), { any: true });
+    if (v) ghCloneRun(v);
+  }
+  // v: what the clone sheet answered. Retry clones the same again without asking.
+  async function ghCloneRun(v) {
+    const r = await ghOp('clone', () => window.stage.git.clone(v), { any: true, retry: () => ghCloneRun(v) });
     if (r && r.ok) { ghSetRepo(r.repo); ghSay(`Cloned into ${r.repo}.`); }
   }
 
@@ -1981,7 +2011,8 @@ window.GitHubTab = function install(app) {
 
   // ── Writes
   // Runs one write: marks the tab busy, shows git's error, and re-reads the status afterwards.
-  // opts.log also reloads History; opts.quiet(r) keeps an expected failure for the caller to handle.
+  // opts.log also reloads History; opts.quiet(r) keeps an expected failure for the caller to handle;
+  // opts.retry runs from a Retry button on the error (not when r.noRetry: trying again cannot help).
   async function ghOp(name, fn, opts = {}) {
     if (G.busy || (!G.cur && !opts.any)) return null;
     G.busy = name;
@@ -1993,7 +2024,7 @@ window.GitHubTab = function install(app) {
     G.busy = null;
     G.progress = '';
     if (opts.after && r) opts.after(r);
-    if (r && !r.ok && r.error !== 'Canceled.' && !(opts.quiet && opts.quiet(r))) ghSay(r.error, true);
+    if (r && !r.ok && r.error !== 'Canceled.' && !(opts.quiet && opts.quiet(r))) ghSay(r.error, true, opts.retry && !r.noRetry ? { label: 'Retry', run: opts.retry } : null);
     if (r && r.error === 'Canceled.') ghSay('Canceled.');
     if (ghAway()) G.info = null; // the chip's menu reads it again next time
     else {
@@ -2129,6 +2160,12 @@ window.GitHubTab = function install(app) {
     }
     const push = force || op === 'push';
     const tags = push ? ghTagsPending() : [];
+    // Retry pushes only what this push was for: the message can outlive a switch made outside the tab.
+    const from = G.cur;
+    const retry = push ? () => {
+      if (G.cur === from && G.info && G.info.branch === branch) ghNet(op);
+      else ghSay('The repository or branch changed since that push. Press Push to push this one.', true);
+    } : null;
     // A plain push the remote rejects for having commits we lack pulls them in and pushes again,
     // unless this branch was rewritten here (then only Force push is right) or the pull stops.
     let pulled = false;
@@ -2143,7 +2180,7 @@ window.GitHubTab = function install(app) {
         const cur = br && br.ok ? (br.local || []).find((b) => b.current) : null;
         const up = cur && cur.upstream ? (br.remote || []).find((b) => b.name === cur.upstream) : null;
         lease = up ? up.sha : null;
-        if (!lease) return { ok: false, error: 'Unable to tell which commit the remote branch is at. Fetch, then try again.' };
+        if (!lease) return { ok: false, noRetry: true, error: 'Unable to tell which commit the remote branch is at. Fetch, then try again.' };
       }
       const p1 = await window.stage.git.push(repo, { tags, force, lease });
       if (p1.ok || !p1.rejected || force || (branch && ghForceHas(branch))) return p1;
@@ -2153,12 +2190,12 @@ window.GitHubTab = function install(app) {
       pulled = true;
       G.busy = 'push'; G.progress = ''; ghRender();
       return window.stage.git.push(repo, { tags, force, lease });
-    }, { quiet: (x) => x.rejected || x.conflict });
+    }, { quiet: (x) => x.rejected || x.conflict, retry });
     if (!r) return;
     if (r.ok && push) { ghTagsDone(r.tags || []); if (force && branch) ghForceClear(branch); ghRender(); ghCiNeed(true); if (pulled) ghSay('Pulled the remote\'s new commits, then pushed.'); }
     if (r.rejected && force) ghSay('The force push was refused: the remote branch changed since it was rewritten here, so someone else may have pushed. Fetch and look at their commits before trying again.', true);
     else if (r.rejected && branch && ghForceHas(branch) && !force) ghSay('The push was rejected: this branch was rewritten here. Use Force push to replace the remote\'s history.', true);
-    else if (r.rejected) ghSay('The push was rejected again: the remote moved while pulling. Press Push to retry.', true);
+    else if (r.rejected) ghSay('The push was rejected again: the remote moved while pulling.', true, { label: 'Retry', run: retry });
     else if (r.conflict && r.pullFailed) { ghSetView('changes'); ghSay('Pulled before pushing, but the merge has conflicts. Resolve them, commit, then push.', true); }
     else if (r.conflict) ghSetView('changes');
     else if (r.ok && r.published) ghSay(`Published ${G.info && G.info.branch ? G.info.branch : 'the branch'}.`);

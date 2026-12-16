@@ -152,6 +152,33 @@ async fn cancel_stops_a_fetch_waiting_to_retry() {
     assert_eq!(*tries.lock().unwrap(), 1);
 }
 
+/// A server that accepts and never answers holds the clone open; stopping it must leave nothing behind.
+#[tokio::test]
+async fn a_stopped_clone_leaves_no_folder_so_it_can_be_tried_again() {
+    if !has_git() {
+        return;
+    }
+    let t = Tmp::new("dt-git-clone-stop-");
+    let dir = t.path().to_string();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/x.git", server.local_addr().unwrap());
+    let dest = std::path::Path::new(&dir).join("x");
+    let g = Arc::new(git());
+    for _ in 0..2 {
+        let run = tokio::spawn({
+            let (g, dir, url) = (g.clone(), dir.clone(), url.clone());
+            async move { Git::clone(&g, Some(&json!(url)), Some(&json!(dir)), Some(&json!("x")), None).await }
+        });
+        while !dest.join(".git").join("config").exists() {
+            assert!(!run.is_finished(), "{:?}", run.await);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(g.cancel(&json!(dest.to_string_lossy()))["ok"], true);
+        assert_eq!(run.await.unwrap()["error"], "Canceled.");
+        assert!(!dest.exists());
+    }
+}
+
 // ── Against a real repository
 #[tokio::test]
 async fn git_commands_on_a_scratch_repository() {

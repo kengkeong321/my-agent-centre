@@ -90,6 +90,8 @@ pub struct Transcript {
     pub bg: js::OrderedMap<BgTask>,
     /// background task id -> when this file last heard that it ended
     pub bg_ends: HashMap<String, f64>,
+    /// each prompt record's uuid and how many items there were before it: where a rewind cuts
+    pub prompts: Vec<(String, usize)>,
 }
 
 /// A background task's latest start: the call that launched (or resumed) it, and when.
@@ -153,11 +155,66 @@ pub fn feed<'t>(t: &'t mut Transcript, bytes: &[u8], tools: &mut Tools, classify
         if let Some(m) = MODEL_RE.captures_iter(line).last() {
             t.model = m.get(1).map(|g| g.as_str().to_string());
         }
+        if rewind(t, &o) {
+            continue;
+        }
+        note_prompt(t, &o);
         apply(&mut t.items, &o, tools, classify);
         note_background(t, &o);
     }
     t
 }
+
+// ───── Rewinds ────────────────────────────────────────────────────
+fn note_prompt(t: &mut Transcript, o: &Value) {
+    let queued = || js::get(o.get("attachment"), "type").and_then(|x| x.as_str()) == Some("queued_command");
+    let is_prompt = match o.get("type").and_then(|x| x.as_str()) {
+        Some("user") => tool_results_of(o).is_empty(),
+        Some("attachment") => queued(),
+        _ => false,
+    };
+    if let (true, Some(id)) = (is_prompt, o.get("uuid").and_then(|x| x.as_str())) {
+        t.prompts.push((id.to_string(), t.items.len()));
+    }
+}
+
+/// The file only grows: a rewind (an edited prompt, /rewind) leaves the old records in place and adds a
+/// last-prompt record naming the first one it took out. That prompt and all after it leave the items,
+/// with the background tasks they started. True when `o` is such a record.
+fn rewind(t: &mut Transcript, o: &Value) -> bool {
+    if o.get("type").and_then(|x| x.as_str()) != Some("last-prompt") || !js::truthy(o.get("rewound")) {
+        return false;
+    }
+    let cut = o.get("cutUuid").and_then(|x| x.as_str());
+    let Some(i) = t.prompts.iter().rposition(|(id, _)| Some(id.as_str()) == cut) else { return true };
+    let at = t.prompts[i].1;
+    t.prompts.truncate(i);
+    let gone: HashSet<String> = t.items.drain(at.min(t.items.len())..).filter_map(|it| lock(&it).obj.get("id").map(|id| js::map_key(Some(id)))).collect();
+    let tasks: Vec<String> = t.bg.iter().filter(|(_, b)| gone.contains(&b.call)).map(|(id, _)| id.clone()).collect();
+    for id in tasks {
+        t.bg.delete(&id);
+    }
+    true
+}
+
+/// The user's last prompt, when it can be edited: { uuid, after }, after being how many items follow it.
+/// Null when the last thing sent was a /command. The marker a Stop leaves is no prompt.
+pub fn last_prompt_of(t: &Transcript) -> Value {
+    let user = |it: &Item| {
+        let g = lock(it);
+        let is = |k: &str, f: &dyn Fn(&str) -> bool| g.obj.get(k).and_then(Value::as_str).is_some_and(f);
+        is("role", &|r| r == "user") && !is("text", &|x| is_interrupted(js::trim(x)))
+    };
+    let Some(i) = t.items.iter().rposition(user) else { return Value::Null };
+    if js::truthy(lock(&t.items[i]).obj.get("command")) {
+        return Value::Null;
+    }
+    match t.prompts.iter().rfind(|(_, at)| *at == i) {
+        Some((uuid, _)) => json!({ "uuid": uuid, "after": t.items.len() - 1 - i }),
+        None => Value::Null,
+    }
+}
+// ─────────────────────────────────────────────────────────
 
 /// Keeps which background tasks this file starts and which it hears the end of. An end is in up to three
 /// records: the queue takes the notification in, then the turn gets it as a prompt or an attachment.

@@ -2,7 +2,7 @@
 // of test/transcript.test.js.
 use dt_logic::classify::Class;
 use dt_logic::interpret::{interpret, new_session_state};
-use dt_logic::transcript::{feed, new_transcript, running_of, view, Sub, Tools, Transcript};
+use dt_logic::transcript::{feed, last_prompt_of, new_transcript, running_of, view, Sub, Tools, Transcript};
 use serde_json::{json, Value};
 
 fn classify(tool: &str, _: &Value) -> Class {
@@ -57,6 +57,73 @@ fn pairs(v: &Value, keys: &[&str]) -> Vec<Vec<Value>> {
 
 fn queued(prompt: Value, mode: &str, ts: &str) -> Value {
     json!({ "type": "attachment", "timestamp": ts, "attachment": { "type": "queued_command", "commandMode": mode, "prompt": prompt, "timestamp": ts } })
+}
+
+fn with_uuid(mut o: Value, id: &str) -> Value {
+    o["uuid"] = json!(id);
+    o
+}
+fn rewound(cut: &str) -> Value {
+    json!({ "type": "last-prompt", "explicit": true, "rewound": true, "cutUuid": cut })
+}
+fn texts(t: &Transcript) -> Vec<String> {
+    t.items_value().iter().map(|i| i["text"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn a_rewind_takes_out_the_prompt_and_all_after_it() {
+    let recs = [
+        with_uuid(u("one"), "p1"),
+        a(json!([{ "type": "text", "text": "first answer" }])),
+        with_uuid(u("typo"), "p2"),
+        with_uuid(user(json!("[Image: source: a.png]"), json!({ "isMeta": true })), "m2"),
+        a(json!([tool_use("t1", "Bash", json!({ "command": "npm start" }))])),
+        user(json!([tool_result("t1", json!("Command running in background with ID: b1. Output is being written to: x"), false)]), json!({})),
+        a(json!([{ "type": "text", "text": "wrong answer" }])),
+        rewound("p2"),
+        with_uuid(u("fixed"), "p3"),
+        a(json!([{ "type": "text", "text": "right answer" }])),
+    ];
+    let want = ["one", "first answer", "fixed", "right answer"];
+    let mut tools = Tools::default();
+    let t = fed(&recs[..7], &mut tools);
+    assert_eq!(running_of(&t, &[], &tools).len(), 1);
+    let t = fed(&recs, &mut Tools::default());
+    assert_eq!(texts(&t), want);
+    assert!(t.bg.is_empty(), "what the old reply started in the background is gone too");
+    // Fed as the file grows, record by record, it ends the same.
+    let (mut t, mut tools) = (new_transcript(), Tools::default());
+    for r in &recs {
+        feed(&mut t, &jsonl(std::slice::from_ref(r)), &mut tools, &classify);
+    }
+    assert_eq!(texts(&t), want);
+    assert_eq!(last_prompt_of(&t), json!({ "uuid": "p3", "after": 1 }));
+}
+
+#[test]
+fn rewinds_stack_reach_the_first_prompt_and_ignore_an_unknown_one() {
+    let mut recs = vec![with_uuid(u("a"), "p1"), rewound("p1"), with_uuid(u("b"), "p2"), rewound("p2"), with_uuid(u("c"), "p3"), rewound("nope"), rewound("p1")];
+    assert_eq!(texts(&fed(&recs, &mut Tools::default())), ["c"]);
+    recs.push(rewound("p3"));
+    let t = fed(&recs, &mut Tools::default());
+    assert!(t.items.is_empty());
+    assert_eq!(last_prompt_of(&t), Value::Null);
+    // An ordinary last-prompt record changes nothing.
+    let t = fed(&[with_uuid(u("a"), "p1"), json!({ "type": "last-prompt", "lastPrompt": "a", "leafUuid": "p1" })], &mut Tools::default());
+    assert_eq!(texts(&t), ["a"]);
+}
+
+#[test]
+fn the_last_prompt_may_be_a_steered_one_never_a_stop_marker_or_a_command() {
+    let last = |recs: &[Value]| last_prompt_of(&fed(recs, &mut Tools::default()));
+    let one = with_uuid(u("one"), "p1");
+    assert_eq!(last(&[one.clone(), with_uuid(u("[Request interrupted by user]"), "x")])["uuid"], "p1");
+    assert_eq!(last(&[one.clone(), with_uuid(queued(json!("also"), "prompt", T0), "q1")]), json!({ "uuid": "q1", "after": 0 }));
+    let t = fed(&[one.clone(), with_uuid(queued(json!("also"), "prompt", T0), "q1"), rewound("q1")], &mut Tools::default());
+    assert_eq!(texts(&t), ["one"]);
+    let cmd = with_uuid(u("<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>"), "c1");
+    assert_eq!(last(&[one, cmd]), Value::Null);
+    assert_eq!(last(&[u("no uuid")]), Value::Null);
 }
 
 #[test]

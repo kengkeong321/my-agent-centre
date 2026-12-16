@@ -271,6 +271,22 @@ pub fn user_message(content: Value) -> Value {
     json!({ "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null })
 }
 
+/// Why the CLI would not take a prompt back, for the page.
+fn rewind_error(r: &Value) -> String {
+    let s = |k: &str| r.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    if s("reason") == Some("stale_target") {
+        return "Claude can no longer take this message back.".into();
+    }
+    format!("Claude could not take the message back: {}", s("error").or(s("reason")).unwrap_or("no reason given"))
+}
+
+/// A prompt steered into a running turn: the uuid it was sent with (how unsend() names it) and its words.
+#[derive(Debug, Clone, PartialEq)]
+struct Steer {
+    id: String,
+    text: String,
+}
+
 /// A user message's words (a string, or its text blocks joined): how a replayed message is matched to
 /// the steered prompt it echoes. Image blocks are left out, as the CLI may re-encode them.
 pub fn content_text(content: &Value) -> String {
@@ -284,6 +300,9 @@ pub fn content_text(content: &Value) -> String {
 /// How long after a turn ends without its steered prompts they may still start the next turn (they
 /// do within about two seconds); after that they are taken as dropped and the chat goes idle.
 const STEER_WAIT_MS: u64 = 15_000;
+
+/// How long an edited prompt waits for the turn it stops to end.
+const REWIND_WAIT_MS: u64 = 15_000;
 
 /// A message with attachments: images and PDFs go inline (Claude sees / reads them), and every file is
 /// listed by path at the end so Claude can also open it with its tools (a video, an archive, …).
@@ -360,11 +379,11 @@ struct ChatState {
     flush_timer: Option<AbortHandle>,
     commands_sig: Option<String>,
     last_used: u64,
-    /// Prompts steered into a running turn that the CLI has not read yet (their text, see content_text):
-    /// while any wait, a turn's end is not the chat's end, as the CLI runs them as the next turn.
-    steers: Vec<String>,
+    /// Prompts steered into a running turn that the CLI has not read yet: while any wait, a turn's end is
+    /// not the chat's end, as the CLI runs them as the next turn.
+    steers: Vec<Steer>,
     /// Steers given up on (a Stop, or STEER_WAIT_MS): if the CLI reads one after all, it starts a turn.
-    dropped: Vec<String>,
+    dropped: Vec<Steer>,
     /// Gives up on unread steers a while after a turn ended without them (see STEER_WAIT_MS).
     steer_timer: Option<AbortHandle>,
 }
@@ -739,6 +758,7 @@ impl Chats {
             },
             "chat:options" => self.set_options(&req()).await,
             "chat:interrupt" => self.interrupt(&req()).await,
+            "chat:unsend" => self.inner.unsend(&req()).await,
             "chat:reply" => self.reply(&req()),
             "chat:state" => self.state(),
             "chat:control" => self.control(&req()).await,
@@ -1097,17 +1117,29 @@ impl Inner {
         };
         let settings = Settings::from(req);
         let session_id = req.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+        // An edited prompt: the sent one it replaces, and its reply, are taken back first.
+        let rewind_to = req.get("rewindTo").and_then(Value::as_str).filter(|s| !s.is_empty());
         if let Some(chat) = self.find(req).filter(|c| !c.closed()) {
             self.configure(&chat, &settings).await;
+            if let Some(uuid) = rewind_to {
+                if let Err(e) = self.rewind(&chat, uuid).await {
+                    return Ok(json!({ "ok": false, "error": e }));
+                }
+            }
             if let Some(w) = waiter {
                 lock(&self.waiters).insert(chat.id.clone(), w);
             }
             if let Some(o) = &settings.owner {
                 lock(&self.owners).insert(chat.id.clone(), o.clone());
             }
-            self.push_text(&chat, &text, content);
+            // messageId: set for a steered prompt, so the page can take it back while it is unread (chat:unsend).
+            let message_id = self.push_text(&chat, &text, content);
             self.touch(&chat, true);
-            return Ok(json!({ "ok": true, "chatId": chat.id }));
+            let mut r = json!({ "ok": true, "chatId": chat.id });
+            if let Some(id) = message_id {
+                r["messageId"] = json!(id);
+            }
+            return Ok(r);
         }
         let Some(rt) = self.resolve() else { return Ok(json!({ "ok": false, "error": self.not_found() })) };
         let cwd = req.get("cwd").filter(|c| truthy(c)).map(|c| js_str(Some(c)));
@@ -1127,6 +1159,12 @@ impl Inner {
             }
             None => self.open(session_id, &v, settings, &rt, false),
         };
+        if let Some(uuid) = rewind_to {
+            if let Err(e) = self.rewind(&chat, uuid).await {
+                self.touch(&chat, false); // open with nothing to do: its idle timer starts
+                return Ok(json!({ "ok": false, "error": e }));
+            }
+        }
         if let Some(w) = waiter {
             lock(&self.waiters).insert(chat.id.clone(), w);
         }
@@ -1162,16 +1200,92 @@ impl Inner {
     /// A prompt starting with '/' runs a command; its turn's result text is passed on (see pump()).
     /// A prompt sent while the chat works is steered: the CLI reads it at the turn's next step, or runs
     /// it as the next turn. It leaves the running turn's slash flag alone and is tracked until replayed.
-    fn push_text(&self, chat: &Chat, text: &str, content: Value) {
-        {
+    /// Returns a steered prompt's message id (unsend() takes it back by it).
+    fn push_text(&self, chat: &Chat, text: &str, content: Value) -> Option<String> {
+        let id = {
             let mut s = chat.st();
             if s.busy && !text.starts_with('/') {
-                s.steers.push(content_text(&content));
+                let id = uuid::Uuid::new_v4().to_string();
+                s.steers.push(Steer { id: id.clone(), text: content_text(&content) });
+                Some(id)
             } else {
                 s.slash = text.starts_with('/');
+                None
             }
+        };
+        let mut m = user_message(content);
+        if let Some(id) = &id {
+            m["uuid"] = json!(id);
         }
-        chat.input.push(user_message(content));
+        chat.input.push(m);
+        id
+    }
+
+    /// Takes a sent prompt and everything after it out of the conversation, so an edited one can be sent in
+    /// its place. A running turn is stopped first. Files the old reply changed stay changed.
+    async fn rewind(self: &Arc<Self>, chat: &Arc<Chat>, uuid: &str) -> Result<(), String> {
+        let Some(q) = chat.q() else { return Err("This chat is still starting.".into()) };
+        q.initialization_result().await?;
+        if chat.st().busy {
+            self.approvals.deny_chat(&chat.id);
+            let _ = q.interrupt().await; // already idle
+        }
+        // The stopped turn takes a moment to end; the CLI refuses with turn_running until it has.
+        let end = tokio::time::Instant::now() + Duration::from_millis(REWIND_WAIT_MS);
+        loop {
+            if chat.closed() {
+                return Err("This chat is no longer running.".into());
+            }
+            if !chat.st().busy {
+                let r = q.rewind_conversation(uuid).await?;
+                if r.get("rewound").and_then(Value::as_bool) == Some(true) {
+                    return Ok(());
+                }
+                if r.get("reason").and_then(Value::as_str) != Some("turn_running") {
+                    return Err(rewind_error(&r));
+                }
+            }
+            if tokio::time::Instant::now() >= end {
+                return Err("Claude did not stop in time, so the message was not changed. Try again.".into());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Takes a steered prompt back before the CLI reads it, so the page can put it back in its text box.
+    /// cancelled false: Claude already has it and it runs.
+    async fn unsend(self: &Arc<Self>, req: &Value) -> Value {
+        let id = req.get("messageId").and_then(Value::as_str).unwrap_or("");
+        let chat = req.get("chatId").and_then(Value::as_str).and_then(|c| self.get(c)).filter(|c| !c.closed());
+        let (Some(chat), false) = (chat, id.is_empty()) else { return json!({ "ok": false, "error": "This chat is no longer running." }) };
+        let Some(q) = chat.q() else { return json!({ "ok": false, "error": "This chat is still starting." }) };
+        match q.cancel_async_message(id).await {
+            Ok(cancelled) => {
+                if cancelled {
+                    self.forget_steer(&chat, id);
+                }
+                json!({ "ok": true, "cancelled": cancelled })
+            }
+            Err(e) => json!({ "ok": false, "error": e }),
+        }
+    }
+
+    /// A steer was taken back and will never be replayed. If its turn had already ended and the chat only
+    /// stayed busy for it, the chat is idle now.
+    fn forget_steer(self: &Arc<Self>, chat: &Arc<Chat>, id: &str) {
+        let idle = {
+            let mut s = chat.st();
+            s.dropped.retain(|x| x.id != id);
+            s.steers.retain(|x| x.id != id);
+            let timer = if s.steers.is_empty() { s.steer_timer.take() } else { None };
+            if let Some(t) = &timer {
+                t.abort();
+            }
+            timer.is_some() && s.busy && !s.closed
+        };
+        if idle {
+            self.end_held_turn(chat);
+        }
     }
 
     /// A user message the CLI replayed as it read it. A steered one is taken now. A dropped one (a steer
@@ -1179,17 +1293,19 @@ impl Inner {
     /// idle. Any other replay (every prompt, a /command, a resume) changes nothing.
     fn on_replay(self: &Arc<Self>, chat: &Arc<Chat>, m: &Value) {
         let text = m.get("message").and_then(|x| x.get("content")).map(content_text).unwrap_or_default();
+        let uuid = m.get("uuid").and_then(Value::as_str).unwrap_or("");
+        // By its uuid, else by its words (a CLI that does not echo the uuid).
+        let find = |l: &[Steer]| l.iter().position(|t| t.id == uuid).or_else(|| l.iter().position(|t| t.text == text));
         let restart = {
             let mut s = chat.st();
-            if let Some(i) = s.steers.iter().position(|t| *t == text) {
+            if let Some(i) = find(&s.steers) {
                 s.steers.remove(i);
-                if s.steers.is_empty() {
-                    if let Some(t) = s.steer_timer.take() {
-                        t.abort();
-                    }
+                // A turn runs with it, so that turn's end decides again about any steer still unread.
+                if let Some(t) = s.steer_timer.take() {
+                    t.abort();
                 }
                 false
-            } else if let Some(i) = s.dropped.iter().position(|t| *t == text) {
+            } else if let Some(i) = find(&s.dropped) {
                 s.dropped.remove(i);
                 !s.busy && !s.closed && !s.spare
             } else {
@@ -1237,11 +1353,15 @@ impl Inner {
             gone
         };
         if gone {
-            self.touch(chat, false);
-            // The turn end the page held back for the steer (result with more): its queue goes on now.
-            let sid = chat.st().session_id.clone();
-            self.out(chat, json!({ "type": "result", "chatId": chat.id, "sessionId": sid, "error": null, "aborted": false, "more": false }));
+            self.end_held_turn(chat);
         }
+    }
+
+    /// The turn end the page held back for a steer (result with more): the chat is idle, its queue goes on.
+    fn end_held_turn(self: &Arc<Self>, chat: &Arc<Chat>) {
+        self.touch(chat, false);
+        let sid = chat.st().session_id.clone();
+        self.out(chat, json!({ "type": "result", "chatId": chat.id, "sessionId": sid, "error": null, "aborted": false, "more": false }));
     }
 
     /// spare: started by prewarm(), not registered until claim_spare(); its events wait in `held`.
@@ -1340,6 +1460,15 @@ impl Inner {
         match ty {
             "message_start" => {
                 self.end_stream(chat); // a message that never got its message_stop
+                // A turn the CLI started by itself (a background agent reported back): the chat works again,
+                // so a prompt sent now is a steer. Its result makes the chat idle, as any turn's does.
+                let woke = {
+                    let cs = chat.st();
+                    !cs.busy && !cs.closed && !cs.spare
+                };
+                if woke {
+                    self.touch(chat, true);
+                }
                 let mid = e.get("message").and_then(|m| m.get("id")).filter(|v| truthy(v)).map(|v| js_str(Some(v)));
                 let sid = {
                     let mut cs = chat.st();

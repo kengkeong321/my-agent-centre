@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 pub mod attachments;
 pub mod defined_agents;
+pub mod downloads;
 pub mod explorer;
 pub mod folders;
 pub mod media;

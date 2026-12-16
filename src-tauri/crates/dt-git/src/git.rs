@@ -3232,6 +3232,17 @@ impl Git {
         if r.code == 0 {
             json!({ "ok": true, "repo": dest })
         } else {
+            // git removes a failed clone itself, but not one that was stopped (the time limit, Cancel). The
+            // folder was empty or missing before, so what is in it is the partial clone; left there, it would
+            // refuse the next try. git's helpers can hold its files for a moment after git is gone.
+            if r.timed_out || r.canceled {
+                for _ in 0..15 {
+                    if !Path::new(&dest).exists() || tokio::fs::remove_dir_all(&dest).await.is_ok() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
             fail(err_text(&r, None))
         }
     }

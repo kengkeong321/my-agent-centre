@@ -497,7 +497,15 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .user-long.shut .user-text { max-height: calc(1.5em * 6); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
 .user-fold { display: block; margin: 6px 0 -4px auto; padding: 2px 8px; background: none; border: 0; border-radius: 4px; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
 .user-fold:hover { color: var(--text); background: color-mix(in srgb, var(--surface-2) 70%, transparent); }
-.pending-sent .wait-tag { position: absolute; top: 6px; right: 10px; font-size: 11px; color: var(--muted); }
+.pending-sent .wait-tag { position: absolute; top: 6px; right: 10px; display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); white-space: normal; }
+.pending-sent .wait-tag[hidden] { display: none; }
+.pending-sent .wait-tag .btn.sm { height: 26px; }
+/* Waiting and Edit sit at the bubble's right: its words keep clear of them. */
+.pending-sent .msg.user:has(> .wait-tag:not([hidden]) > .btn:not([hidden])) { padding-right: 124px; }
+.pending-sent .wait-tag:has(> .btn:not([hidden])) { top: 9px; }
+/* Edit on the last sent message, where a waiting one has its own. */
+.msg.user > .edit-sent { position: absolute; top: 9px; right: 10px; height: 26px; white-space: normal; }
+.msg.user:has(> .edit-sent) { position: relative; padding-right: 68px; }
 .tl { position: relative; padding: 5px 0 5px 28px; margin: 0; }
 .tl::before { content: ""; position: absolute; left: 9px; top: 12px; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
 .tl:has(+ .tl)::after { content: ""; position: absolute; left: 12.5px; top: 24px; bottom: -8px; width: 1px; background: var(--border); }
@@ -703,7 +711,7 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .welcome { display: flex; flex-direction: column; align-items: center; padding: 28px 16px 150px; min-height: 0; overflow: auto; }
 .wordmark { display: inline-flex; align-items: center; gap: 8px; font: 18px/1 var(--serif); letter-spacing: -.01em; color: var(--text); }
 .wordmark svg { width: 18px; height: 18px; color: var(--brand); }
-.hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--muted); font-size: 13px; text-align: center; }
+.hero { flex: 1; max-width: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--muted); font-size: 13px; text-align: center; }
 .robot { color: var(--brand); }
 .robot svg { display: block; width: 44px; height: 36px; shape-rendering: crispEdges; }
 .robot rect { fill: currentColor; }
@@ -1093,6 +1101,8 @@ body.github-window .editor { grid-column: 1 / -1; }
 #btnCheckUpdate .sub:empty { display: none; }
 
 /* ───── Chat attachments ───── */
+.edit-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 0 14px; font-size: 12px; color: var(--muted); }
+.edit-strip[hidden] { display: none; }
 .att-strip { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 10px 0; }
 .att { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; padding: 3px 4px 3px 3px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); font-size: 12px; }
 .att img { width: 36px; height: 36px; object-fit: cover; border-radius: 6px; flex-shrink: 0; }
@@ -1128,6 +1138,12 @@ body.github-window .editor { grid-column: 1 / -1; }
 .msg-media .media-tile video { display: block; max-width: 100%; max-height: 320px; }
 .msg-media .media-tile.audio { border: 0; background: transparent; width: min(100%, 360px); }
 .msg-media .media-tile audio { display: block; width: 100%; }
+.msg-media .media-file { position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; }
+.msg-media .media-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted); }
+.msg-media .media-file .btn { flex: none; }
+.msg-media .media-note { flex: none; font-size: 12.5px; color: var(--text); font-variant-numeric: tabular-nums; }
+.msg-media .media-note.bad { color: var(--danger); }
+.msg-media .media-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--brand); }
 
 /* ───── Chat graphs ───── */
 /* A ```chart / ```mermaid block in a finished reply (app.js upgradeGraphs): the graph, its tools, and the
@@ -1430,6 +1446,7 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-tb .gh-tb-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
 .gh-tb .gh-tb-k { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gh-tb .gh-tb-v { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-tb .gh-tb-v .sk-bar { margin: 3px 0; }
 .gh-tb .chev { color: var(--muted); font-size: 10px; }
 .gh-sync { width: 240px; }
 .gh-sync.busy > svg { animation: gh-rot 1s steps(24) infinite; color: var(--brand); }

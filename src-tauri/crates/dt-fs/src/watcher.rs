@@ -1614,6 +1614,7 @@ impl Core {
                 })
                 .collect();
             out["running"] = Value::Array(transcript::running_of(&main.transcript, &running, &vb.tools));
+            out["lastPrompt"] = transcript::last_prompt_of(&main.transcript);
             out
         }
         .boxed_local()
