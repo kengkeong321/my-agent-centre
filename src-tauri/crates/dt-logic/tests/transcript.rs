@@ -265,6 +265,34 @@ fn an_agent_a_queued_message_resumed_runs_while_it_writes_after_its_end() {
 }
 
 #[test]
+fn a_stopped_agent_ends_at_its_interrupt_marker_until_it_works_again() {
+    let ms = |t: &str, mut rec: Value| {
+        rec["timestamp"] = json!(format!("2026-10-02T10:{t}Z"));
+        rec
+    };
+    let marker = || user(json!([{ "type": "text", "text": "[Request interrupted by user]" }]), json!({}));
+    let start = [at(0, agent_call("c1")), at(1, launched("c1", "ag1"))];
+    let step = |id: &str| a(json!([tool_use(id, "Read", json!({}))]));
+    // The stop's notice is written just before the agent's own marker; some stops write no notice at all.
+    let notice = json!({ "type": "queue-operation", "operation": "enqueue", "content": over(&["ag1"]) });
+    for end in [Some(ms("01:20.366", notice)), None] {
+        let mut tools = Tools::default();
+        let mut main = fed(&start, &mut tools);
+        feed(&mut main, &jsonl(&end.into_iter().collect::<Vec<_>>()), &mut tools, &classify);
+        let mut steps = fed(&[at(2, step("s1")), ms("01:20.368", marker())], &mut tools);
+        assert!(running_of(&main, &[sub("ag1", "c1", &steps)], &tools).is_empty(), "stopped");
+        // A message queued for it: it writes again.
+        feed(&mut steps, &jsonl(&[at(90, step("s2"))]), &mut tools, &classify);
+        assert_eq!(ids(&running_of(&main, &[sub("ag1", "c1", &steps)], &tools)), vec!["ag1"], "works again");
+        feed(&mut steps, &jsonl(&[at(95, marker())]), &mut tools, &classify);
+        assert!(running_of(&main, &[sub("ag1", "c1", &steps)], &tools).is_empty(), "stopped again");
+        // Resumed by a call, before its first new step.
+        feed(&mut main, &jsonl(&[at(100, resumed("m1", "ag1"))]), &mut tools, &classify);
+        assert_eq!(ids(&running_of(&main, &[sub("ag1", "c1", &steps)], &tools)), vec!["ag1"], "resumed");
+    }
+}
+
+#[test]
 fn background_commands_and_workflows_run_too_and_one_notice_can_end_several() {
     let mut tools = Tools::default();
     let mut main = fed(

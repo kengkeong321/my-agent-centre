@@ -6,7 +6,7 @@
 //! marks its call done in place, a subagent's items hang under the call that started it), so here an
 //! item is an `Arc<Mutex<ItemData>>` held by both.
 use crate::classify::Classify;
-use crate::interpret::{clean_reply, cut, prompt_of, text_of, tool_results_of, view_of, PROSE_RESULTS};
+use crate::interpret::{clean_reply, cut, is_interrupted, prompt_of, text_of, tool_results_of, view_of, PROSE_RESULTS};
 use crate::js;
 use crate::jsregex::JsRegex;
 use crate::record_facts::{background_id_of, command_of, is_spawn_tool, re, stopped_task_id_of, task_notification_ids_of};
@@ -528,11 +528,21 @@ fn last_ts(items: &[Item]) -> f64 {
     items.iter().rev().filter_map(|it| lock(it).obj.get("ts").and_then(Value::as_f64)).next().unwrap_or(0.0)
 }
 
+/// Whether a file's newest item is the marker Claude writes when the user stops it.
+fn ends_interrupted(items: &[Item]) -> bool {
+    items.last().is_some_and(|it| {
+        let g = lock(it);
+        let is = |k: &str, f: &dyn Fn(&str) -> bool| g.obj.get(k).and_then(Value::as_str).is_some_and(f);
+        is("role", &|r| r == "user") && is("text", &|t| is_interrupted(js::trim(t)))
+    })
+}
+
 /// The background tasks with no end yet, oldest start first: { id, call, tool, type, desc, agent, ts, last,
 /// items }. call: the tool call whose row holds the steps (a resumed agent keeps its first one); last: its
 /// newest step, or its start; items: its newest steps (an agent only). Any file of the session may start
 /// a task or hear of its end. An agent that wrote steps after its end runs again: a message queued for it
-/// resumed it. No clock here: the page drops a task that has been quiet too long.
+/// resumed it. A stopped agent ends at its own interrupt marker, which is written just after the stop's
+/// notice and is no step. No clock here: the page drops a task that has been quiet too long.
 pub fn running_of(main: &Transcript, subs: &[Sub], tools: &Tools) -> Vec<Value> {
     let files: Vec<&Transcript> = std::iter::once(main).chain(subs.iter().map(|s| s.transcript)).collect();
     let mut tasks: js::OrderedMap<BgTask> = js::OrderedMap::new();
@@ -552,7 +562,9 @@ pub fn running_of(main: &Transcript, subs: &[Sub], tools: &Tools) -> Vec<Value> 
     for (id, b) in tasks.iter() {
         let sub = subs.iter().find(|s| s.id == id.as_str());
         let last = sub.map(|s| last_ts(&s.transcript.items)).unwrap_or(0.0);
-        if ends.get(id.as_str()).map(|end| b.start <= *end && last <= *end).unwrap_or(false) {
+        let stopped = sub.filter(|s| ends_interrupted(&s.transcript.items)).map(|_| last);
+        let end = ends.get(id.as_str()).copied().into_iter().chain(stopped).reduce(f64::max);
+        if end.is_some_and(|end| b.start <= end && last <= end) {
             continue;
         }
         let call = sub.and_then(|s| s.call.clone()).unwrap_or_else(|| b.call.clone());
