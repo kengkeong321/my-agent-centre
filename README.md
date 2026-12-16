@@ -66,13 +66,17 @@
 ## Download
 
 1. Download **[DevTool-Setup.exe](https://github.com/kengkeong321/my-agent-centre/releases/latest/download/DevTool-Setup.exe)** from the [latest release](https://github.com/kengkeong321/my-agent-centre/releases/latest).
-2. Run it and pick where to install.
-3. That's it. The app updates itself: new versions download in the background and install on the next restart.
+2. Run it, pick where to install, and tick **Visual Studio Code** if you want it too (off by default).
+   Setup then downloads and installs the tools the app works with: Claude Code, Codex, Git, Node.js, Python,
+   Java, Flutter, the Android SDK and scrcpy (about 3 GB). What the PC already has is left as it is.
+3. Open Dev Tool and sign in from **Get started**. The app updates itself: new versions download in the background and install on the next restart.
 
 > [!NOTE]
 > Windows SmartScreen may show **Windows protected your PC** for new releases. Choose **More info → Run anyway**.
 
-**You need** Windows, and Claude Code, OpenAI Codex or both (**Get started** installs them). VS Code is optional.
+**You need** Windows 10 (1809) or newer and an account for Claude Code (a paid plan or Console) or Codex (any
+ChatGPT plan). If a tool did not install, run the setup again: it installs only what is missing. The tools stay
+when you uninstall Dev Tool.
 
 ## Using it
 
@@ -148,7 +152,8 @@ Example: give your own agents a colour and badge, and pin two folders.
 
 The app stores no login and no API key, and collects no telemetry. Sign-in belongs to each command line
 (`claude auth login`, `codex login`). Installs never run an unsigned script: Claude Code, Codex and VS Code
-are checked against their publisher's signature before they run.
+are checked against their publisher's signature before they run, and the other tools the setup installs against
+their maker's signature or published checksum.
 
 <details>
 <summary>Every network call the app makes</summary>
@@ -164,6 +169,9 @@ are checked against their publisher's signature before they run.
 - The GitHub tab: the GitHub REST API (`api.github.com`, with the token Git Credential Manager already
   holds) and GitHub avatars (`avatars.githubusercontent.com`).
 - Git fetch, pull, push and clone, when you run them from the GitHub tab.
+- The setup only, for tools the PC does not have: `github.com` (Git, scrcpy), `nodejs.org`, `python.org`,
+  `aka.ms` / `download.visualstudio.microsoft.com` (Java), `storage.googleapis.com` (Flutter) and
+  `dl.google.com` (Android SDK). Updates never install tools.
 - Chats started in this app, through `claude.exe` and `codex app-server`, each with its own login, and the
   plan-usage meter in the title bar.
 

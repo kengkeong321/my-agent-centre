@@ -82,6 +82,10 @@ fn from_winget() -> Option<PathBuf> {
     best.map(|b| b.0)
 }
 
+pub fn find_scrcpy() -> Option<PathBuf> {
+    on_path("scrcpy").or_else(from_winget)
+}
+
 /// The scrcpy window title: the device name kept to plain characters.
 fn window_title(name: Option<&Value>, device_id: &str) -> String {
     let raw = if js::truthy(name) { js::string(name) } else { device_id.to_string() };
@@ -131,7 +135,7 @@ impl Mirror {
     }
 
     pub fn find(&self) -> Option<PathBuf> {
-        on_path("scrcpy").or_else(from_winget)
+        find_scrcpy()
     }
 
     pub fn running(&self) -> Value {

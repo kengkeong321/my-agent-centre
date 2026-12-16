@@ -17,6 +17,7 @@ dt-fs = { path = "crates/dt-fs" }
 dt-proc = { path = "crates/dt-proc" }
 dt-claude = { path = "crates/dt-claude" }
 dt-codex = { path = "crates/dt-codex" }
+dt-setup = { path = "crates/dt-setup" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["process", "io-util", "rt-multi-thread", "macros", "sync", "time", "fs", "net"] }
@@ -73,6 +74,7 @@ dt-fs.workspace = true
 dt-proc.workspace = true
 dt-claude.workspace = true
 dt-codex.workspace = true
+dt-setup.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

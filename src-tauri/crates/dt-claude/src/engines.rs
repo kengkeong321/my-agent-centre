@@ -20,7 +20,8 @@
 //! last one seen leaves a news entry { from, to, shown } the page pops up once, whoever updated the CLI
 //! (this app, the CLI's own updater, or a manual update). Release notes: engine_news.
 //!
-//! Events: 'changed' (the status), 'progress' ({ engine, text }), 'news' ({ claude?, codex? }).
+//! Events: 'changed' (the status), 'progress' ({ engine, text }), 'news' ({ claude?, codex? }), 'download'
+//! ({ text }, every tenth of a big download: the setup shows it, the page does not).
 use crate::claude::{cmp_version, resolve_claude, Runtime};
 use crate::engine_news::{self, Seen, Sources};
 use crate::vscode::{http_client, installer_signature};
@@ -836,11 +837,22 @@ impl Engines {
     }
 
     async fn download(&self, url: &str, to: &Path) -> Result<Vec<u8>, String> {
-        let r = self.inner.http.get(url).timeout(Duration::from_secs(600)).send().await.map_err(|e| format!("Download failed: {e}"))?;
+        // No limit on the whole: claude.exe is over 300 MB, more than 10 minutes on a slow line.
+        let idle = Duration::from_secs(60);
+        let stalled = |_| "The download stalled.".to_string();
+        let mut r = tokio::time::timeout(idle, self.inner.http.get(url).send()).await.map_err(stalled)?.map_err(|e| format!("Download failed: {e}"))?;
         if !r.status().is_success() {
             return Err(format!("Download failed: HTTP {} for {url}", r.status().as_u16()));
         }
-        let bytes = r.bytes().await.map_err(|e| format!("Download failed: {e}"))?.to_vec();
+        let total = r.content_length().unwrap_or(0) as usize;
+        let (mut bytes, mut tenths) = (Vec::new(), 0);
+        while let Some(chunk) = tokio::time::timeout(idle, r.chunk()).await.map_err(stalled)?.map_err(|e| format!("Download failed: {e}"))? {
+            bytes.extend_from_slice(&chunk);
+            if total > 10_000_000 && bytes.len() * 10 / total > tenths {
+                tenths = bytes.len() * 10 / total;
+                self.inner.emitter.emit("download", json!({ "text": format!("{}% of {} MB", tenths * 10, total / 1_000_000) }));
+            }
+        }
         std::fs::write(to, &bytes).map_err(|e| format!("Could not save the download: {e}"))?;
         Ok(bytes)
     }

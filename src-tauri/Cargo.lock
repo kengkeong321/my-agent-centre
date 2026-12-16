@@ -822,6 +822,7 @@ dependencies = [
  "dt-git",
  "dt-logic",
  "dt-proc",
+ "dt-setup",
  "serde",
  "serde_json",
  "tauri",
@@ -1063,6 +1064,26 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows",
+]
+
+[[package]]
+name = "dt-setup"
+version = "3.0.0"
+dependencies = [
+ "dt-claude",
+ "dt-core",
+ "dt-proc",
+ "futures-util",
+ "rand 0.9.5",
+ "regex",
+ "reqwest 0.12.28",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "windows",
+ "windows-registry",
 ]
 
 [[package]]

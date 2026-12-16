@@ -37,6 +37,14 @@ fn main() {
             }
         }
     }
+    // DevTool-Setup.exe runs this after copying the app, to install the tools (installer/tools.nsh). It opens
+    // no window and must not reach the single-instance check below.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--setup-tools") {
+        std::process::exit(dt_setup::run(args.iter().any(|a| a == "--vscode")));
+    }
+    // Opened from the setup's last page, the app has the PATH from before the tools were installed.
+    dt_setup::env::refresh();
     tauri::Builder::default()
         // A second launch brings the main window up (or opens one when only Agents / GitHub is open);
         // the pinned GitHub button's launch (--github) brings up the GitHub window.
