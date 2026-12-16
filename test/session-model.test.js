@@ -89,6 +89,18 @@ test('display: a needs-you agent stays needs-you while quiet, until staleMinutes
   assert.deepEqual(SM.display(ctx(), session({}, a), a), { state: 'needs-you', detail: 'AskUserQuestion' });
 });
 
+test('display: a question answered here is not needs-you while the command before it still runs', () => {
+  const a = agent({ state: 'needs-you', detail: 'AskUserQuestion', ts: T - 40 * SEC });
+  const answered = new Map([['s1', T - 30 * SEC]]);
+  assert.equal(SM.display(ctx({ answered, isBusy: () => true }), session({}, a), a).state, 'thinking');
+  assert.equal(SM.display(ctx({ answered, isBusy: () => false }), session({}, a), a).state, 'waiting');
+  // A newer question, or a second one still held, needs the user again.
+  const next = agent({ state: 'needs-you', ts: T - 5 * SEC });
+  assert.equal(SM.display(ctx({ answered, isBusy: () => true }), session({}, next), next).state, 'needs-you');
+  const asks = asksOf({ sessionId: 's1', tool: 'AskUserQuestion' });
+  assert.equal(SM.display(ctx({ answered, asks, isBusy: () => true }), session({}, a), a).state, 'needs-you');
+});
+
 test('display: needs-you fallback — unanswered past staleMinutes with nothing held, it falls asleep', () => {
   const a = agent({ state: 'needs-you', ts: T - 30 * MIN - 1 });
   assert.deepEqual(SM.display(ctx(), session({}, a), a), { state: 'waiting', detail: 'Asleep — the question was not answered here' });

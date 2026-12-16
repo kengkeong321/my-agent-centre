@@ -283,9 +283,8 @@ pub fn classify(procs: &[Value], configs: &[McpConfig], self_pid: i64) -> Value 
 const PS_ROW: &str = "[pscustomobject]@{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; name = $_.Name; created = ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds(); cmd = $_.CommandLine; mem = [double]$_.WorkingSetSize }";
 
 /// execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]) with a timeout and an
-/// output cap; the error messages follow Node's.
+/// output cap. The errors are shown to the user, so they say what went wrong and never repeat the script.
 pub(crate) async fn run_ps(script: &str, max_buffer: usize) -> Result<String, String> {
-    let shown = format!("powershell.exe -NoProfile -NonInteractive -Command {script}");
     let mut child = dt_core::proc::command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .stdin(std::process::Stdio::null())
@@ -326,7 +325,7 @@ pub(crate) async fn run_ps(script: &str, max_buffer: usize) -> Result<String, St
         Ok(r) => r,
         Err(_) => {
             let _ = child.start_kill();
-            return Err(format!("Command failed: {shown}\ntimed out after {} ms", PS_TIMEOUT.as_millis()));
+            return Err(format!("Windows did not answer within {} seconds. The PC may be busy; try again in a moment.", PS_TIMEOUT.as_secs()));
         }
     };
     if !fits {
@@ -335,7 +334,9 @@ pub(crate) async fn run_ps(script: &str, max_buffer: usize) -> Result<String, St
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err(format!("Command failed: {shown}\n{}", String::from_utf8_lossy(&e)));
+        let e = String::from_utf8_lossy(&e);
+        let why = e.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no reason given");
+        return Err(format!("PowerShell failed: {why}"));
     }
     Ok(String::from_utf8_lossy(&o).into_owned())
 }

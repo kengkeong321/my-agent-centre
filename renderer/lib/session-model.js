@@ -5,7 +5,7 @@
 // <script> that sets window.SessionModel) and the tests (require, module.exports). It never touches
 // the DOM, window.stage, localStorage or app.js state; app.js keeps thin adapters with the old names.
 //
-// ctx, where a function takes one: { cfg, asks, marks, now, isBusy }
+// ctx, where a function takes one: { cfg, asks, answered, marks, now, isBusy }
 //   cfg   — config.json as the page has it (cfg.ui, cfg.states)
 //   asks  — the prompts this app holds: a Map reqId -> ask (C.asks) or an array of asks; chat prompts
 //           and bridged ones (p.bridge) count alike
@@ -104,6 +104,13 @@
     // terminal — is "needs you" however quiet the transcript is.
     const held = heldFor(ctx.asks, s.sessionId, a.id);
     if (held) return { state: 'needs-you', detail: `${held.tool} — answer in the chat panel` };
+    // A question answered here while the command before it still runs: the transcript shows it unanswered
+    // until that command ends, but nothing is left for the user to do.
+    if (a.state === 'needs-you' && a.id === 'main' && ctx.answered && ctx.answered.get(s.sessionId) >= a.ts) {
+      return ctx.isBusy && ctx.isBusy(s.sessionId)
+        ? { state: 'thinking', detail: 'Answered — waiting for the command before it' }
+        : { state: 'waiting', detail: 'Quiet — no new activity' };
+    }
     const ui = ctx.cfg.ui;
     const quiet = ctx.now - a.ts;
     const staleMs = (ui.staleMinutes || 30) * 60000;

@@ -152,6 +152,16 @@ pub fn codex_account(auth_json: &str) -> Option<Value> {
     (email.is_some() || plan.is_some()).then(|| json!({ "email": email, "plan": plan }))
 }
 
+/// What to show for a sign-in check. `answer`: what the CLI said, kept in `last`. None is no answer (the check
+/// ran out of time on a busy PC, or could not start), which says nothing about the sign-in: the last answer
+/// stands, or before the first one, whether the CLI's own sign-in file is there.
+fn signed_or_last(answer: Option<(bool, Value)>, last: &mut Option<(bool, Value)>, has_file: impl FnOnce() -> bool) -> (bool, Value) {
+    if answer.is_some() {
+        *last = answer;
+    }
+    last.clone().unwrap_or_else(|| (has_file(), Value::Null))
+}
+
 fn codex_home() -> PathBuf {
     std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| dirs::home().join(".codex"))
 }
@@ -248,6 +258,8 @@ struct State {
     latest: [Option<String>; 2],
     latest_at: [u64; 2],
     errors: [Option<String>; 2],
+    /// Each CLI's last answer to the sign-in check (signed in, account); None until it answers once.
+    signed: [Option<(bool, Value)>; 2],
     on: [bool; 2],
     /// engines.json; None until load() (the tests keep it in memory).
     file: Option<PathBuf>,
@@ -275,6 +287,7 @@ impl Default for State {
             latest: [None, None],
             latest_at: [0, 0],
             errors: [None, None],
+            signed: [None, None],
             on: [true, true],
             file: None,
             dir: None,
@@ -460,17 +473,22 @@ impl Engines {
                 rt.version = parse_version(&t).unwrap_or_default();
             }
         }
-        let (signed, account) = match engine {
-            "claude" => match run(&rt.path, &["auth", "status"], PROBE_MS).await {
-                Some((ok, text)) => claude_account(&text).unwrap_or((ok, Value::Null)),
-                None => (false, Value::Null),
-            },
+        let (answer, sign_file) = match engine {
+            "claude" => {
+                let r = run(&rt.path, &["auth", "status"], PROBE_MS).await;
+                (r.map(|(ok, text)| claude_account(&text).unwrap_or((ok, Value::Null))), dirs::claude_dir().join(".credentials.json"))
+            }
             _ => {
-                let ok = run(&rt.path, &["login", "status"], PROBE_MS).await.is_some_and(|(ok, _)| ok);
-                let acct = if ok { std::fs::read_to_string(codex_home().join("auth.json")).ok().and_then(|t| codex_account(&t)) } else { None };
-                (ok, acct.unwrap_or(Value::Null))
+                let file = codex_home().join("auth.json");
+                let r = run(&rt.path, &["login", "status"], PROBE_MS).await;
+                let answer = r.map(|(ok, _)| {
+                    let acct = if ok { std::fs::read_to_string(&file).ok().and_then(|t| codex_account(&t)) } else { None };
+                    (ok, acct.unwrap_or(Value::Null))
+                });
+                (answer, file)
             }
         };
+        let (signed, account) = signed_or_last(answer, &mut self.inner.st.lock().unwrap().signed[i], || sign_file.is_file());
         // The extension's copy is updated by VS Code (the Updates window's extension card), not here.
         let can_update = rt.from != "VS Code extension";
         let available = can_update && latest.as_deref().is_some_and(|l| !rt.version.is_empty() && cmp_version(l, &rt.version) > 0);
@@ -975,7 +993,11 @@ impl Engines {
             None => Err("Sign out did not finish in 20 seconds.".to_string()),
         };
         if let Some(i) = idx(engine) {
-            self.inner.st.lock().unwrap().errors[i] = res.clone().err();
+            let mut st = self.inner.st.lock().unwrap();
+            st.errors[i] = res.clone().err();
+            if res.is_ok() {
+                st.signed[i] = Some((false, Value::Null)); // signed out, even if the next check gets no answer
+            }
         }
         let s = self.status(false).await;
         match res {
@@ -1015,6 +1037,28 @@ mod tests {
         assert_eq!(plain_line("Downloading 10%\rDownloading 55%\r"), "Downloading 55%");
         assert_eq!(plain_line("   "), "");
         assert_eq!(last_lines("a\n\nb\nc\nd\ne\n"), "b\nc\nd\ne");
+    }
+
+    #[test]
+    fn a_sign_in_check_with_no_answer_keeps_the_last_one() {
+        let acct = json!({ "email": "a@b.c", "plan": "Max" });
+        let mut last = None;
+        assert_eq!(signed_or_last(None, &mut last, || true), (true, Value::Null), "no answer yet: the sign-in file decides");
+        assert_eq!(signed_or_last(None, &mut last, || false), (false, Value::Null));
+        assert_eq!(last, None, "a guess is not kept as an answer");
+        assert_eq!(signed_or_last(Some((true, acct.clone())), &mut last, || false), (true, acct.clone()));
+        assert_eq!(signed_or_last(None, &mut last, || false), (true, acct), "timed out: still signed in");
+        assert_eq!(signed_or_last(Some((false, Value::Null)), &mut last, || true), (false, Value::Null), "a real sign-out shows");
+        assert_eq!(signed_or_last(None, &mut last, || true), (false, Value::Null));
+    }
+
+    #[tokio::test]
+    async fn a_claude_that_does_not_answer_still_shows_signed_in() {
+        let e = Engines::new(dt_core::Recorder::new());
+        let silent = || Some(Runtime { path: PathBuf::from(r"C:\no\such\claude.exe"), version: "2.1.0".into(), from: "Claude CLI".into() });
+        e.inner.st.lock().unwrap().signed[0] = Some((true, json!({ "email": "a@b.c", "plan": "Max" })));
+        let v = e.one("claude", silent(), None).await;
+        assert_eq!((v["signedIn"].clone(), v["account"]["email"].clone()), (json!(true), json!("a@b.c")));
     }
 
     #[tokio::test]

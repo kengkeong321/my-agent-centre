@@ -77,6 +77,7 @@ fn catalog_key(rt: &Runtime, cwd: &str) -> String {
 // Every live chat is one claude.exe with its own MCP servers (and so its own database connections).
 // config.json "chats": idleCloseMinutes = an idle chat's process is closed after this (the chat resumes
 // on its next message), maxLive = most chat processes at once; opening one more closes the oldest idle.
+// A chat whose background tasks still run is not idle for this: they report back only to a live process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChatsConfig {
     pub idle_close_ms: u64,
@@ -357,6 +358,13 @@ fn js_to_string(v: Option<&Value>) -> String {
 // ─────────────────────────────────────────────────────────
 
 // ───── Chats ────────────────────────────────────────────────────
+const QUESTION_TOOL: &str = "AskUserQuestion";
+
+/// The content blocks of an SDK user / assistant message.
+fn content_blocks(m: &Value) -> impl Iterator<Item = &Value> {
+    m["message"]["content"].as_array().into_iter().flatten()
+}
+
 pub type ConfigFn = Arc<dyn Fn() -> Value + Send + Sync>;
 pub type Resolver = Arc<dyn Fn() -> Option<Runtime> + Send + Sync>;
 
@@ -386,6 +394,25 @@ struct ChatState {
     dropped: Vec<Steer>,
     /// Gives up on unread steers a while after a turn ended without them (see STEER_WAIT_MS).
     steer_timer: Option<AbortHandle>,
+    /// Background tasks (commands, agents, monitors) still running, by the CLI's own list. The chat is not
+    /// busy for them, but its process must stay open: closed, it never hears that they finished.
+    tasks: usize,
+}
+
+impl ChatState {
+    /// In a turn, or waiting for a background task to report back.
+    fn working(&self) -> bool {
+        self.busy || self.tasks > 0
+    }
+}
+
+/// One of Claude's questions, by its tool_use id. The CLI asks for an answer only once the tool calls before
+/// it have finished, which can be long after the question is written, so its card is shown from the message.
+enum Question {
+    /// The card is up and the CLI has not asked yet; the answer waits in the channel until it does.
+    Early { req_id: String, answer: tokio::sync::oneshot::Receiver<Value> },
+    /// The CLI has asked: its message, read later, must not raise a second card.
+    Asked,
 }
 
 pub(crate) struct Chat {
@@ -393,6 +420,7 @@ pub(crate) struct Chat {
     input: Arc<Input>,
     q: OnceLock<Arc<Query>>,
     s: Mutex<ChatState>,
+    questions: Mutex<HashMap<String, Question>>,
 }
 
 impl Chat {
@@ -700,20 +728,20 @@ impl Chats {
         self.inner.drop_spare();
     }
 
-    /// A chat of this module is in a turn (headless asks included).
+    /// A chat of this module is in a turn (headless asks included) or has a background task running.
     pub fn any_busy(&self) -> bool {
-        lock(&self.inner.st).chats.iter().any(|c| c.st().busy)
+        lock(&self.inner.st).chats.iter().any(|c| c.st().working())
     }
 
     /// Claude Code update: on = every idle chat process closes the way the idle timeout closes it (its next
     /// message resumes the session on the new claude.exe), probes and the prewarmed process close, and no
-    /// new process starts until off. Busy chats are left running.
+    /// new process starts until off. Chats that work (a turn or a background task) are left running.
     pub fn pause_for_update(&self, on: bool) {
         self.inner.paused.store(on, Ordering::SeqCst);
         if !on {
             return;
         }
-        let idle: Vec<String> = lock(&self.inner.st).chats.iter().filter(|c| !c.st().busy).map(|c| c.id.clone()).collect();
+        let idle: Vec<String> = lock(&self.inner.st).chats.iter().filter(|c| !c.st().working()).map(|c| c.id.clone()).collect();
         for id in idle {
             self.inner.close(&id, false, Some("idle"));
         }
@@ -1177,18 +1205,32 @@ impl Inner {
         Ok(json!({ "ok": true, "chatId": chat.id, "runtime": rt.to_json(), "prewarmed": claimed }))
     }
 
-    /// Room for one more chat process under chats.maxLive: closes the least recently used idle chats.
+    /// Room for one more chat process under chats.maxLive: closes the least recently used idle chats. One
+    /// with a background task is closed only when the others are not enough, as a task that never ends
+    /// (a dev server) would otherwise keep new chats out for good.
     fn make_room(&self) -> Value {
         let max_live = chats_config(&(self.get_config)()).max_live;
-        let live: Vec<LiveChat> = lock(&self.st)
-            .chats
-            .iter()
-            .filter_map(|c| {
-                let s = c.st();
-                (!s.closed).then(|| LiveChat { id: c.id.clone(), busy: s.busy, last_used: s.last_used })
-            })
-            .collect();
-        let Some(ids) = pick_evictions(&live, max_live) else {
+        let live = |keep_tasks: bool| -> Vec<LiveChat> {
+            lock(&self.st)
+                .chats
+                .iter()
+                .filter_map(|c| {
+                    let s = c.st();
+                    let busy = if keep_tasks { s.working() } else { s.busy };
+                    (!s.closed).then(|| LiveChat { id: c.id.clone(), busy, last_used: s.last_used })
+                })
+                .collect()
+        };
+        let mut ids = pick_evictions(&live(true), max_live);
+        if ids.is_none() {
+            // Every idle chat without a task goes first, then those with one.
+            let (plain, all) = (live(true), live(false));
+            let first: Vec<String> = plain.iter().filter(|c| !c.busy).map(|c| c.id.clone()).collect();
+            let rest: Vec<LiveChat> = all.into_iter().filter(|c| !first.contains(&c.id)).collect();
+            ids = pick_evictions(&rest, max_live).map(|more| first.into_iter().chain(more).collect());
+        }
+        let Some(ids) = ids else {
+            let live = live(false);
             return json!({ "ok": false, "error": format!("{} chats are working right now, the most this app runs at once (chats.maxLive in config.json). Stop one or wait for one to finish.", live.len()) });
         };
         for id in ids {
@@ -1399,7 +1441,9 @@ impl Inner {
                 steers: vec![],
                 dropped: vec![],
                 steer_timer: None,
+                tasks: 0,
             }),
+            questions: Mutex::new(HashMap::new()),
         });
         let weak_chat = Arc::downgrade(&chat);
         let weak_me = Arc::downgrade(self);
@@ -1662,6 +1706,10 @@ impl Inner {
                 } else {
                     tokio::spawn(async move { me.chat_commands(&c, cmds).await });
                 }
+            } else if ty == "system" && subtype == "background_tasks_changed" {
+                self.on_tasks(&chat, m.get("tasks").and_then(Value::as_array).map_or(0, Vec::len));
+                let (id, sid) = ids(&chat);
+                self.out(&chat, json!({ "type": "activity", "chatId": id, "sessionId": sid }));
             } else if ty == "rate_limit_event" {
                 // Plan usage moved (usage.rs re-reads /usage for the title-bar meter).
                 self.emitter.emit("rate-limit", m.get("rate_limit_info").cloned().unwrap_or(Value::Null));
@@ -1671,6 +1719,7 @@ impl Inner {
                 self.on_replay(&chat, &m);
             } else if ty == "result" {
                 self.end_stream(&chat);
+                self.drop_early_questions(&chat);
                 let is_error = m.get("is_error").is_some_and(truthy);
                 // A turn the user stopped (Stop, Esc, a mid-turn prompt) ends "aborted_streaming" / "aborted_tools":
                 // the user's own action, not a failure, so no error banner.
@@ -1713,7 +1762,11 @@ impl Inner {
                 let mid = m.get("message").and_then(|x| x.get("id")).filter(|v| truthy(v)).cloned().unwrap_or(Value::Null);
                 self.out(&chat, json!({ "type": "assistant", "chatId": id, "sessionId": sid, "messageId": mid }));
                 self.out(&chat, json!({ "type": "activity", "chatId": id, "sessionId": sid }));
+                self.show_questions(&chat, &m);
             } else {
+                if ty == "user" {
+                    self.settle_questions(&chat, &m);
+                }
                 let (id, sid) = ids(&chat);
                 self.out(&chat, json!({ "type": "activity", "chatId": id, "sessionId": sid }));
             }
@@ -1793,11 +1846,22 @@ impl Inner {
             cs.session_id.clone()
         };
         self.emit(json!({ "type": if busy { "busy" } else { "idle" }, "chatId": chat.id, "sessionId": sid }));
+        self.idle_timer(chat);
+    }
+
+    /// The CLI's list of running background tasks changed (it always sends the whole list).
+    fn on_tasks(self: &Arc<Self>, chat: &Arc<Chat>, n: usize) {
+        chat.st().tasks = n;
+        self.idle_timer(chat);
+    }
+
+    /// Starts the idle timeout over, or stops it while the chat works (see ChatState::working).
+    fn idle_timer(self: &Arc<Self>, chat: &Arc<Chat>) {
         let mut cs = chat.st();
         if let Some(t) = cs.timer.take() {
             t.abort();
         }
-        if !busy {
+        if !cs.working() && !cs.closed && !cs.spare {
             let ms = chats_config(&(self.get_config)()).idle_close_ms;
             let (me, id) = (self.clone(), chat.id.clone());
             cs.timer = Some(
@@ -2010,6 +2074,26 @@ impl Inner {
             }
             return async move { Ok(json!({ "behavior": "allow", "updatedInput": input })) }.boxed();
         }
+        // A question whose card is already up (show_questions): its answer is this request's answer.
+        if tool == QUESTION_TOOL {
+            if let Some(id) = ctx.tool_use_id.as_ref().and_then(Value::as_str) {
+                let early = lock(&chat.questions).insert(id.to_string(), Question::Asked);
+                if let Some(Question::Early { req_id, answer }) = early {
+                    let wait = self.answer(req_id, answer, ctx.signal.clone());
+                    return async move {
+                        let mut r = wait.await?;
+                        // The answers go on the input the CLI asked with (a hook may have changed it).
+                        if let Some(answers) = r["updatedInput"].get("answers").cloned() {
+                            let mut o = input.as_object().cloned().unwrap_or_default();
+                            o.insert("answers".into(), answers);
+                            r["updatedInput"] = Value::Object(o);
+                        }
+                        Ok(r)
+                    }
+                    .boxed();
+                }
+            }
+        }
         let (tx, rx) = tokio::sync::oneshot::channel::<Value>();
         let text = |v: &Option<Value>| v.as_ref().filter(|x| truthy(x)).map(|x| js_str(Some(x)));
         let description = text(&ctx.description).or_else(|| text(&ctx.decision_reason));
@@ -2027,8 +2111,12 @@ impl Inner {
             release: None,
             meta: self.helper_meta(&chat.id),
         });
+        self.answer(req_id, rx, ctx.signal.clone())
+    }
+
+    /// A held card's answer; a request the CLI cancels is denied, which takes the card away.
+    fn answer(&self, req_id: String, rx: tokio::sync::oneshot::Receiver<Value>, signal: tokio_util::sync::CancellationToken) -> BoxFuture<'static, Result<Value, String>> {
         let approvals = self.approvals.clone();
-        let signal = ctx.signal.clone();
         async move {
             tokio::pin!(rx);
             let r = tokio::select! {
@@ -2046,6 +2134,64 @@ impl Inner {
         }
         .boxed()
     }
+
+    // ───── Questions shown early ────────────────────────────────────────────────────
+    /// Shows the card of every question in a main-thread message the CLI has not asked about yet.
+    fn show_questions(&self, chat: &Chat, m: &Value) {
+        for b in content_blocks(m).filter(|b| b["type"] == "tool_use" && b["name"] == QUESTION_TOOL) {
+            let Some(id) = b["id"].as_str().filter(|i| !i.is_empty()) else { continue };
+            if !b["input"]["questions"].as_array().is_some_and(|q| !q.is_empty()) || chat.closed() {
+                continue;
+            }
+            let sid = chat.st().session_id.clone();
+            // Locked until the card is registered, so a request arriving now waits and finds it.
+            let mut questions = lock(&chat.questions);
+            if questions.contains_key(id) {
+                continue;
+            }
+            let (tx, answer) = tokio::sync::oneshot::channel::<Value>();
+            let req_id = self.approvals.hold(HoldReq {
+                chat_id: Some(chat.id.clone()),
+                session_id: sid,
+                tool: QUESTION_TOOL.into(),
+                input: b["input"].clone(),
+                resolve: Some(Box::new(move |v| {
+                    let _ = tx.send(v);
+                })),
+                meta: self.helper_meta(&chat.id),
+                ..Default::default()
+            });
+            questions.insert(id.to_string(), Question::Early { req_id, answer });
+        }
+    }
+
+    /// Questions with a result are over. One the CLI never asked about (refused by a rule or a hook, or
+    /// skipped after a failed call) still has its card up: it goes.
+    fn settle_questions(&self, chat: &Chat, m: &Value) {
+        for b in content_blocks(m).filter(|b| b["type"] == "tool_result") {
+            let q = b["tool_use_id"].as_str().and_then(|id| lock(&chat.questions).remove(id));
+            if let Some(Question::Early { req_id, .. }) = q {
+                self.approvals.cancel(&req_id);
+            }
+        }
+    }
+
+    /// The turn ended: a question it never got to asking about will not be asked any more. Asked ones stay
+    /// listed, as the next turn's request can be ahead of its message.
+    fn drop_early_questions(&self, chat: &Chat) {
+        let mut gone = vec![];
+        lock(&chat.questions).retain(|_, q| match q {
+            Question::Early { req_id, .. } => {
+                gone.push(req_id.clone());
+                false
+            }
+            Question::Asked => true,
+        });
+        for id in gone {
+            self.approvals.cancel(&id);
+        }
+    }
+    // ─────────────────────────────────────────────────────────
 
     fn state(&self) -> Value {
         let chats = lock(&self.st).chats.clone();

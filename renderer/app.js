@@ -176,7 +176,7 @@
   // old names gather this page's state into its inputs. sm(now) is that input: config, the held asks,
   // the inactive marks (read from storage only when a rule needs them), the time and which chats are mid-turn.
   const chatBusy = (sessionId) => { for (const c of C.chats.values()) if (c.busy && c.sessionId === sessionId) return true; return false; };
-  const sm = (now) => ({ cfg: S.cfg, asks: C.asks, get marks() { return store.get('inactiveSessions', {}); }, now, isBusy: chatBusy });
+  const sm = (now) => ({ cfg: S.cfg, asks: C.asks, answered: C.answered, get marks() { return store.get('inactiveSessions', {}); }, now, isBusy: chatBusy });
   const isActiveState = (name) => SessionModel.isActiveState(S.cfg, name);
   const agentInfo = (type) => (S.cfg.agents || {})[type] || {};
   const bodyColor = (type) => agentInfo(type).color || hashColor(type || 'agent');
@@ -647,7 +647,6 @@
     renderEditor();
     ghSync();
     flutterSync();
-    browserSync();
   }
 
   // The bottom panel's tab strip: one tab per open view, as in VS Code's panel. A tab's × closes that
@@ -2459,7 +2458,7 @@
   // being started; selectWhenSeen: session to select once the watcher reports it; pendingMode:
   // { key, mode } picked on a target that has no live chat yet, so the next render keeps it.
   const C = {
-    runtime: null, runtimeAt: 0, lists: new Map(), chats: new Map(), asks: new Map(), drafts: new Map(), files: new Map(), queued: [],
+    runtime: null, runtimeAt: 0, lists: new Map(), chats: new Map(), asks: new Map(), answered: new Map(), drafts: new Map(), files: new Map(), queued: [],
     edits: new Map(), // chat key -> { uuid, prev: { text, files } }: the sent message being edited, and the draft it set aside
     newFor: null, newView: null, selectWhenSeen: null, slash: null, ui: null, pendingMode: null,
     // starting: id -> { id, chatId, cwd, engine, label, shown: [text], sessionId, sending, ended, view } for a new
@@ -4747,7 +4746,9 @@
   const askMine = (p) => { const s = sessionOf(p.sessionId); const project = askProject(p); return !project || inProject(s && s.project ? s : { project }); };
 
   function onPermissionDone({ reqId }) {
+    const p = C.asks.get(reqId);
     if (!C.asks.delete(reqId)) return;
+    if (p.tool === 'AskUserQuestion' && p.sessionId) C.answered.set(p.sessionId, Date.now());
     if (![...C.asks.values()].some(askMine)) window.stage.attention(false);
     renderAsks(chatTarget());
     updateComposer();
@@ -8462,7 +8463,6 @@
     makeResizer($('#resizerSide'), '--side-w', 'sideW', (ev) => ev.clientX - $('#actbar').offsetWidth, () => 180, () => window.innerWidth * 0.45);
     // The bottom panel sits on the window's bottom edge, so its height is the distance up to the pointer.
     makeResizer($('#resizerDock'), '--dock-h', 'dockH', (ev) => window.innerHeight - ev.clientY, () => 120, () => window.innerHeight * 0.7);
-    wireBrowser();
   }
 
   // Drag handle for one panel edge: the size lives in a CSS variable and is remembered per edge.
@@ -8496,140 +8496,6 @@
       handle.addEventListener('pointermove', move);
       handle.addEventListener('pointerup', up);
     });
-  }
-  // ─────────────────────────────────────────────────────────
-
-  // ───── Browser pane ────────────────────────────────────────────────────
-  // A website beside the chat: the title row's globe opens it, the bar has back, forward, reload and the
-  // address. The site is a window of its own (src-tauri/src/browser.rs) that the page lays over #browserView
-  // in physical pixels; it sits above the page, so it is hidden whenever the pane is off screen or a menu or
-  // dialog would fall under it. Open/closed and the address are kept per folder (BrowserUrl.storeKey).
-  const BR = { key: null, open: false, url: '', made: false, sig: '', loading: false, checked: false };
-  const brStoreKey = () => BrowserUrl.storeKey(S.project ? normPath(S.project) : null);
-  const brSave = () => { if (BR.key) store.set(BR.key, { open: BR.open, url: BR.url }); };
-
-  function brPaintUrl() {
-    const i = $('#browserUrl');
-    if (document.activeElement !== i && i.value !== BR.url) i.value = BR.url;
-    i.removeAttribute('aria-invalid');
-  }
-
-  // The folder's saved pane, read when the window changes folder. A pane already made loads its address.
-  function brLoad() {
-    const k = brStoreKey();
-    if (BR.key === k) return;
-    BR.key = k;
-    const v = store.get(k, null) || {};
-    const before = BR.url;
-    BR.open = !!v.open;
-    BR.url = typeof v.url === 'string' ? v.url : '';
-    if (BR.made && BR.url && BR.url !== before) window.stage.browser.go(BR.url);
-    brPaintUrl();
-  }
-
-  // A menu or dialog over the pane would sit under the site's window.
-  function brCovered(r) {
-    if (document.querySelector('[aria-modal="true"]')) return true;
-    for (const m of document.querySelectorAll('.menu')) {
-      const b = m.getBoundingClientRect();
-      if (b.width && b.height && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top) return true;
-    }
-    return false;
-  }
-
-  function browserSync() {
-    if (!K.persistsShell || !S.ui) return;
-    brLoad();
-    const on = BR.open && editorTab() === 'chat';
-    const pane = $('#browserPane');
-    if (pane.hidden !== !on) { pane.hidden = !on; $('#resizerBrowser').hidden = !on; }
-    const btn = $('#btnBrowser');
-    if (btn.classList.contains('on') !== BR.open) {
-      toggle(btn, 'on', BR.open);
-      btn.setAttribute('aria-pressed', String(BR.open));
-      btn.title = BR.open ? 'Hide the browser' : 'Show the browser';
-    }
-    const view = $('#browserView');
-    toggle(view, 'empty', !BR.url);
-    toggle($('#browserBar'), 'loading', on && BR.loading);
-    for (const id of ['#btnBrBack', '#btnBrForward', '#btnBrReload']) $(id).disabled = !BR.url;
-    let want = null;
-    if (on && BR.url && !document.hidden) {
-      const r = view.getBoundingClientRect();
-      if (r.width >= 1 && r.height >= 1 && !brCovered(r)) {
-        const d = window.devicePixelRatio || 1;
-        want = { x: Math.round(r.left * d), y: Math.round(r.top * d), w: Math.round(r.width * d), h: Math.round(r.height * d) };
-      }
-    }
-    const sig = want ? `${want.x},${want.y},${want.w},${want.h}` : '';
-    if (sig === BR.sig) return;
-    BR.sig = sig;
-    if (!want) { if (BR.made) window.stage.browser.hide(); return; }
-    window.stage.browser.show({ url: BR.url, ...want }).then(async (res) => {
-      if (!res || !res.ok) { BR.sig = ''; return; }
-      BR.made = true;
-      // A pane left from before this page loaded (a reload) still shows its old site.
-      if (!BR.checked) {
-        BR.checked = true;
-        const st = await window.stage.browser.state();
-        if (st && st.url && st.url !== BR.url) window.stage.browser.go(BR.url);
-      }
-    });
-  }
-  // Layout moves the pane without a renderShell (side panel drag, banners, zoom): re-placed on the next frame.
-  let brRaf = 0;
-  const brSchedule = () => { if (!brRaf) brRaf = requestAnimationFrame(() => { brRaf = 0; browserSync(); }); };
-
-  function brSetOpen(open) {
-    brLoad();
-    BR.open = open;
-    brSave();
-    browserSync();
-    if (open && !BR.url) $('#browserUrl').focus();
-  }
-
-  function brGo(text) {
-    const url = BrowserUrl.normalize(text);
-    const i = $('#browserUrl');
-    if (!url) { i.setAttribute('aria-invalid', 'true'); i.title = 'Enter an http or https address'; return; }
-    i.removeAttribute('aria-invalid');
-    i.title = '';
-    BR.url = url;
-    i.value = url;
-    brSave();
-    if (BR.made) window.stage.browser.go(url);
-    BR.sig = ''; // shown again even where nothing moved
-    browserSync();
-  }
-
-  function wireBrowser() {
-    if (!K.persistsShell) return;
-    $('#btnBrowser').addEventListener('click', () => brSetOpen(!BR.open));
-    $('#btnBrClose').addEventListener('click', () => brSetOpen(false));
-    $('#btnBrBack').addEventListener('click', () => window.stage.browser.history('back'));
-    $('#btnBrForward').addEventListener('click', () => window.stage.browser.history('forward'));
-    $('#btnBrReload').addEventListener('click', () => window.stage.browser.history('reload'));
-    const i = $('#browserUrl');
-    $('#browserBar').addEventListener('submit', (e) => { e.preventDefault(); brGo(i.value); i.blur(); });
-    i.addEventListener('focus', () => i.select());
-    i.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); i.value = BR.url; i.removeAttribute('aria-invalid'); i.blur(); } });
-    i.addEventListener('input', () => i.removeAttribute('aria-invalid'));
-    // Links clicked in the site, redirects and back/forward: the address bar follows.
-    window.stage.browser.onNav(({ url, loading }) => {
-      BR.loading = !!loading;
-      if (url && url !== BR.url) { BR.url = url; brSave(); }
-      brPaintUrl();
-      browserSync();
-    });
-    // The pane's width is the distance from the pointer to the window's right edge.
-    makeResizer($('#resizerBrowser'), '--browser-w', 'browserW', (ev) => $('.editor-row').getBoundingClientRect().right - ev.clientX,
-      () => 260, () => Math.max(260, $('.editor-row').getBoundingClientRect().width - 300));
-    const ro = new ResizeObserver(brSchedule);
-    for (const id of ['#editorBody', '#browserView', '#shell']) ro.observe($(id));
-    window.addEventListener('resize', brSchedule);
-    document.addEventListener('visibilitychange', brSchedule);
-    // Menus and dialogs are added to the page and removed again.
-    new MutationObserver(brSchedule).observe(document.body, { childList: true });
   }
   // ─────────────────────────────────────────────────────────
 
@@ -8969,8 +8835,6 @@
 
   // Dev hook used by DT_SCRIPT screenshots.
   window.__dt = {
-    // The browser pane: open/close it, load an address, read the page's view of it and the native window's.
-    browser: { open: () => brSetOpen(true), close: () => brSetOpen(false), go: brGo, ui: () => ({ ...BR }), native: () => window.stage.browser.state() },
     office: () => (O.view ? O.view.state() : null),
     // Idle-cost counters since launch: full renders, renderShell runs, terminal fits, label-only ticks,
     // and the office's drawn frames and shadow-casting meshes.

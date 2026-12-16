@@ -38,7 +38,9 @@ fn chat(id: &str, sid: &str, mode: &str) -> Arc<Chat> {
             steers: vec![],
             dropped: vec![],
             steer_timer: None,
+            tasks: 0,
         }),
+        questions: Mutex::new(HashMap::new()),
     })
 }
 
@@ -411,6 +413,72 @@ async fn ask_with_plan_auto_allow_allows_bash_logs_it_and_still_holds_the_plan()
     assert_eq!(shown, vec![json!("ExitPlanMode"), json!("AskUserQuestion"), json!("Bash")]);
 }
 
+// ───── Questions shown early ────────────────────────────────────────────────────
+fn question_message(id: &str) -> Value {
+    json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": id, "name": "AskUserQuestion", "input": { "questions": [{ "question": "Which?" }] } }] } })
+}
+fn question_ctx(id: &str) -> ToolPermissionContext {
+    ToolPermissionContext { tool_use_id: Some(json!(id)), ..ctx() }
+}
+fn result_message(id: &str) -> Value {
+    json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "content": "x" }] } })
+}
+
+#[tokio::test]
+async fn a_question_shows_before_the_cli_asks_and_its_early_answer_waits_for_the_request() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    c.inner.show_questions(&ch, &question_message("t1"));
+    c.inner.show_questions(&ch, &question_message("t1"));
+    let cards = rec.named("permission");
+    assert_eq!(cards.len(), 1, "one card for one question");
+    assert_eq!((&cards[0]["chatId"], &cards[0]["sessionId"], &cards[0]["questions"][0]["question"]), (&json!("c1"), &json!("s"), &json!("Which?")));
+    c.reply(&json!({ "reqId": cards[0]["reqId"], "decision": "allow", "answers": { "Which?": "Red" } }));
+    assert_eq!(rec.named("permission-done").len(), 1);
+    // The command before it ended: the CLI asks, and gets the answer with no second card.
+    let asked = json!({ "questions": [{ "question": "Which?" }], "hook": 1 });
+    let r = c.inner.ask(&ch, "AskUserQuestion".into(), asked, question_ctx("t1")).await.unwrap();
+    assert_eq!(r, json!({ "behavior": "allow", "updatedInput": { "questions": [{ "question": "Which?" }], "hook": 1, "answers": { "Which?": "Red" } } }));
+    assert_eq!(rec.named("permission").len(), 1);
+    c.inner.settle_questions(&ch, &result_message("t1"));
+    assert!(lock(&ch.questions).is_empty());
+}
+
+#[tokio::test]
+async fn a_question_answered_after_the_cli_asks_keeps_its_card() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    c.inner.show_questions(&ch, &question_message("t1"));
+    let f = c.inner.ask(&ch, "AskUserQuestion".into(), json!({ "questions": [] }), question_ctx("t1"));
+    c.inner.drop_early_questions(&ch);
+    assert!(rec.named("permission-done").is_empty(), "the card stays up");
+    c.reply(&json!({ "reqId": rec.named("permission")[0]["reqId"], "decision": "deny", "message": "skipped" }));
+    assert_eq!(f.await.unwrap(), json!({ "behavior": "deny", "message": "skipped" }));
+}
+
+#[tokio::test]
+async fn a_request_ahead_of_its_message_raises_one_card() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    let _f = c.inner.ask(&ch, "AskUserQuestion".into(), json!({ "questions": [{ "question": "Which?" }] }), question_ctx("t1"));
+    c.inner.show_questions(&ch, &question_message("t1"));
+    assert_eq!(rec.named("permission").len(), 1);
+}
+
+#[tokio::test]
+async fn a_question_the_cli_never_asks_about_loses_its_card() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s", "default");
+    c.inner.show_questions(&ch, &question_message("t1"));
+    c.inner.show_questions(&ch, &question_message("t2"));
+    c.inner.settle_questions(&ch, &result_message("t1"));
+    assert_eq!(rec.named("permission-done").len(), 1, "refused: its result came with no request");
+    c.inner.drop_early_questions(&ch);
+    assert_eq!(rec.named("permission-done").len(), 2, "the turn ended first");
+    assert!(c.approvals().list().is_empty() && lock(&ch.questions).is_empty());
+}
+// ─────────────────────────────────────────────────────────
+
 #[tokio::test]
 async fn ask_carries_title_description_and_suggestions_and_denies_on_cancel() {
     let (c, rec) = chats(json!({}));
@@ -463,5 +531,41 @@ async fn make_room_refuses_when_every_chat_is_busy_and_closes_the_oldest_idle() 
     assert_eq!(c.inner.make_room(), json!({ "ok": true }));
     assert_eq!(rec.named("chat").last().unwrap(), &json!({ "type": "closed", "chatId": "c2", "sessionId": "s2", "reason": "limit" }));
     assert_eq!(c.state().as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn make_room_closes_a_chat_with_a_background_task_only_when_the_others_are_not_enough() {
+    let cfg = Arc::new(Mutex::new(json!({ "chats": { "maxLive": 3 } })));
+    let get = cfg.clone();
+    let c = Chats::new(Recorder::new(), Arc::new(move || lock(&get).clone()));
+    let (task, plain, busy) = (chat("c1", "s1", "default"), chat("c2", "s2", "default"), chat("c3", "s3", "default"));
+    task.st().tasks = 1;
+    plain.st().last_used = 9; // used later than the one with the task, and still the one to go
+    busy.st().busy = true;
+    lock(&c.inner.st).chats.extend([task.clone(), plain.clone(), busy.clone()]);
+    assert_eq!(c.inner.make_room(), json!({ "ok": true }));
+    assert!(plain.closed() && !task.closed());
+    *lock(&cfg) = json!({ "chats": { "maxLive": 2 } });
+    assert_eq!(c.inner.make_room(), json!({ "ok": true }));
+    assert!(task.closed() && !busy.closed());
+}
+
+#[tokio::test]
+async fn a_chat_with_a_background_task_has_no_idle_timeout_until_the_task_ends() {
+    let (c, rec) = chats(json!({}));
+    let ch = chat("c1", "s1", "default");
+    lock(&c.inner.st).chats.push(ch.clone());
+    c.inner.touch(&ch, true);
+    c.inner.on_tasks(&ch, 1);
+    c.inner.touch(&ch, false);
+    assert!(ch.st().timer.is_none() && c.any_busy(), "no timeout, and an update waits for it too");
+    c.pause_for_update(true);
+    c.pause_for_update(false);
+    assert!(!ch.closed());
+    c.inner.on_tasks(&ch, 0);
+    assert!(ch.st().timer.is_some() && !c.any_busy());
+    assert_eq!(chat_events(&rec), ["busy", "idle"], "the task's end alone draws nothing on the page");
+    c.inner.on_tasks(&ch, 1);
+    assert!(ch.st().timer.is_none(), "a task started late stops a running timeout");
 }
 // ─────────────────────────────────────────────────────────
