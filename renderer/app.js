@@ -2587,6 +2587,8 @@
       onclick: () => { u.ta.value = '/'; if (u.key) C.drafts.set(u.key, '/'); autosize(); u.ta.focus(); updateSlash(); updateComposer(); },
     }, '/');
     u.send = el('button', { class: 'send', onclick: () => onSendButton() });
+    // With a draft typed, Send steers, so Stop gets its own button beside it. With no draft Send is the Stop.
+    u.stop = el('button', { class: 'send stop', hidden: true, title: 'Stop (Esc)', 'aria-label': 'Stop (Esc)', onclick: () => { stopChat(); u.ta.focus(); } }, '■');
     u.status = el('span', { class: 'cstatus', 'aria-live': 'polite' });
     u.runtime = el('span', { class: 'runtime' });
     u.files = el('div', { class: 'att-strip', hidden: true });
@@ -2601,7 +2603,7 @@
       el('span', { class: 'ic-clock', 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>' }),
       el('span', { class: 'n' }));
     u.card = el('div', { class: 'card' }, u.menu, u.files, el('div', { class: 'ta-row' }, u.ta),
-      el('div', { class: 'bar' }, u.attach, u.slash, u.busy, u.clock, u.agents, u.enginePill, u.modelPill, el('span', { class: 'grow' }), u.modePill, u.send),
+      el('div', { class: 'bar' }, u.attach, u.slash, u.busy, u.clock, u.agents, u.enginePill, u.modelPill, el('span', { class: 'grow' }), u.modePill, u.stop, u.send),
       u.model, u.effort, u.mode, u.picker);
     u.root = el('div', { class: 'composer' }, u.asks, u.other, u.note, u.flash, u.card,
       el('div', { class: 'foot' }, u.status, u.runtime));
@@ -2923,6 +2925,7 @@
     u.send.title = label;
     u.send.setAttribute('aria-label', label);
     toggle(u.send, 'stop', busy && empty);
+    if (u.stop.hidden !== !(busy && !empty)) u.stop.hidden = !(busy && !empty);
     u.send.disabled = mode === 'locked' || (!busy && empty) || !!u.sending;
     toggle(u.root, 'busy', busy);
     paintMode();
@@ -3223,7 +3226,9 @@
 
   function onSendButton() {
     const c = liveChat(chatTarget());
-    if (c && c.busy && !C.ui.ta.value.trim()) stopChat(); else sendPrompt();
+    // Attached files alone are a draft too, as in updateComposer: the button shows Send then.
+    const empty = !C.ui.ta.value.trim() && !(C.files.get(C.ui.key) || []).length;
+    if (c && c.busy && empty) stopChat(); else sendPrompt();
   }
 
   function ensureRuntime() {
