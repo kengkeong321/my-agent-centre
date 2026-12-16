@@ -24,6 +24,10 @@
   <a href="#using-it">How to use</a>
 </p>
 
+<p align="center">
+  <img src="docs/devtool-promo.gif" alt="Dev Tool in action" width="800">
+</p>
+
 ---
 
 ## Features
