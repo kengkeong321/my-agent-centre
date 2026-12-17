@@ -2717,8 +2717,11 @@
     u.clock = el('span', { class: 'clock-pill', hidden: true },
       el('span', { class: 'ic-clock', 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>' }),
       el('span', { class: 'n' }));
+    // The live chat's context use as a ring and a percent; a click picks where auto-compact runs.
+    u.ctx = el('button', { class: 'cpill ctx', hidden: true, 'aria-haspopup': 'true', onclick: (e) => { e.stopPropagation(); toggleMenu('ctx', openCtxMenu); } },
+      el('span', { class: 'ring', 'aria-hidden': 'true' }), el('span', { class: 'n' }));
     u.card = el('div', { class: 'card' }, u.menu, u.edit, u.files, el('div', { class: 'ta-row' }, u.ta),
-      el('div', { class: 'bar' }, u.attach, u.slash, u.busy, u.clock, u.agents, u.enginePill, u.modelPill, el('span', { class: 'grow' }), u.modePill, u.stop, u.send),
+      el('div', { class: 'bar' }, u.attach, u.slash, u.busy, u.clock, u.agents, u.enginePill, u.modelPill, u.ctx, el('span', { class: 'grow' }), u.modePill, u.stop, u.send),
       u.model, u.effort, u.mode, u.picker);
     u.root = el('div', { class: 'composer' }, u.asks, u.other, u.note, u.flash, u.card,
       el('div', { class: 'foot' }, u.status, u.runtime));
@@ -2956,6 +2959,89 @@
       popFoot()], { align: 'right', key: 'mode' });
   }
 
+  // ───── Context ring ────────────────────────────────────────────────────
+  // The live Claude chat's context use beside the model pill: a ring and how far it is to the auto-compact
+  // point. Read with get_context_usage from the running chat only (live: no probe CLI is started) — once
+  // when the chat is first shown, then after each turn, a model change and a pick. A pick sends
+  // /autocompact <size>, the CLI's own command: it saves the size for the model in ~/.claude/settings.json
+  // (modelSettings) and applies it to the running chat; a busy chat holds it until its turn ends.
+  const CTX_SIZES = [1e6, 5e5, 4e5, 3e5, 2e5, 1e5]; // the CLI takes 100k at least; the menu shows four
+  function ctxTok(n) { n = Number(n) || 0; return n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(n); }
+  // The model's own window, seen while it was on auto (a saved size hides it): the menu's sizes stop there.
+  function ctxModelMax() { return C.ctxMax || (C.ctxMax = new Map()); }
+  function ctxOf(t) {
+    const c = liveChat(t);
+    return c && c.engine !== 'codex' && chatEngine(t) !== 'codex' ? c : null;
+  }
+  function refreshCtx(c) {
+    if (!c) return;
+    if (c.ctxLoading) { c.ctxAgain = true; return; }
+    c.ctxLoading = true;
+    c.ctxAgain = false;
+    window.stage.chat.control({ chatId: c.chatId, sessionId: c.sessionId, kind: 'context', live: true })
+      .then((r) => {
+        if (!r || !r.ok || !r.data || typeof r.data !== 'object') return;
+        c.ctx = r.data;
+        if (r.data.model && r.data.autocompactSource === 'model-default' && r.data.rawMaxTokens) ctxModelMax().set(r.data.model, r.data.rawMaxTokens);
+      }, () => {})
+      .finally(() => {
+        c.ctxLoading = false;
+        c.ctxTried = true;
+        if (c.ctxAgain && C.chats.get(c.chatId) === c) refreshCtx(c); else paintCtx();
+      });
+  }
+  // Cheap: called on every composer update; reads only for a chat never read yet.
+  function paintCtx() {
+    const u = C.ui;
+    if (!u || !u.ctx) return;
+    const c = ctxOf(chatTarget());
+    if (c && !c.ctx && !c.ctxLoading && !c.ctxTried) refreshCtx(c);
+    const d = c && c.ctx;
+    if (u.ctx.hidden !== !d) u.ctx.hidden = !d;
+    if (!d) return;
+    const on = !!(d.isAutoCompactEnabled && d.autoCompactThreshold);
+    const at = on ? d.autoCompactThreshold : d.maxTokens || 0;
+    const pct = at ? Math.min(100, Math.round(((d.totalTokens || 0) / at) * 100)) : 0;
+    const sig = `${pct}|${d.totalTokens}|${at}|${d.maxTokens}|${on}`;
+    if (u.ctx.dataset.sig === sig) return;
+    u.ctx.dataset.sig = sig;
+    u.ctx.style.setProperty('--p', pct);
+    toggle(u.ctx, 'warm', pct >= 70 && pct < 90);
+    toggle(u.ctx, 'hot', pct >= 90);
+    setText(u.ctx.lastChild, `${pct}%`);
+    u.ctx.title = `Context ${ctxTok(d.totalTokens)} / ${ctxTok(d.maxTokens)} · ${on ? `auto-compacts at ${ctxTok(d.autoCompactThreshold)}` : 'auto-compact off'}\nClick to choose when it auto-compacts`;
+    u.ctx.setAttribute('aria-label', `Context ${pct}% of the way to auto-compact. Choose when it auto-compacts`);
+  }
+  function openCtxMenu() {
+    const u = C.ui;
+    const t = chatTarget();
+    const c = ctxOf(t);
+    const d = c && c.ctx;
+    if (!d) return;
+    const auto = d.autocompactSource !== 'settings';
+    const max = ctxModelMax().get(d.model) || (auto ? d.rawMaxTokens : 0) || 0;
+    const sizes = CTX_SIZES.filter((n) => !max || n <= max).slice(0, 4);
+    const choose = (arg) => () => { closeCtx(); setAutoCompact(t, c, arg); };
+    popoverAbove(u.ctx, [popHead('Auto-compact at'), el('div', { class: 'pop-list no-icon' },
+      popItem({ title: 'Auto', on: auto, onclick: choose('auto') }),
+      ...sizes.map((n) => popItem({ title: ctxTok(n), on: !auto && d.maxTokens === n, onclick: choose(`${n / 1e3}k`) })))],
+    { key: 'ctx', cls: 'ctx-sizes' });
+  }
+  function setAutoCompact(t, c, arg) {
+    const text = `/autocompact ${arg}`;
+    const req = { chatId: c.chatId, sessionId: t.sessionId || c.sessionId, cwd: t.cwd, prompt: text, attachments: [], ...chatOpts() };
+    if (c.busy) {
+      ChatRules.holdAdd(HQ, { chatId: c.chatId, sessionId: req.sessionId, req, text, files: [] }, Date.now());
+      setStatus('Auto-compact changes when this turn ends.');
+      updateComposer();
+      return;
+    }
+    sendInLine(c.chatId, () => window.stage.chat.send(req)).then((r) => {
+      if (!r || !r.ok) setStatus((r && r.error) || 'Could not change auto-compact.', true);
+    });
+  }
+  // ─────────────────────────────────────────────────────────
+
   function autosize() {
     const ta = C.ui.ta;
     ta.style.height = 'auto';
@@ -3048,6 +3134,7 @@
     u.send.disabled = mode === 'locked' || (!busy && empty) || !!u.sending;
     toggle(u.root, 'busy', busy);
     paintMode();
+    paintCtx();
     paintAgentsPill();
     renderQueuePanel(t);
   }
@@ -4266,9 +4353,12 @@
     const c = liveChat(chatTarget());
     if (!c) return;
     const o = chatOpts();
+    const modelChanged = c.model !== o.model;
     c.model = o.model;
     c.mode = o.mode;
-    window.stage.chat.options({ chatId: c.chatId, ...o });
+    const p = window.stage.chat.options({ chatId: c.chatId, ...o });
+    // A new model has its own window and auto-compact size: the context ring reads it again.
+    if (modelChanged && c.ctx && p && p.then) p.then(() => refreshCtx(c), () => {});
   }
 
   // This app's own Claude chat, working: a prompt sent now is steered (Enter, Send) or held (Shift+Enter).
@@ -4497,6 +4587,7 @@
         paintStreamSoon(ev.sessionId);
       }
       if (!ev.more) holdTurnEnd(ev.chatId, { aborted: !!ev.aborted, error: ev.error });
+      if (!ev.more && c.engine !== 'codex' && (c.ctx || mine())) refreshCtx(c);
     } else if (ev.type === 'error') {
       if (mine()) setStatus(ev.error, true);
     } else if (ev.type === 'closed') {

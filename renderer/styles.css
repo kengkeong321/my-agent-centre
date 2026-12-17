@@ -785,6 +785,16 @@ span.live.ask { background: var(--ask, var(--warn)); box-shadow: 0 0 0 0 color-m
 .cpill:hover { background: var(--surface-2); color: var(--text); }
 .cpill.model { background: var(--surface-3); color: var(--text); }
 .cpill.model .eff { color: var(--muted); margin-left: 5px; }
+/* Context ring: --p is the percent of the way to the auto-compact point (paintCtx). */
+.cpill.ctx { --ring-c: var(--muted); display: inline-flex; align-items: center; gap: 5px; padding: 0 7px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.cpill.ctx[hidden] { display: none; }
+.cpill.ctx.warm { --ring-c: var(--warn); color: var(--warn); }
+.cpill.ctx.hot { --ring-c: var(--danger); color: var(--danger); }
+.cpill.ctx .ring { width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0; background: conic-gradient(var(--ring-c) calc(var(--p, 0) * 1%), var(--surface-3) 0); -webkit-mask: radial-gradient(circle, transparent 4px, #000 4.5px); mask: radial-gradient(circle, transparent 4px, #000 4.5px); }
+.cpill.ctx:hover { --ring-c: var(--text); }
+.cpill.ctx.warm:hover { --ring-c: var(--warn); }
+.cpill.ctx.hot:hover { --ring-c: var(--danger); }
+.menu.ctx.pop.ctx-sizes { width: 200px; }
 .cpill.mode.m-acceptEdits { color: var(--warn); }
 .cpill.mode.m-plan { color: var(--info); }
 .cpill.mode.m-bypassPermissions { color: var(--brand); }

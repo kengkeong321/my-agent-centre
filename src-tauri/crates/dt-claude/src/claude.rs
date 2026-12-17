@@ -2015,6 +2015,8 @@ impl Inner {
         let r: Result<Value, String> = async {
             let q = match live.as_ref().filter(|c| !c.closed()).and_then(|c| c.q()) {
                 Some(q) => q,
+                // live: the composer's context ring reads the running chat only, never a probe CLI.
+                None if req.get("live").is_some_and(truthy) => return Err("No chat is running here.".to_string()),
                 None => {
                     let cwd = req.get("cwd").filter(|c| truthy(c)).map(|c| js_str(Some(c)));
                     let resume = if kind == "context" { req.get("sessionId").filter(|s| truthy(s)).map(|s| js_str(Some(s))) } else { None };
