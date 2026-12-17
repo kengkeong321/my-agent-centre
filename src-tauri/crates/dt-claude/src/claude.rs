@@ -1470,6 +1470,7 @@ impl Inner {
                 strict_mcp_config: false,
                 mcp_config,
                 append_system_prompt: Some(dt_core::chat_rules::GRAPH_RULE.into()),
+                chrome: true,
             },
         );
         let _ = chat.q.set(q);

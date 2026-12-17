@@ -35,6 +35,7 @@ fn chat_options(exe: std::path::PathBuf, cwd: std::path::PathBuf, env: Vec<(Stri
         strict_mcp_config: false,
         mcp_config: None,
         append_system_prompt: None,
+        chrome: false,
     }
 }
 
@@ -131,6 +132,9 @@ fn build_args_match_the_sdk_capture() {
     assert_eq!(a[i + 1], dt_core::chat_rules::GRAPH_RULE);
     let empty = QueryOptions { append_system_prompt: Some(String::new()), ..Default::default() };
     assert!(!build_args(&empty).iter().any(|x| x.starts_with("--append-system-prompt")), "an empty rule passes no flag");
+    let browser = QueryOptions { chrome: true, ..Default::default() };
+    assert!(build_args(&browser).contains(&"--chrome".to_string()), "a chat asks for Claude in Chrome");
+    assert!(!build_args(&QueryOptions::default()).contains(&"--chrome".to_string()), "probes stay without it");
 }
 
 #[test]

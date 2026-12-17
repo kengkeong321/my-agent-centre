@@ -85,6 +85,9 @@ pub struct QueryOptions {
     pub mcp_config: Option<Value>,
     /// `--append-system-prompt`: text added to the end of the CLI's own system prompt (the chat's graph rule).
     pub append_system_prompt: Option<String>,
+    /// `--chrome`: turns on Claude in Chrome. The CLI's "Enabled by default" setting does not reach
+    /// stream-json sessions, so a chat has to ask for it.
+    pub chrome: bool,
 }
 
 /// rA(): `--name value`, or `--name=value` when the value itself looks like a flag.
@@ -134,6 +137,9 @@ pub fn build_args(o: &QueryOptions) -> Vec<String> {
     }
     if o.replay_user_messages {
         a.push("--replay-user-messages".into());
+    }
+    if o.chrome {
+        a.push("--chrome".into());
     }
     if let Some(s) = &o.settings {
         let text = match s {
