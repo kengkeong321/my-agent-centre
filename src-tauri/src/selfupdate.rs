@@ -82,11 +82,14 @@ impl SelfUpdate {
         if !self.enabled {
             return self.status();
         }
-        {
+        // A check or download already running: report it. The guard must drop before status(), which
+        // takes the same lock; holding it there deadlocked the click and froze the running download.
+        let busy = {
             let s = self.st.lock().unwrap();
-            if s.state == "checking" || s.state == "downloading" {
-                return self.status();
-            }
+            s.state == "checking" || s.state == "downloading"
+        };
+        if busy {
+            return self.status();
         }
         self.set(|s| {
             s.state = "checking";
