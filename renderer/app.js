@@ -2969,6 +2969,8 @@
   function ctxTok(n) { n = Number(n) || 0; return n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(n); }
   // The model's own window, seen while it was on auto (a saved size hides it): the menu's sizes stop there.
   function ctxModelMax() { return C.ctxMax || (C.ctxMax = new Map()); }
+  // The size Auto stands for, per model, also only seen while on auto. It can be less than the model's own window.
+  function ctxAutoSize() { return C.ctxAuto || (C.ctxAuto = new Map()); }
   function ctxOf(t) {
     const c = liveChat(t);
     return c && c.engine !== 'codex' && chatEngine(t) !== 'codex' ? c : null;
@@ -2983,6 +2985,7 @@
         if (!r || !r.ok || !r.data || typeof r.data !== 'object') return;
         c.ctx = r.data;
         if (r.data.model && r.data.autocompactSource === 'model-default' && r.data.rawMaxTokens) ctxModelMax().set(r.data.model, r.data.rawMaxTokens);
+        if (r.data.model && r.data.autocompactSource !== 'settings' && r.data.maxTokens) ctxAutoSize().set(r.data.model, r.data.maxTokens);
       }, () => {})
       .finally(() => {
         c.ctxLoading = false;
@@ -3021,9 +3024,10 @@
     const auto = d.autocompactSource !== 'settings';
     const max = ctxModelMax().get(d.model) || (auto ? d.rawMaxTokens : 0) || 0;
     const sizes = CTX_SIZES.filter((n) => !max || n <= max).slice(0, 4);
+    const autoSize = ctxAutoSize().get(d.model);
     const choose = (arg) => () => { closeCtx(); setAutoCompact(t, c, arg); };
     popoverAbove(u.ctx, [popHead('Auto-compact at'), el('div', { class: 'pop-list no-icon' },
-      popItem({ title: 'Auto', on: auto, onclick: choose('auto') }),
+      popItem({ title: autoSize ? `Auto (${ctxTok(autoSize)})` : 'Auto', on: auto, onclick: choose('auto') }),
       ...sizes.map((n) => popItem({ title: ctxTok(n), on: !auto && d.maxTokens === n, onclick: choose(`${n / 1e3}k`) })))],
     { key: 'ctx', cls: 'ctx-sizes' });
   }
