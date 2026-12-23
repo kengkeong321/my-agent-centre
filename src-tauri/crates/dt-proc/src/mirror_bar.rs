@@ -1,6 +1,7 @@
-//! The control strip on a scrcpy mirror window: rotate left, rotate right, fullscreen.
-//! scrcpy has no control channel, so each button brings the mirror forward and types scrcpy's own
+//! The control strip on a scrcpy mirror window: rotate left, rotate right, fullscreen, always on top.
+//! scrcpy has no control channel, so the first three bring the mirror forward and type scrcpy's own
 //! shortcut into it (Alt+Left, Alt+Right, F11). Only the PC picture turns; the phone is left alone.
+//! The pin sets the window's topmost flag directly, and keeps it set until it is clicked again.
 //!
 //! The strip is a native popup owned by the scrcpy window, so it stays just above it in z-order, hides
 //! when it is minimized, and goes away with it. It sits on the window's top edge, or inside its top-right
@@ -67,24 +68,32 @@ mod win {
         TRACKMOUSEEVENT, VIRTUAL_KEY, VK_F11, VK_LEFT, VK_LMENU, VK_RIGHT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, IsIconic, IsWindow,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindow,
         IsWindowVisible, LoadCursorW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
-        EVENT_OBJECT_LOCATIONCHANGE, IDC_HAND, LWA_ALPHA, MA_NOACTIVATE, MSG, OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_DESTROY,
-        WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        EVENT_OBJECT_LOCATIONCHANGE, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, IDC_HAND, LWA_ALPHA, MA_NOACTIVATE, MSG, OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_DESTROY,
+        WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         WS_POPUP,
     };
 
     const CLASS: PCWSTR = w!("DevToolMirrorBar");
     /// Lives in Win32_UI_Controls, a whole feature for one constant.
     const WM_MOUSELEAVE: u32 = 0x02A3;
-    /// Glyphs (Segoe UI Symbol): rotate left, rotate right, fullscreen.
+    /// Glyphs (Segoe UI Symbol): rotate left, rotate right, fullscreen. The pin comes after them.
     const GLYPHS: [&str; 3] = ["\u{27F2}", "\u{27F3}", "\u{26F6}"];
+    const PIN: usize = GLYPHS.len();
+    const BUTTONS: i32 = GLYPHS.len() as i32 + 1;
+    /// Glyphs (Segoe MDL2 Assets): the pin's outline, and the fill that goes under it while the mirror is pinned.
+    const PIN_LINE: &str = "\u{E718}";
+    const PIN_FILL: &str = "\u{E841}";
+    const INK: COLORREF = COLORREF(0x00_F0_F0_F0);
+    const INK_PINNED: COLORREF = COLORREF(0x00_FF_B8_6C); // #6CB8FF
     // Sizes at 96 DPI.
     const BTN_W: i32 = 34;
     const BTN_H: i32 = 26;
     const PAD: i32 = 3;
     const MARGIN: i32 = 8;
     const FONT_PX: i32 = 17;
+    const PIN_PX: i32 = 14;
     // Opacity: on the edge, and inside the mirror when not hovered.
     const ALPHA_EDGE: u8 = 240;
     const ALPHA_FADED: u8 = 90;
@@ -95,6 +104,8 @@ mod win {
         target: HWND,
         dpi: u32,
         font: HFONT,
+        pin_font: HFONT,
+        pinned: bool,
         inside: bool,
         hover: Option<usize>,
         pressed: Option<usize>,
@@ -171,7 +182,7 @@ mod win {
         let _ = DwmSetWindowAttribute(me, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, std::mem::size_of_val(&round) as u32);
         // The mirror moves, resizes, rotates or goes fullscreen: follow it at once.
         let hook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_move), pid, 0, WINEVENT_OUTOFCONTEXT);
-        BAR.with(|b| *b.borrow_mut() = Some(Bar { me, target, dpi: 0, font: HFONT::default(), inside: false, hover: None, pressed: None, tracking: false, last: None, hook }));
+        BAR.with(|b| *b.borrow_mut() = Some(Bar { me, target, dpi: 0, font: HFONT::default(), pin_font: HFONT::default(), pinned: false, inside: false, hover: None, pressed: None, tracking: false, last: None, hook }));
         follow();
         // Backstop for what the hook does not report: the mirror closing, minimizing or coming back.
         SetTimer(Some(me), 1, 250, None);
@@ -185,9 +196,8 @@ mod win {
                 if !bar.hook.is_invalid() {
                     let _ = UnhookWinEvent(bar.hook);
                 }
-                if !bar.font.is_invalid() {
-                    let _ = DeleteObject(HGDIOBJ(bar.font.0));
-                }
+                drop_font(bar.font);
+                drop_font(bar.pin_font);
             }
         });
     }
@@ -206,8 +216,18 @@ mod win {
         (v as i64 * dpi as i64 / 96) as i32
     }
 
+    unsafe fn font(px: i32, face: PCWSTR) -> HFONT {
+        CreateFontW(-px, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, face)
+    }
+
+    unsafe fn drop_font(font: HFONT) {
+        if !font.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(font.0));
+        }
+    }
+
     fn size(dpi: u32) -> (i32, i32) {
-        (scale(BTN_W * 3 + PAD * 2, dpi), scale(BTN_H + PAD * 2, dpi))
+        (scale(BTN_W * BUTTONS + PAD * 2, dpi), scale(BTN_H + PAD * 2, dpi))
     }
 
     fn rect(r: RECT) -> Rect {
@@ -230,6 +250,10 @@ mod win {
             });
             return;
         }
+        // Something else can clear the flag (scrcpy's window library on a resize or fullscreen change): put it back.
+        if BAR.with(|b| b.borrow().as_ref().is_some_and(|bar| bar.pinned)) && !is_topmost(target) {
+            set_topmost(target, true);
+        }
         let dpi = GetDpiForWindow(target).max(96);
         let mut frame = RECT::default();
         if DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut c_void, std::mem::size_of::<RECT>() as u32).is_err() {
@@ -251,10 +275,10 @@ mod win {
             let Some(bar) = b.as_mut() else { return (false, false) };
             let dpi_changed = bar.dpi != dpi;
             if dpi_changed {
-                if !bar.font.is_invalid() {
-                    let _ = DeleteObject(HGDIOBJ(bar.font.0));
-                }
-                bar.font = CreateFontW(-scale(FONT_PX, dpi), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI Symbol"));
+                drop_font(bar.font);
+                drop_font(bar.pin_font);
+                bar.font = font(scale(FONT_PX, dpi), w!("Segoe UI Symbol"));
+                bar.pin_font = font(scale(PIN_PX, dpi), w!("Segoe MDL2 Assets"));
                 bar.dpi = dpi;
             }
             bar.inside = spot.inside;
@@ -287,7 +311,7 @@ mod win {
     /// The button under x (client pixels), if any.
     fn button_at(x: i32, dpi: u32) -> Option<usize> {
         let i = (x - scale(PAD, dpi)).div_euclid(scale(BTN_W, dpi).max(1));
-        (0..3).contains(&i).then_some(i as usize)
+        (0..BUTTONS).contains(&i).then_some(i as usize)
     }
 
     fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
@@ -301,6 +325,30 @@ mod win {
         }
         let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16;
         INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+    }
+
+    unsafe fn is_topmost(target: HWND) -> bool {
+        GetWindowLongW(target, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+    }
+
+    /// The strip is owned by the mirror, so Windows moves it along. No BAR borrow may be held here: it gets messages.
+    unsafe fn set_topmost(target: HWND, on: bool) -> bool {
+        let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        SetWindowPos(target, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).is_ok()
+    }
+
+    /// Always on top, on or off. Focus stays where it is.
+    unsafe fn toggle_pin(target: HWND) {
+        let Some((me, on)) = BAR.with(|b| b.borrow().as_ref().map(|bar| (bar.me, !bar.pinned))) else { return };
+        if !set_topmost(target, on) {
+            return;
+        }
+        BAR.with(|b| {
+            if let Some(bar) = b.borrow_mut().as_mut() {
+                bar.pinned = on;
+            }
+        });
+        let _ = InvalidateRect(Some(me), None, false);
     }
 
     /// Brings the mirror forward and types the button's scrcpy shortcut into it.
@@ -320,8 +368,8 @@ mod win {
     unsafe fn paint(hwnd: HWND) {
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(hwnd, &mut ps);
-        let state = BAR.with(|b| b.borrow().as_ref().map(|bar| (bar.dpi.max(96), bar.font, bar.hover, bar.pressed)));
-        if let Some((dpi, font, hover, pressed)) = state {
+        let state = BAR.with(|b| b.borrow().as_ref().map(|bar| (bar.dpi.max(96), bar.font, bar.pin_font, bar.pinned, bar.hover, bar.pressed)));
+        if let Some((dpi, font, pin_font, pinned, hover, pressed)) = state {
             let mut all = RECT::default();
             let _ = GetClientRect(hwnd, &mut all);
             let bg = CreateSolidBrush(COLORREF(0x00_20_20_20));
@@ -329,9 +377,8 @@ mod win {
             let _ = DeleteObject(HGDIOBJ(bg.0));
             let old = SelectObject(hdc, HGDIOBJ(font.0));
             SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, COLORREF(0x00_F0_F0_F0));
             let (pad, bw, bh, r) = (scale(PAD, dpi), scale(BTN_W, dpi), scale(BTN_H, dpi), scale(8, dpi));
-            for (i, glyph) in GLYPHS.iter().enumerate() {
+            for (i, glyph) in GLYPHS.into_iter().chain([PIN_LINE]).enumerate() {
                 let mut cell = RECT { left: pad + bw * i as i32, top: pad, right: pad + bw * (i as i32 + 1), bottom: pad + bh };
                 if hover == Some(i) {
                     let colour = if pressed == Some(i) { 0x00_58_58_58 } else { 0x00_40_40_40 };
@@ -340,6 +387,12 @@ mod win {
                     let _ = FillRgn(hdc, rgn, brush);
                     let _ = DeleteObject(HGDIOBJ(brush.0));
                     let _ = DeleteObject(HGDIOBJ(rgn.0));
+                }
+                SelectObject(hdc, HGDIOBJ(if i == PIN { pin_font.0 } else { font.0 }));
+                SetTextColor(hdc, if i == PIN && pinned { INK_PINNED } else { INK });
+                if i == PIN && pinned {
+                    let mut fill: Vec<u16> = PIN_FILL.encode_utf16().collect();
+                    DrawTextW(hdc, &mut fill, &mut cell, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
                 let mut text: Vec<u16> = glyph.encode_utf16().collect();
                 DrawTextW(hdc, &mut text, &mut cell, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -411,7 +464,9 @@ mod win {
                     let _ = InvalidateRect(Some(me), None, false);
                 }
                 if let (Some(p), Some(a)) = (pressed, at) {
-                    if p == a {
+                    if p == a && a == PIN {
+                        toggle_pin(target);
+                    } else if p == a {
                         press(target, a);
                     }
                 }
