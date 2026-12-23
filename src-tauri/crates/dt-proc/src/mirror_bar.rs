@@ -6,6 +6,9 @@
 //! The strip is a native popup owned by the scrcpy window, so it stays just above it in z-order, hides
 //! when it is minimized, and goes away with it. It sits on the window's top edge, or inside its top-right
 //! corner (faded until hovered) when there is no room above: maximized, near the screen top, fullscreen.
+//!
+//! It also moves the mirror while its title bar is dragged. Windows runs a drag inside the dragged window's own
+//! thread, which is the thread scrcpy draws on, so the picture would stand still until the button is let go.
 
 /// A screen rectangle in physical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,19 +56,19 @@ mod win {
     use std::sync::Once;
     use std::time::{Duration, Instant};
     use windows::core::{w, BOOL, PCWSTR};
-    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
     use windows::Win32::Graphics::Gdi::{
         BeginPaint, ClientToScreen, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, FillRgn, GetMonitorInfoW, InvalidateRect,
-        MonitorFromWindow, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HFONT, HGDIOBJ, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
+        MonitorFromPoint, MonitorFromWindow, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HFONT, HGDIOBJ, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ScreenToClient, TRANSPARENT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MapVirtualKeyW, SendInput, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, TME_LEAVE,
-        TRACKMOUSEEVENT, VIRTUAL_KEY, VK_F11, VK_LEFT, VK_LMENU, VK_RIGHT,
+        GetAsyncKeyState, MapVirtualKeyW, SendInput, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, TME_LEAVE,
+        TRACKMOUSEEVENT, VIRTUAL_KEY, VK_F11, VK_LBUTTON, VK_LEFT, VK_LMENU, VK_RBUTTON, VK_RIGHT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindow,
@@ -74,7 +77,13 @@ mod win {
         WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         WS_POPUP,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetCursorPos, GetSystemMetrics, GetWindowRect, IsZoomed, PostMessageW, SendMessageTimeoutW, SetWindowsHookExW, UnhookWindowsHookEx, EVENT_SYSTEM_MOVESIZEEND,
+        EVENT_SYSTEM_MOVESIZESTART, HHOOK, HTCAPTION, SMTO_ABORTIFHUNG, SM_SWAPBUTTON, SWP_ASYNCWINDOWPOS, WH_MOUSE_LL, WM_APP, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    };
 
+    /// To the strip: the mouse moved during our drag (wparam 1: the button was let go).
+    const WM_MOVED: u32 = WM_APP;
     const CLASS: PCWSTR = w!("DevToolMirrorBar");
     /// Lives in Win32_UI_Controls, a whole feature for one constant.
     const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -92,12 +101,25 @@ mod win {
     const BTN_H: i32 = 26;
     const PAD: i32 = 3;
     const MARGIN: i32 = 8;
+    /// How far from the screen top the cursor must be before Windows has surely dropped its maximizing.
+    const SNAP_CLEAR: i32 = 48;
     const FONT_PX: i32 = 17;
     const PIN_PX: i32 = 14;
     // Opacity: on the edge, and inside the mirror when not hovered.
     const ALPHA_EDGE: u8 = 240;
     const ALPHA_FADED: u8 = 90;
     const WAIT_FOR_WINDOW: Duration = Duration::from_secs(30);
+
+    /// A title bar drag of the mirror.
+    #[derive(Clone, Copy)]
+    enum Drag {
+        None,
+        /// The strip moves the mirror. grab: the cursor's offset from the window's corner.
+        Ours { mouse: HHOOK, grab: POINT },
+        /// Windows moves or resizes it (picture frozen). size: the window's at the start, None when it was maximized.
+        /// snap: it began at the screen top or maximized.
+        Windows { size: Option<(i32, i32)>, snap: bool },
+    }
 
     struct Bar {
         me: HWND,
@@ -112,6 +134,10 @@ mod win {
         tracking: bool,
         last: Option<(i32, i32, i32, i32)>,
         hook: HWINEVENTHOOK,
+        drag_hook: HWINEVENTHOOK,
+        drag: Drag,
+        /// A WM_MOVED is on its way.
+        told: bool,
     }
 
     thread_local! {
@@ -182,7 +208,8 @@ mod win {
         let _ = DwmSetWindowAttribute(me, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, std::mem::size_of_val(&round) as u32);
         // The mirror moves, resizes, rotates or goes fullscreen: follow it at once.
         let hook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_move), pid, 0, WINEVENT_OUTOFCONTEXT);
-        BAR.with(|b| *b.borrow_mut() = Some(Bar { me, target, dpi: 0, font: HFONT::default(), pin_font: HFONT::default(), pinned: false, inside: false, hover: None, pressed: None, tracking: false, last: None, hook }));
+        let drag_hook = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, None, Some(on_drag), pid, 0, WINEVENT_OUTOFCONTEXT);
+        BAR.with(|b| *b.borrow_mut() = Some(Bar { me, target, dpi: 0, font: HFONT::default(), pin_font: HFONT::default(), pinned: false, inside: false, hover: None, pressed: None, tracking: false, last: None, hook, drag_hook, drag: Drag::None, told: false }));
         follow();
         // Backstop for what the hook does not report: the mirror closing, minimizing or coming back.
         SetTimer(Some(me), 1, 250, None);
@@ -193,8 +220,13 @@ mod win {
         }
         BAR.with(|b| {
             if let Some(bar) = b.borrow_mut().take() {
-                if !bar.hook.is_invalid() {
-                    let _ = UnhookWinEvent(bar.hook);
+                for hook in [bar.hook, bar.drag_hook] {
+                    if !hook.is_invalid() {
+                        let _ = UnhookWinEvent(hook);
+                    }
+                }
+                if let Drag::Ours { mouse, .. } = bar.drag {
+                    let _ = UnhookWindowsHookEx(mouse);
                 }
                 drop_font(bar.font);
                 drop_font(bar.pin_font);
@@ -209,8 +241,138 @@ mod win {
         let ours = BAR.with(|b| b.borrow().as_ref().is_some_and(|bar| bar.target == hwnd));
         if ours {
             follow();
+            take_drag(hwnd);
         }
     }
+
+    // ───── Title bar drag ────────────────────────────────────────────────────
+    fn drag() -> Drag {
+        BAR.with(|b| b.borrow().as_ref().map_or(Drag::None, |bar| bar.drag))
+    }
+
+    /// Changes the drag state, letting go of the mouse hook of the one before.
+    unsafe fn set_drag(drag: Drag) {
+        let old = BAR.with(|b| b.borrow_mut().as_mut().map(|bar| std::mem::replace(&mut bar.drag, drag)));
+        if let Some(Drag::Ours { mouse, .. }) = old {
+            let _ = UnhookWindowsHookEx(mouse);
+        }
+    }
+
+    unsafe fn cursor() -> Option<POINT> {
+        let mut p = POINT::default();
+        GetCursorPos(&mut p).ok().map(|_| p)
+    }
+
+    /// The main mouse button, also when the buttons are swapped.
+    unsafe fn button_down() -> bool {
+        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(vk.0 as i32) < 0
+    }
+
+    fn point_param(p: POINT) -> LPARAM {
+        LPARAM((((p.y as u32 & 0xFFFF) << 16) | (p.x as u32 & 0xFFFF)) as i32 as isize)
+    }
+
+    /// Within reach pixels of the top of the screen with no other monitor above: where Windows maximizes.
+    unsafe fn at_screen_top(p: POINT, reach: i32) -> bool {
+        MonitorFromPoint(POINT { x: p.x, y: p.y - reach }, MONITOR_DEFAULTTONULL).is_invalid()
+    }
+
+    unsafe extern "system" fn on_drag(_hook: HWINEVENTHOOK, event: u32, hwnd: HWND, _id_object: i32, _id_child: i32, _thread: u32, _time: u32) {
+        if !BAR.with(|b| b.borrow().as_ref().is_some_and(|bar| bar.target == hwnd)) {
+            return;
+        }
+        match (event, drag()) {
+            (EVENT_SYSTEM_MOVESIZESTART, Drag::None) => {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut r);
+                let size = (!IsZoomed(hwnd).as_bool()).then_some((r.right - r.left, r.bottom - r.top));
+                set_drag(Drag::Windows { size, snap: size.is_none() || cursor().is_some_and(|p| at_screen_top(p, 1)) });
+                take_drag(hwnd);
+            }
+            (EVENT_SYSTEM_MOVESIZEEND, Drag::Windows { .. }) => set_drag(Drag::None),
+            (EVENT_SYSTEM_MOVESIZEEND, Drag::Ours { .. }) => {
+                if let Some(p) = cursor() {
+                    drag_to(hwnd, p);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Ends a move Windows is running and carries it on from here. Tried at its start and again on every move of the
+    /// window: in a fast flick the cursor is ahead of the title bar for a moment. Left to Windows: a resize, a move
+    /// with the keyboard, a window still maximized, and the cursor at the screen top.
+    unsafe fn take_drag(target: HWND) {
+        let Drag::Windows { size, snap } = drag() else { return };
+        let Some(p) = cursor() else { return };
+        let reach = if snap { scale(SNAP_CLEAR, GetDpiForWindow(target).max(96)) } else { 1 };
+        if !button_down() || IsZoomed(target).as_bool() || at_screen_top(p, reach) {
+            return;
+        }
+        let mut hit = 0usize;
+        let answered = SendMessageTimeoutW(target, WM_NCHITTEST, WPARAM(0), point_param(p), SMTO_ABORTIFHUNG, 200, Some(&mut hit)).0 != 0;
+        if !answered || hit != HTCAPTION as usize {
+            return;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(target, &mut r).is_err() || size.is_some_and(|s| s != (r.right - r.left, r.bottom - r.top)) {
+            return;
+        }
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        // Only for this drag.
+        let Ok(mouse) = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), Some(module.into()), 0) else { return };
+        set_drag(Drag::Ours { mouse, grab: POINT { x: p.x - r.left, y: p.y - r.top } });
+        // A button release ends Windows' move where it is (cancelling would jump back to where the drag began).
+        // What the cursor did until then is caught up in on_drag.
+        let mut at = p;
+        let _ = ScreenToClient(target, &mut at);
+        if PostMessageW(Some(target), WM_LBUTTONUP, WPARAM(0), point_param(at)).is_err() {
+            set_drag(Drag::None);
+        }
+    }
+
+    /// Moves the mirror so the grabbed spot of its title bar is under p.
+    unsafe fn drag_to(target: HWND, p: POINT) {
+        let Drag::Ours { grab, .. } = drag() else { return };
+        let _ = SetWindowPos(target, None, p.x - grab.x, p.y - grab.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+
+    /// Every mouse move on the PC waits for this, so it only notes that there was one; moved() does the work.
+    unsafe extern "system" fn on_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if code == 0 && wp.0 as u32 == WM_MOUSEMOVE {
+            let tell = BAR.with(|b| b.borrow_mut().as_mut().and_then(|bar| (!std::mem::replace(&mut bar.told, true)).then_some(bar.me)));
+            if let Some(me) = tell {
+                let _ = PostMessageW(Some(me), WM_MOVED, WPARAM(0), LPARAM(0));
+            }
+        } else if code == 0 && wp.0 as u32 == WM_LBUTTONUP {
+            if let Some(me) = BAR.with(|b| b.borrow().as_ref().map(|bar| bar.me)) {
+                let _ = PostMessageW(Some(me), WM_MOVED, WPARAM(1), LPARAM(0));
+            }
+        }
+        CallNextHookEx(None, code, wp, lp)
+    }
+
+    /// The mouse moved, or its button was let go (released), during our drag.
+    unsafe fn moved(released: bool) {
+        let target = BAR.with(|b| {
+            b.borrow_mut().as_mut().map(|bar| {
+                bar.told = false;
+                bar.target
+            })
+        });
+        let (Some(target), Some(p), Drag::Ours { .. }) = (target, cursor(), drag()) else { return };
+        drag_to(target, p);
+        if released {
+            set_drag(Drag::None);
+        } else if at_screen_top(p, 1) && button_down() {
+            // Give the drag back to Windows, for maximizing. Snapping to a side does not work in a move handed back like
+            // this, so the sides stay ours.
+            set_drag(Drag::None);
+            let _ = PostMessageW(Some(target), WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), point_param(p));
+        }
+    }
+    // ─────────────────────────────────────────────────────────
 
     fn scale(v: i32, dpi: u32) -> i32 {
         (v as i64 * dpi as i64 / 96) as i32
@@ -472,7 +634,22 @@ mod win {
                 }
                 LRESULT(0)
             }
+            WM_MOVED => {
+                moved(wp.0 == 1);
+                LRESULT(0)
+            }
             WM_TIMER => {
+                // Backstop for a release the hooks did not report.
+                if !matches!(drag(), Drag::None) && !button_down() {
+                    set_drag(Drag::None);
+                }
+                if let Some(target) = BAR.with(|b| b.borrow().as_ref().map(|bar| bar.target)) {
+                    take_drag(target);
+                    // scrcpy's window library shifts it when the monitor's scaling changes: back under the cursor.
+                    if let Some(p) = cursor() {
+                        drag_to(target, p);
+                    }
+                }
                 follow();
                 LRESULT(0)
             }
