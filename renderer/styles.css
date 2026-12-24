@@ -1505,8 +1505,9 @@ body.github-window .editor { grid-column: 1 / -1; }
 .gh-st.s-R { color: var(--info); }
 .gh-st.s-C { color: var(--git-conflict); }
 .gh-file.conflict .gh-name { color: var(--git-conflict); }
-.gh-stashrow { border-top: 1px solid var(--border); margin-top: 4px; }
-.gh-stashrow .gh-name { font-style: italic; }
+.gh-stashhead { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 10px; margin-top: 4px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
+.gh-stashhead .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-stashago { flex-shrink: 0; font-size: 12px; color: var(--muted); }
 .gh-none { padding: 18px 12px; color: var(--muted); font-size: 12.5px; text-align: center; }
 
 .gh-commitbox { flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px; border-top: 1px solid var(--border); }

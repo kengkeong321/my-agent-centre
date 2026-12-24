@@ -144,6 +144,16 @@
   const badgeSig = (entries) => (entries || []).map((e) => `${e.path}|${e.behind || 0}|${e.ahead || 0}|${e.changed ? 1 : 0}|${e.stashed ? 1 : 0}`).join('\n');
   // ─────────────────────────────────────────────────────────
 
+  // ───── Stashes ────────────────────────────────────────────────────
+  // git's stash message as { name, branch }: 'On main: Fix login' was named; 'WIP on main: 1a2b3c4 Subject'
+  // was not, and says the commit it was made on.
+  function stashLabel(message) {
+    const m = /^(WIP on|On) (.+?): ([\s\S]*)$/.exec(String(message || ''));
+    if (!m) return { name: String(message || '') || 'Unnamed stash', branch: '' };
+    return { name: m[1] === 'On' && m[3] ? m[3] : `Unnamed, after ${m[3].replace(/^[0-9a-f]{4,40} /, '')}`, branch: m[2] };
+  }
+  // ─────────────────────────────────────────────────────────
+
   // A line of Monaco colorize() output goes into innerHTML only when its markup is nothing but spans: the
   // file's text must be escaped and no other tag present. Anything else is shown as plain text.
   function isColorLine(html) {
@@ -156,6 +166,6 @@
     lineOn, setLines, hunkKeys, hunkToggle, hunkState,
     visibleCommits, dropZone, dropBefore,
     mergeText,
-    liveTick, badgeSig,
+    liveTick, badgeSig, stashLabel,
   };
 });

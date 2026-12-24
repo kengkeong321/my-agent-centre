@@ -32,10 +32,12 @@ window.GitHubTab = function install(app) {
     busy: null, progress: '', msg: null, msgTimer: null,
     view: store.get('gh.view', 'changes') === 'history' ? 'history' : 'changes',
     unchecked: new Set(), // changed files left out of the next commit (everything else goes in)
-    sel: null, // the Changes list's selection: { kind: 'file', path } | { kind: 'stash' }
+    sel: null, // the Changes list's selection: { kind: 'file', path } | { kind: 'stash', sha }
     log: null, // { commits, unpushed: Set, more, loading }
     commit: null, // the History selection: { sha, files, message, file }
-    stash: null, // the newest stash on screen: { ref, files, message, file }
+    stash: null, // the stash on screen: { sha, files, message, file }
+    stashes: [], // every stash, newest first: { sha, message, date }
+    stashPick: new Set(), // shas ticked for Combine
     undo: null, // sha of the commit made here last, offered for Undo while it is HEAD and unpushed
     // History selection and operations (GitHub Desktop's): hsel the selected shas (Ctrl / Shift click),
     // hanchor where a Shift range starts, hfilter the filter box, drag the commits being dragged,
@@ -256,6 +258,8 @@ window.GitHubTab = function install(app) {
     G.log = null;
     G.commit = null;
     G.stash = null;
+    G.stashes = [];
+    G.stashPick.clear();
     G.undo = null;
     G.hsel.clear();
     G.hanchor = null;
@@ -298,6 +302,8 @@ window.GitHubTab = function install(app) {
     const r = await window.stage.git.info(repo);
     if (seq !== G.seq) return;
     if (!r.ok) { G.info = null; G.infoError = r.error; ghRender(); return; }
+    const sl = r.stash ? await window.stage.git.stashList(repo) : null;
+    if (seq !== G.seq) return;
     const wantLog = G.wantLog;
     const wantAb = G.wantAb;
     G.wantLog = false;
@@ -312,7 +318,10 @@ window.GitHubTab = function install(app) {
     for (const p of G.unchecked) if (!paths.has(p)) G.unchecked.delete(p);
     for (const p of G.lines.keys()) if (!paths.has(p)) G.lines.delete(p);
     if (G.sel && G.sel.kind === 'file' && !paths.has(G.sel.path)) G.sel = null;
-    if (G.sel && G.sel.kind === 'stash' && !r.stash) { G.sel = null; G.stash = null; }
+    if (!sl || sl.ok) G.stashes = sl ? sl.list : []; // a list that could not be read keeps the last one
+    const shas = new Set(G.stashes.map((x) => x.sha));
+    for (const s of G.stashPick) if (!shas.has(s)) G.stashPick.delete(s);
+    if (G.sel && G.sel.kind === 'stash' && !shas.has(G.sel.sha)) { G.sel = null; G.stash = null; }
     if (!G.sel && r.files.length) G.sel = { kind: 'file', path: r.files[0].path };
     // A merge that stopped on conflicts brings its message for the commit box, as git would.
     if ((r.state === 'merge' || r.state === 'revert' || r.squash) && !wasState && r.mergeMsg && !$('#ghSummary').value.trim()) {
@@ -372,25 +381,18 @@ window.GitHubTab = function install(app) {
   }
 
   async function ghLoadStash() {
-    // The newest stash, pinned by its sha: view, Restore and Discard all act on that one stash even if
-    // another is pushed on top meanwhile (stash@{0} would then name the other one).
-    const st = { ref: null, sha: null, files: null, file: null, message: '', count: 0 };
+    // The selected stash, by its sha: view, Restore and Discard all act on that one stash even if another
+    // is pushed on top meanwhile (stash@{N} would then name another one).
+    const sha = G.sel.sha;
+    const s = G.stashes.find((x) => x.sha === sha);
+    const st = { sha, files: null, file: null, message: s ? s.message : '', date: s ? s.date : 0 };
     G.stash = st;
     ghRenderRight();
-    const l = await window.stage.git.stashList(G.cur);
-    if (G.stash !== st) return;
-    if (!l.ok) { ghSay(l.error, true); return; }
-    const top = l.list[0];
-    if (!top || !top.sha) { st.files = []; ghRenderRight(); ghShowSelection(); return; }
-    st.ref = top.sha;
-    st.sha = top.sha;
     const f = await window.stage.git.stashFiles(G.cur, st.sha);
     if (G.stash !== st) return;
     if (!f.ok) { ghSay(f.error, true); return; }
     st.files = f.files;
     st.file = f.files[0] ? f.files[0].path : null;
-    st.message = top.message || '';
-    st.count = l.list.length;
     ghRenderRight();
     ghShowSelection();
   }
@@ -399,7 +401,7 @@ window.GitHubTab = function install(app) {
   function ghSelect(sel) {
     ghLeavePreview();
     G.sel = sel;
-    if (sel.kind !== 'stash') G.stash = null;
+    if (sel.kind !== 'stash' || (G.stash && G.stash.sha !== sel.sha)) G.stash = null;
     ghRenderFiles();
     ghRenderRight();
     ghShowSelection();
@@ -436,7 +438,7 @@ window.GitHubTab = function install(app) {
       if (!G.stash) { ghLoadStash(); ghDiffSkel(); return; }
       const f = G.stash.files && G.stash.files.find((x) => x.path === G.stash.file);
       if (!f) { if (G.stash.files) ghDiffMsg('The stash has no files.'); else ghDiffSkel(); return; }
-      show({ mode: 'stash', sha: G.stash.ref, path: f.path, oldPath: f.oldPath, status: f.status });
+      show({ mode: 'stash', sha: G.stash.sha, path: f.path, oldPath: f.oldPath, status: f.status });
       return;
     }
     const f = s && G.info && G.info.files.find((x) => x.path === s.path);
@@ -950,7 +952,7 @@ window.GitHubTab = function install(app) {
     all.checked = files.length > 0 && n === files.length && !part;
     all.indeterminate = (n > 0 && n < files.length) || part;
     all.disabled = !files.length || merging || !!G.busy;
-    const sig = JSON.stringify([files.map((f) => [f.path, f.oldPath, f.status, f.conflicted]), [...G.unchecked], [...G.lines.keys()], G.sel, i && i.stash, merging, !!G.busy, !!G.prv, loading]);
+    const sig = JSON.stringify([files.map((f) => [f.path, f.oldPath, f.status, f.conflicted]), [...G.unchecked], [...G.lines.keys()], G.sel, G.stashes, [...G.stashPick], merging, !!G.busy, !!G.prv, loading]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     if (loading) { box.replaceChildren(UI.skeleton('repos')); return; }
@@ -959,16 +961,37 @@ window.GitHubTab = function install(app) {
       onSelect: () => ghSelect({ kind: 'file', path: f.path }), menu: (e) => ghFileMenu(e, f),
       onOpen: GitRules.resolvable(f, G.prv) ? () => ghOpenConflict(f) : null,
     }));
-    if (i && i.stash) {
-      const on = !!(G.sel && G.sel.kind === 'stash');
-      rows.push(el('div', {
-        class: `gh-file gh-stashrow${on ? ' sel' : ''}`, role: 'option', 'aria-selected': String(on), title: 'Changes you stashed', onclick: () => ghSelect({ kind: 'stash' }),
-      }, el('span', { class: 'gh-path' }, el('span', { class: 'gh-name', text: 'Stashed changes' })), el('span', { class: 'gh-st', text: i.stash > 1 ? String(i.stash) : '' })));
-    }
+    if (i && G.stashes.length) rows.push(ghStashHead(), ...G.stashes.map(ghStashRow));
     if (!rows.length) rows.push(el('div', { class: 'gh-none', text: i ? 'No local changes' : '' }));
     box.replaceChildren(...rows);
     const s = box.querySelector('.gh-file.sel');
     if (s) s.scrollIntoView({ block: 'nearest' });
+  }
+  // The stashes under the changed files: a heading, then one row per stash, newest first. With two or more,
+  // each has a tick box and the heading's Combine makes the ticked ones into one.
+  function ghStashHead() {
+    const n = G.stashes.length;
+    const k = G.stashPick.size;
+    return el('div', { class: 'gh-stashhead', role: 'presentation' },
+      el('span', { class: 'grow', text: 'Stashed changes' }), n > 1 ? el('span', { class: 'gh-n', text: String(n) }) : null,
+      n > 1 ? el('button', {
+        class: 'btn sm', disabled: k < 2 || !!G.busy, title: k < 2 ? 'Tick two or more stashes to combine them into one' : `Combine the ${k} ticked stashes into one`, onclick: ghStashCombine,
+      }, k > 1 ? `Combine ${k}…` : 'Combine…') : null);
+  }
+  function ghStashRow(s) {
+    const on = !!(G.sel && G.sel.kind === 'stash' && G.sel.sha === s.sha);
+    const { name } = GitRules.stashLabel(s.message);
+    return el('div', {
+      class: `gh-file gh-stashrow${on ? ' sel' : ''}`, role: 'option', 'aria-selected': String(on), 'data-stash': s.sha,
+      title: `${s.message} · ${new Date(s.date).toLocaleString()}`, onclick: (e) => { if (!e.target.closest('input')) ghSelect({ kind: 'stash', sha: s.sha }); },
+    },
+    G.stashes.length > 1 ? el('input', { type: 'checkbox', checked: G.stashPick.has(s.sha), disabled: !!G.busy, 'aria-label': `Pick ${name} to combine`, onchange: () => ghStashTick(s.sha) }) : null,
+    el('span', { class: 'gh-path' }, el('span', { class: 'gh-name', text: name })),
+    el('span', { class: 'gh-stashago', text: timeAgo(s.date) }));
+  }
+  function ghStashTick(sha) {
+    if (!G.stashPick.delete(sha)) G.stashPick.add(sha);
+    ghRenderFiles();
   }
   function ghRenderCommitBox() {
     const i = G.info;
@@ -1110,10 +1133,12 @@ window.GitHubTab = function install(app) {
       menu = (f) => (e) => ghPathMenu(e, f);
     } else if (G.view === 'changes' && G.sel && G.sel.kind === 'stash' && G.stash) {
       const s = G.stash;
-      sig = JSON.stringify(['s', s.ref, s.message, s.files && s.files.map((f) => f.path), s.file, !!G.busy, s.count]);
+      const label = GitRules.stashLabel(s.message);
+      sig = JSON.stringify(['s', s.sha, s.message, s.files && s.files.map((f) => f.path), s.file, !!G.busy]);
       head = [
-        el('div', { class: 'gh-i-sum', text: 'Stashed changes' }),
-        el('div', { class: 'gh-i-meta' }, el('span', { text: s.message || '' }), s.count > 1 ? el('span', { text: `${s.count} stashes · showing the newest` }) : null),
+        el('div', { class: 'gh-i-sum', text: label.name }),
+        el('div', { class: 'gh-i-meta' }, el('span', { text: `Stashed${label.branch ? ` on ${label.branch}` : ''}${s.date ? ` · ${new Date(s.date).toLocaleString()}` : ''}` }),
+          s.files ? el('span', { text: `${s.files.length} changed file${s.files.length === 1 ? '' : 's'}` }) : null),
         el('div', { class: 'gh-i-acts' },
           el('button', { class: 'btn sm primary', disabled: !!G.busy, onclick: ghStashRestore }, 'Restore'),
           el('button', { class: 'btn sm', disabled: !!G.busy, onclick: ghStashDiscard }, 'Discard')),
@@ -2352,12 +2377,29 @@ window.GitHubTab = function install(app) {
     const sha = G.stash && G.stash.sha;
     if (!sha) return;
     const v = await confirmSheet({
-      title: 'Discard the stash?', text: 'The stashed changes are deleted for good.',
+      title: 'Discard the stash?', text: `The changes in “${GitRules.stashLabel(G.stash.message).name}” are deleted for good.`,
       buttons: [{ label: 'Discard stash', value: 'y', cls: 'primary' }, { label: 'Cancel', value: null }],
     });
     if (!v) return;
     const r = await ghOp('stash', () => window.stage.git.stashDrop(G.cur, sha), { log: false });
     if (r && r.ok) { G.sel = null; G.stash = null; ghRefresh(); }
+  }
+
+  // Combine: the ticked stashes become one, under the name asked for here (their own names to start with).
+  async function ghStashCombine() {
+    const picked = G.stashes.filter((s) => G.stashPick.has(s.sha));
+    if (picked.length < 2 || G.busy) return;
+    const repo = G.cur;
+    const name = await ghAsk({
+      title: `Combine ${picked.length} stashes into one?`, text: 'The new stash holds all their changes and takes their place. Your files are not touched. Name:',
+      value: picked.map((s) => GitRules.stashLabel(s.message).name).join(' + ').slice(0, 200), ok: 'Combine',
+    });
+    if (!name || G.cur !== repo) return;
+    const r = await ghOp('stash', () => window.stage.git.stashCombine(repo, picked.map((s) => s.sha), name), { log: false });
+    if (!r || !r.ok || G.cur !== repo) return;
+    G.stashPick.clear();
+    if (G.stashes.some((s) => s.sha === r.sha)) ghSelect({ kind: 'stash', sha: r.sha }); else ghRenderFiles();
+    ghSay(r.error || `${picked.length} stashes combined into one.`, !!r.error);
   }
 
   // ── History operations: GitHub Desktop's multi-select, cherry-pick, squash, reorder, reset, tags
@@ -3140,6 +3182,12 @@ window.GitHubTab = function install(app) {
     $('#ghCommit').addEventListener('click', ghCommit);
     for (const id of ['#ghSummary', '#ghDesc']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); if (!$('#ghCommit').disabled) ghCommit(); } });
     $('#ghFiles').addEventListener('keydown', (e) => {
+      if (e.target.closest('button, input')) return; // Combine and the tick boxes have their own keys
+      if (e.key === ' ' && G.sel && G.sel.kind === 'stash') {
+        e.preventDefault();
+        if (G.stashes.length > 1 && !G.busy) ghStashTick(G.sel.sha);
+        return;
+      }
       if (e.key === ' ' && G.sel && G.sel.kind === 'file' && !(G.info && G.info.state === 'merge')) {
         e.preventDefault();
         const p = G.sel.path;
@@ -3150,7 +3198,7 @@ window.GitHubTab = function install(app) {
         ghLinesPaint();
         return;
       }
-      ghListKeys(e, $('#ghFiles'), (row) => ghSelect(row.classList.contains('gh-stashrow') ? { kind: 'stash' } : { kind: 'file', path: row.dataset.path }));
+      ghListKeys(e, $('#ghFiles'), (row) => ghSelect(row.dataset.stash ? { kind: 'stash', sha: row.dataset.stash } : { kind: 'file', path: row.dataset.path }));
     });
     $('#ghCommits').addEventListener('keydown', (e) => ghListKeys(e, $('#ghCommits'), (row) => { ghLeavePreview(); ghSelectCommit(row.dataset.sha); row.scrollIntoView({ block: 'nearest' }); }));
     $('#ghCFiles').addEventListener('keydown', (e) => ghListKeys(e, $('#ghCFiles'), (row) => { const t = G.view === 'history' ? G.commit : G.stash; if (t) { t.file = row.dataset.path; ghRenderRight(); ghShowSelection(); } }));
@@ -3224,7 +3272,7 @@ window.GitHubTab = function install(app) {
       reorder: (idxs, before) => ghReorder(idxs.map((k) => G.log.commits[k].sha), before == null ? null : G.log.commits[before].sha),
       cherryPick: (idxs, branch) => ghCherryPick(idxs.map((k) => G.log.commits[k].sha), branch),
       continue: () => ghContinue(), undoRewrite: () => ghUndoRewrite(),
-      stash: () => ghSelect({ kind: 'stash' }),
+      stash: (k) => { const s = G.stashes[k || 0]; if (s) ghSelect({ kind: 'stash', sha: s.sha }); },
       // Branch work: the branch menu's picking modes (pick(name) chooses a row, start() its primary button),
       // compare, rebase / squash and merge / update from the default branch, pull requests and checks.
       pick: (name) => { const b = document.querySelector(`.gh-drop [data-branch="${CSS.escape(name)}"]`); if (b) b.click(); return !!b; },

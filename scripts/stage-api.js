@@ -15,7 +15,7 @@ const on = (ch) => (cb) => {
 const FORWARDED = {
   git: ['top', 'info', 'aheadBehind', 'diff', 'fileAt', 'log', 'commitFiles', 'branches', 'stashList', 'stashFiles',
     'commit', 'discard', 'ignore', 'markResolved', 'abort', 'checkout', 'createBranch', 'renameBranch',
-    'deleteBranch', 'merge', 'stash', 'stashPop', 'stashDrop', 'undo', 'revert', 'init', 'cancel',
+    'deleteBranch', 'merge', 'stash', 'stashPop', 'stashDrop', 'stashCombine', 'undo', 'revert', 'init', 'cancel',
     'fetchMany', 'pullMany', 'cancelMany', 'resetTo', 'createTag', 'deleteTag', 'squash', 'reorder', 'cherryPick',
     'continueOp', 'undoRewrite', 'defaultBranch', 'compare', 'mergePreview', 'squashMerge', 'rebase', 'prPreview',
     'checkoutPR', 'settings', 'saveSettings', 'globalIdentity', 'setGlobalIdentity', 'avatars'],

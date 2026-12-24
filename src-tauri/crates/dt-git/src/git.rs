@@ -3323,6 +3323,124 @@ impl Git {
         .await
     }
 
+    /// Combines the stashes with these shas (two or more) into one named message, on the newest one's base
+    /// commit; the others stay. Built from git's objects alone, so the working tree and the index are not
+    /// touched. The new stash is stored before the old ones are dropped: a failure on the way leaves one
+    /// stash too many, never one too few.
+    /// → { ok, sha } | { ok, sha, error } (an old one could not be dropped) | { ok: false, conflict, files }
+    /// when they change the same lines, with every stash left as it was.
+    pub async fn stash_combine(&self, repo: &Value, shas: &Value, message: &Value) -> Value {
+        let want: Vec<String> = shas.as_array().map(|a| a.iter().map(|x| str_or(Some(x)).to_lowercase()).collect()).unwrap_or_default();
+        let name = js::take_chars(str_or(Some(message)).split_whitespace().collect::<Vec<_>>().join(" ").as_str(), 200);
+        self.with(repo, true, |top| async move {
+            if name.is_empty() {
+                return Ok(fail("Enter a name for the stash."));
+            }
+            let l = self.run0(&top, &["stash", "list", "--format=%H"]).await;
+            let picked: Vec<String> = words(&l.stdout).iter().map(|h| h.to_lowercase()).filter(|h| want.contains(h)).collect(); // newest first
+            if want.iter().any(|h| !picked.contains(h)) {
+                return Ok(fail("That stash no longer exists."));
+            }
+            if picked.len() < 2 {
+                return Ok(fail("Pick at least two stashes."));
+            }
+            let index = npath::join(&self.git_dir(&top).await, &format!("dt-index-{}-{}", std::process::id(), now_ms()));
+            let made = Box::pin(self.stash_combined(&top, &picked, &name, &index)).await;
+            let _ = tokio::fs::remove_file(&index).await;
+            let _ = tokio::fs::remove_file(format!("{index}.lock")).await;
+            let sha = match made {
+                Ok(s) => s,
+                Err(e) => return Ok(e),
+            };
+            let st = self.run0(&top, &["stash", "store", "-m", &self.subject_of(&top, &sha).await, &sha]).await;
+            if st.code != 0 || self.stash_index(&top, &json!(sha)).await.is_none() {
+                return Ok(fail(err_text(&st, Some("The combined stash could not be saved."))));
+            }
+            for old in &picked {
+                let Some(rf) = self.stash_index(&top, &json!(old)).await else { continue };
+                let r = self.run0(&top, &["stash", "drop", &rf]).await;
+                if r.code != 0 {
+                    return Ok(json!({ "ok": true, "sha": sha, "error": format!("The stashes were combined, but an old one could not be removed: {}", err_text(&r, None)) }));
+                }
+            }
+            Ok(json!({ "ok": true, "sha": sha }))
+        })
+        .await
+    }
+    async fn subject_of(&self, top: &str, sha: &str) -> String {
+        self.run0(top, &["log", "-1", "--format=%s", sha]).await.stdout.trim().to_string()
+    }
+    /// The combined stash's commit, in the shape git stash makes: parents are the base commit, the index and,
+    /// when a stash has them, the untracked files. picked: shas, newest first.
+    async fn stash_combined(&self, top: &str, picked: &[String], name: &str, index: &str) -> Result<String, Value> {
+        let clash = |files: Vec<String>| json!({ "ok": false, "conflict": true, "files": files, "error": format!("These stashes change the same part of {}, so they cannot be combined. Nothing was changed.", files.join(", ")) });
+        let out = |r: RunResult| if r.code == 0 { Ok(r.stdout.trim().to_string()) } else { Err(fail(err_text(&r, None))) };
+        let raw = |r: RunResult| if r.code == 0 { Ok(r.stdout) } else { Err(fail(err_text(&r, None))) };
+        let newest = &picked[0];
+        let base = out(self.run0(top, &["rev-parse", "--verify", "-q", &format!("{newest}^1")]).await)?;
+        // The stashed files (side "") and what was staged (side "^2") are each merged, stash by stash.
+        let mut trees: Vec<String> = Vec::new();
+        for side in ["", "^2"] {
+            let mut acc = format!("{newest}{side}");
+            for s in &picked[1..] {
+                let mt = self.run0(top, &["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", &format!("--merge-base={s}^1"), &acc, &format!("{s}{side}")]).await;
+                let recs: Vec<&str> = mt.stdout.split('\0').collect();
+                if mt.code == 1 && recs.len() > 1 {
+                    let mut files: Vec<String> = recs[1..].iter().filter(|r| !r.is_empty()).map(|r| r.to_string()).collect();
+                    files.dedup();
+                    return Err(clash(files));
+                }
+                if mt.code != 0 {
+                    return Err(fail(err_text(&mt, Some("Combining stashes needs a newer Git (2.45 or later)."))));
+                }
+                acc = recs[0].trim().to_string();
+            }
+            trees.push(acc);
+        }
+        // Untracked files: every stash's together. The same path twice must hold the same content, and none
+        // may sit where a stashed tracked file (or its folder) is, or git could not restore the stash.
+        let mut un: std::collections::BTreeMap<String, String> = Default::default();
+        let mut bad: Vec<String> = Vec::new();
+        for s in picked {
+            if self.run0(top, &["rev-parse", "--verify", "-q", &format!("{s}^3")]).await.code != 0 {
+                continue;
+            }
+            for rec in raw(self.run0(top, &["ls-tree", "-r", "-z", &format!("{s}^3")]).await)?.split('\0') {
+                let Some((meta, path)) = rec.split_once('\t') else { continue };
+                if un.insert(path.to_string(), meta.to_string()).is_some_and(|m| m != meta) {
+                    bad.push(path.to_string());
+                }
+            }
+        }
+        if !un.is_empty() {
+            let tracked = raw(self.run0(top, &["ls-tree", "-r", "-z", "--name-only", &trees[0]]).await)?;
+            let tracked: HashSet<&str> = tracked.split('\0').filter(|p| !p.is_empty()).collect();
+            let above = |p: &str| p.match_indices('/').map(|(i, _)| p[..i].to_string()).collect::<Vec<_>>();
+            bad.extend(un.keys().filter(|p| tracked.contains(p.as_str()) || above(p).iter().any(|d| tracked.contains(d.as_str()) || un.contains_key(d))).cloned());
+            bad.extend(tracked.iter().flat_map(|p| above(p)).filter(|d| un.contains_key(d)));
+        }
+        if !bad.is_empty() {
+            bad.sort();
+            bad.dedup();
+            return Err(clash(bad));
+        }
+        // "On <branch>: <name>", as git names a stash; the branch is the newest one's.
+        static ON_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new("^(?:WIP on|On) (.+?): ").expect("static regex"));
+        let subject = self.subject_of(top, newest).await;
+        let branch = ON_RE.captures(&subject).map(|m| m[1].to_string()).unwrap_or_else(|| "(no branch)".into());
+        let staged = out(self.run0(top, &["commit-tree", &format!("{}^{{tree}}", trees[1]), "-p", &base, "-m", &format!("index on {branch}: {name}")]).await)?;
+        let mut args: Vec<String> = ["commit-tree", &trees[0], "-p", &base, "-p", &staged].iter().map(|x| x.to_string()).collect();
+        if !un.is_empty() {
+            let env = [("GIT_INDEX_FILE", index)];
+            let list: String = un.iter().map(|(p, meta)| format!("{meta}\t{p}\0")).collect();
+            out(self.run(top, &["update-index", "-z", "--index-info"], RunOpts { input: Some(list.into_bytes()), ..RunOpts::env(&env) }).await)?;
+            let tree = out(self.run(top, &["write-tree"], RunOpts::env(&env)).await)?;
+            args.extend(["-p".to_string(), out(self.run0(top, &["commit-tree", &tree, "-m", &format!("untracked files on {branch}: {name}")]).await)?]);
+        }
+        args.extend(["-m".to_string(), format!("On {branch}: {name}")]);
+        out(self.run0(top, &args).await)
+    }
+
     // ── History actions
     /// Undo the last commit: its changes stay in the working tree and the message comes back for editing.
     /// Refused once the commit is on a remote.
@@ -3853,6 +3971,7 @@ impl Git {
             "stash" => self.stash(a(0), a(1)).await,
             "stashPop" => self.stash_pop(a(0), a(1)).await,
             "stashDrop" => self.stash_drop(a(0), a(1)).await,
+            "stashCombine" => self.stash_combine(a(0), a(1), a(2)).await,
             "undo" | "undoLastCommit" => self.undo_last_commit(a(0)).await,
             "revert" => self.revert(a(0), a(1)).await,
             "init" => self.init(a(0)).await,

@@ -27,6 +27,13 @@ test('syncState: what the one sync button offers, in GitHub Desktop order', () =
   assert.equal(sync(info({ lastFetched: 0 })).sub, 'Never fetched');
 });
 
+test('stashLabel: a named stash, an unnamed one, and anything else', () => {
+  assert.deepEqual(R.stashLabel('On development: Shorebird setup (a + b): two'), { name: 'Shorebird setup (a + b): two', branch: 'development' });
+  assert.deepEqual(R.stashLabel('WIP on fix/x: 1a2b3c4 Add login'), { name: 'Unnamed, after Add login', branch: 'fix/x' });
+  assert.deepEqual(R.stashLabel('custom'), { name: 'custom', branch: '' });
+  assert.deepEqual(R.stashLabel(''), { name: 'Unnamed stash', branch: '' });
+});
+
 test('opState: a squash and merge waiting for its commit reads as squash', () => {
   assert.equal(R.opState(null), null);
   assert.equal(R.opState({ state: 'rebase' }), 'rebase');

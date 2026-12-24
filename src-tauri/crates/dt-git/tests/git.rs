@@ -179,6 +179,80 @@ async fn a_stopped_clone_leaves_no_folder_so_it_can_be_tried_again() {
     }
 }
 
+// ── Combining stashes
+#[tokio::test]
+async fn stashes_combine_into_one_or_are_left_as_they_were() {
+    if !has_git() {
+        return;
+    }
+    let t = Tmp::new("dt-git-stash-");
+    let dir = t.path().to_string();
+    init_repo(&dir);
+    let g = git();
+    let d = || v(&dir);
+    let w = |n: &str, t: &str| write(&dir, n, t);
+    let mut r;
+    // 3 of 4 stashes, made on two different commits, become one; the one between them stays.
+    let mut lines: Vec<String> = (1..=9).map(|n| n.to_string()).collect();
+    let text = |l: &[String]| l.join("\n") + "\n";
+    w("n.txt", &text(&lines));
+    assert_ok!(g.commit(&d(), &json!({ "summary": "Numbers", "paths": ["n.txt"] })).await);
+    let was = lines.clone();
+    lines[0] = "one".into();
+    w("n.txt", &text(&lines));
+    w("dir/u1.txt", "u1\n");
+    let c1 = g.stash(&d(), &v("First")).await["sha"].clone();
+    w("n.txt", &text(&[&["ONE".to_string()], &was[1..]].concat()));
+    let c2 = g.stash(&d(), &v("Middle")).await["sha"].clone();
+    w("later.txt", "later\n");
+    assert_ok!(g.commit(&d(), &json!({ "summary": "Later", "paths": ["later.txt"] })).await);
+    lines = was.clone();
+    lines[8] = "nine".into();
+    w("n.txt", &text(&lines));
+    let c3 = g.stash(&d(), &v("Third")).await["sha"].clone();
+    w("u4 é.txt", "u4\n");
+    let c4 = g.stash(&d(), &Value::Null).await["sha"].clone();
+    w("later.txt", "being edited\n");
+    let shas = |l: &Value| l["list"].as_array().unwrap().iter().map(|x| x["sha"].clone()).collect::<Vec<_>>();
+    let before = shas(&g.stash_list(&d()).await);
+    r = g.stash_combine(&d(), &json!([c1, c2]), &v("x")).await;
+    assert!(!ok(&r) && r["conflict"] == true, "{r}");
+    assert_eq!(r["files"], json!(["n.txt"]));
+    for bad in [json!([c1]), json!([c1, c1]), json!([c1, "stash@{0}"]), json!([]), Value::Null] {
+        assert!(!ok(&g.stash_combine(&d(), &bad, &v("x")).await), "{bad}");
+    }
+    assert!(!ok(&g.stash_combine(&d(), &json!([c1, c3]), &v("  ")).await), "a name is needed");
+    assert_eq!(shas(&g.stash_list(&d()).await), before, "a refusal leaves every stash");
+    r = g.stash_combine(&d(), &json!([c1, c4, c3]), &v("All of it")).await;
+    assert_ok!(r);
+    assert!(r.get("error").is_none(), "{r}");
+    let all = r["sha"].clone();
+    let l = g.stash_list(&d()).await;
+    assert_eq!(shas(&l), vec![all.clone(), c2.clone()]);
+    assert_eq!(l["list"][0]["message"], "On main: All of it");
+    assert_eq!(read(&dir, "later.txt"), "being edited\n", "the working tree is not touched");
+    let mut cp: Vec<String> = g.stash_files(&d(), Some(&all)).await["files"].as_array().unwrap().iter().map(|f| s(f, "path")).collect();
+    cp.sort();
+    assert_eq!(cp, vec!["dir/u1.txt", "n.txt", "u4 é.txt"]);
+    let sd = g.diff(&d(), &json!({ "mode": "stash", "sha": all, "path": "dir/u1.txt", "status": "A" })).await;
+    assert_eq!(s(&sd, "modified"), "u1\n");
+    assert_ok!(g.stash_pop(&d(), &all).await);
+    lines[0] = "one".into();
+    assert_eq!(read(&dir, "n.txt"), text(&lines));
+    assert_eq!(read(&dir, "u4 é.txt"), "u4\n");
+    assert_ok!(g.stash_drop(&d(), &c2).await);
+    // The same new file with different content in two stashes: refused, naming it.
+    assert_ok!(g.discard(&d(), &json!([{ "path": "n.txt", "status": "M" }, { "path": "later.txt", "status": "M" }, { "path": "dir/u1.txt", "status": "A", "untracked": true }, { "path": "u4 é.txt", "status": "A", "untracked": true }])).await);
+    w("same.txt", "x\n");
+    let e1 = g.stash(&d(), &Value::Null).await["sha"].clone();
+    w("same.txt", "y\n");
+    let e2 = g.stash(&d(), &Value::Null).await["sha"].clone();
+    r = g.stash_combine(&d(), &json!([e1, e2]), &v("x")).await;
+    assert_eq!(r["files"], json!(["same.txt"]), "{r}");
+    assert_ok!(g.stash_drop(&d(), &e1).await);
+    assert_ok!(g.stash_drop(&d(), &e2).await);
+}
+
 // ── Against a real repository
 #[tokio::test]
 async fn git_commands_on_a_scratch_repository() {
