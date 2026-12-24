@@ -2,7 +2,11 @@
 //! scrcpy is found on PATH or in its winget package folder; the Android SDK's adb is handed to it (ADB)
 //! so its own bundled adb doesn't restart the adb server flutter is using.
 //!
-//! Event (to every window): `state` `{ deviceId, running: true }` / `{ deviceId, running: false, error }`.
+//! A mirror shows in its own window, or docked in the side panel of one Dev Tool window (mirror_bar).
+//!
+//! Event (to every window): `state` `{ deviceId, running: true }` (started, docked, popped out, or its window is
+//! there: `running` has the details) / `{ deviceId, running: false, error }`.
+use crate::mirror_bar::{Host, Link, Note, Rect};
 use crate::flutter::{ensure_adb_server, from, safe_arg, sdk_adb};
 use crate::js;
 use dt_core::{CallResult, Emitter};
@@ -112,12 +116,21 @@ struct Proc {
     device_id: String,
     serial: u64,
     pid: Option<u32>,
+    name: String,
+    /// The Dev Tool window it was started from or last docked in; the strip's dock button goes there.
+    home: String,
+    docked: bool,
+    link: Arc<Link>,
 }
+
+/// Window label -> the window to dock in: its label and handle. A closed one gives another main window.
+pub type FindHost = Arc<dyn Fn(&str) -> Option<(String, isize)> + Send + Sync>;
 
 struct Inner {
     procs: Mutex<Vec<Proc>>, // device id -> scrcpy, in start order
     serial: AtomicU64,
     emitter: Emitter,
+    find_host: OnceLock<FindHost>,
 }
 
 #[derive(Clone)]
@@ -127,7 +140,7 @@ pub struct Mirror {
 
 impl Mirror {
     pub fn new(emitter: Emitter) -> Self {
-        Mirror { inner: Arc::new(Inner { procs: Mutex::new(Vec::new()), serial: AtomicU64::new(0), emitter }) }
+        Mirror { inner: Arc::new(Inner { procs: Mutex::new(Vec::new()), serial: AtomicU64::new(0), emitter, find_host: OnceLock::new() }) }
     }
 
     fn procs(&self) -> MutexGuard<'_, Vec<Proc>> {
@@ -138,9 +151,88 @@ impl Mirror {
         find_scrcpy()
     }
 
-    pub fn running(&self) -> Value {
-        json!(self.procs().iter().map(|p| p.device_id.clone()).collect::<Vec<_>>())
+    pub fn set_find_host(&self, find: FindHost) {
+        let _ = self.inner.find_host.set(find);
     }
+
+    /// The live mirrors. here: docked in this window. ready: the phone's screen is up.
+    pub fn running(&self, window: &str) -> Value {
+        json!(self
+            .procs()
+            .iter()
+            .map(|p| json!({ "deviceId": p.device_id, "name": p.name, "docked": p.docked, "here": p.docked && p.home == window, "ready": p.link.ready() }))
+            .collect::<Vec<_>>())
+    }
+
+    fn changed(&self, id: &str) {
+        self.inner.emitter.emit("state", json!({ "deviceId": id, "running": true }));
+    }
+
+    // ───── Side panel ────────────────────────────────────────────────────
+    fn host(&self, window: &str) -> Option<(String, isize)> {
+        self.inner.find_host.get().and_then(|f| f(window))
+    }
+
+    /// Into a window's side panel. It stays out of sight until that page reports the panel's area.
+    pub fn dock(&self, id: &str, window: &str) -> Value {
+        let Some((label, hwnd)) = self.host(window) else { return json!({ "ok": false, "error": "No Dev Tool window to show it in." }) };
+        let link = match self.procs().iter_mut().find(|p| p.device_id == id) {
+            Some(p) => {
+                if p.docked && p.home == label {
+                    return json!({ "ok": true });
+                }
+                (p.home, p.docked) = (label, true);
+                p.link.clone()
+            }
+            None => return json!({ "ok": false }),
+        };
+        link.set_host(Some(Host { hwnd, area: None }));
+        self.changed(id);
+        json!({ "ok": true })
+    }
+
+    /// Back to a window of its own.
+    pub fn undock(&self, id: &str) -> Value {
+        let link = match self.procs().iter_mut().find(|p| p.device_id == id && p.docked) {
+            Some(p) => {
+                p.docked = false;
+                p.link.clone()
+            }
+            None => return json!({ "ok": false }),
+        };
+        link.set_host(None);
+        self.changed(id);
+        json!({ "ok": true })
+    }
+
+    /// The panel's area in its window (physical pixels), or None while something else is there.
+    fn area(&self, id: &str, window: &str, area: Option<Rect>) -> Value {
+        let link = self.procs().iter().find(|p| p.device_id == id && p.docked && p.home == window).map(|p| p.link.clone());
+        let Some((link, host)) = link.and_then(|l| l.host().map(|h| (l, h))) else { return json!({ "ok": false }) };
+        link.set_host(Some(Host { area, ..host }));
+        json!({ "ok": true })
+    }
+
+    fn docked_in(&self, window: &str) -> Vec<(String, Arc<Link>)> {
+        self.procs().iter().filter(|p| p.docked && p.home == window).map(|p| (p.device_id.clone(), p.link.clone())).collect()
+    }
+
+    /// The window's page starts over: out of sight until it reports the area again.
+    pub fn window_reloaded(&self, window: &str) {
+        for (_, link) in self.docked_in(window) {
+            if let Some(h) = link.host() {
+                link.set_host(Some(Host { area: None, ..h }));
+            }
+        }
+    }
+
+    /// The app calls this when a window is destroyed. Windows destroys a docked mirror's window with it.
+    pub fn window_closed(&self, window: &str) {
+        for (id, _) in self.docked_in(window) {
+            self.stop(&id);
+        }
+    }
+    // ─────────────────────────────────────────────────────────
 
     fn has(&self, id: &str) -> bool {
         self.procs().iter().any(|p| p.device_id == id)
@@ -148,14 +240,19 @@ impl Mirror {
 
     /// audio: where the phone's sound plays. 'phone' keeps it on the phone (--no-audio), 'both' plays it on
     /// the phone and the PC (--audio-dup, Android 13+), anything else forwards it to the PC (scrcpy's default).
-    pub async fn start(&self, device_id: Option<&Value>, name: Option<&Value>, audio: Option<&Value>) -> Value {
+    /// dock: it opens in window's side panel.
+    pub async fn start(&self, device_id: Option<&Value>, name: Option<&Value>, audio: Option<&Value>, dock: bool, window: &str) -> Value {
         let id = js::string(device_id);
         if !js::truthy(device_id) || !safe_arg(&id) {
             return json!({ "ok": false, "error": "Pick an Android device first." });
         }
         if self.has(&id) {
+            if dock {
+                self.dock(&id, window);
+            }
             return json!({ "ok": true, "already": true });
         }
+        let host = if dock { self.host(window) } else { None };
         let Some(exe) = self.find() else { return json!({ "ok": false, "error": INSTALL_HINT }) };
         // Stop kills scrcpy's whole tree, so the adb server must not be one of its children.
         ensure_adb_server().await;
@@ -164,6 +261,10 @@ impl Mirror {
             Some("phone") => args.push("--no-audio".into()),
             Some("both") => args.push("--audio-dup".into()),
             _ => {}
+        }
+        if host.is_some() {
+            // Off every screen until the strip has docked it.
+            args.extend(["--window-x=-30000".to_string(), "--window-y=-30000".into()]);
         }
         // CREATE_NO_WINDOW drops only the console scrcpy.exe would get; its SDL mirror window still shows.
         let mut cmd = dt_core::proc::command(&exe);
@@ -182,10 +283,29 @@ impl Mirror {
             }
             match cmd.spawn() {
                 Ok(c) => {
-                    procs.push(Proc { device_id: id.clone(), serial, pid: c.id() });
+                    let link = Link::new(host.as_ref().map(|h| Host { hwnd: h.1, area: None }));
+                    procs.push(Proc {
+                        device_id: id.clone(),
+                        serial,
+                        pid: c.id(),
+                        name: if js::truthy(name) { js::string(name) } else { id.clone() },
+                        docked: host.is_some(),
+                        home: host.map_or_else(|| window.to_string(), |h| h.0),
+                        link: link.clone(),
+                    });
                     // Rotate and fullscreen buttons on the mirror window, once it shows.
                     if let Some(pid) = c.id() {
-                        crate::mirror_bar::attach(pid, id.clone());
+                        let (this, device) = (self.clone(), id.clone());
+                        let note = Arc::new(move |n: Note| match n {
+                            Note::Ready => this.changed(&device),
+                            Note::Dock => {
+                                let home = this.procs().iter().find(|p| p.device_id == device).map(|p| p.home.clone());
+                                if let Some(home) = home {
+                                    this.dock(&device, &home);
+                                }
+                            }
+                        });
+                        crate::mirror_bar::attach(pid, id.clone(), link, note);
                     }
                     c
                 }
@@ -238,20 +358,44 @@ impl Mirror {
     }
 
     // ───── IPC ────────────────────────────────────────────────────
-    /// mirror:start ({ deviceId, name, audio }), mirror:stop (deviceId), mirror:running. Not `safe`.
-    pub async fn call(&self, name: &str, args: &[Value], _window: &str) -> CallResult {
+    /// mirror:start ({ deviceId, name, audio, dock }), mirror:stop (deviceId), mirror:running, mirror:dock (deviceId),
+    /// mirror:undock (deviceId), mirror:area ({ deviceId, area: { x, y, w, h } | null }), mirror:rotate
+    /// ({ deviceId, right }). Not `safe`.
+    pub async fn call(&self, name: &str, args: &[Value], window: &str) -> CallResult {
         let m = name.strip_prefix("mirror:").unwrap_or(name);
         Ok(match m {
             "start" => {
                 let o = from(args.first(), "deviceId")?;
-                self.start(o.get("deviceId"), o.get("name"), o.get("audio")).await
+                self.start(o.get("deviceId"), o.get("name"), o.get("audio"), js::truthy(o.get("dock")), window).await
             }
             "stop" => self.stop(&js::string(args.first())),
-            "running" => self.running(),
+            "running" => self.running(window),
+            "dock" => self.dock(&js::string(args.first()), window),
+            "undock" => self.undock(&js::string(args.first())),
+            "area" => {
+                let o = from(args.first(), "deviceId")?;
+                self.area(&js::string(o.get("deviceId")), window, o.get("area").and_then(area_rect))
+            }
+            "rotate" => {
+                let o = from(args.first(), "deviceId")?;
+                let id = js::string(o.get("deviceId"));
+                let link = self.procs().iter().find(|p| p.device_id == id).map(|p| p.link.clone());
+                if let Some(l) = &link {
+                    l.rotate(js::truthy(o.get("right")));
+                }
+                json!({ "ok": link.is_some() })
+            }
             _ => return Err(format!("No handler registered for '{name}'")),
         })
     }
     // ─────────────────────────────────────────────────────────
+}
+
+/// `{ x, y, w, h }` in physical pixels; None when it is not a real area.
+fn area_rect(v: &Value) -> Option<Rect> {
+    let n = |k: &str| v.get(k).and_then(Value::as_f64).filter(|n| n.abs() < 100_000.0).map(|n| n.round() as i32);
+    let (x, y, w, h) = (n("x")?, n("y")?, n("w")?, n("h")?);
+    (w > 0 && h > 0).then_some(Rect { left: x, top: y, right: x + w, bottom: y + h })
 }
 
 /// Keeps the last TAIL_CHARS of scrcpy's output for the exit error.
@@ -293,11 +437,37 @@ mod tests {
     #[tokio::test]
     async fn refusals_and_calls() {
         let m = Mirror::new(Recorder::new());
-        assert_eq!(m.start(None, None, None).await, json!({ "ok": false, "error": "Pick an Android device first." }));
-        assert_eq!(m.start(Some(&json!("a;b")), None, None).await["error"], "Pick an Android device first.");
+        assert_eq!(m.start(None, None, None, false, "w").await, json!({ "ok": false, "error": "Pick an Android device first." }));
+        assert_eq!(m.start(Some(&json!("a;b")), None, None, true, "w").await["error"], "Pick an Android device first.");
         assert_eq!(m.stop("emulator-5554"), json!({ "ok": false }));
         assert_eq!(m.call("mirror:running", &[], "w").await.unwrap(), json!([]));
         assert_eq!(m.call("mirror:start", &[], "w").await, Err("Cannot read properties of undefined (reading 'deviceId')".into()));
         m.stop_all();
+    }
+
+    #[tokio::test]
+    async fn docking_follows_the_window() {
+        let rec = Recorder::new();
+        let m = Mirror::new(rec);
+        m.set_find_host(Arc::new(|w| Some((if w == "gone" { "main" } else { w }.to_string(), 7))));
+        let link = Link::new(None);
+        m.procs().push(Proc { device_id: "a".into(), serial: 1, pid: None, name: "Pixel".into(), home: "main".into(), docked: false, link: link.clone() });
+        let area = |x: i32| json!({ "deviceId": "a", "area": { "x": x, "y": 2, "w": 30, "h": 40 } });
+        assert_eq!(m.call("mirror:area", &[area(1)], "main").await.unwrap()["ok"], false); // not docked
+        assert_eq!(m.call("mirror:dock", &[json!("a")], "main-2").await.unwrap()["ok"], true);
+        assert_eq!(link.host(), Some(Host { hwnd: 7, area: None }));
+        assert_eq!(m.running("main-2"), json!([{ "deviceId": "a", "name": "Pixel", "docked": true, "here": true, "ready": false }]));
+        assert_eq!(m.running("main")[0]["here"], false);
+        assert_eq!(m.call("mirror:area", &[area(1)], "main").await.unwrap()["ok"], false); // another window's
+        m.call("mirror:area", &[area(1)], "main-2").await.unwrap();
+        assert_eq!(link.host().unwrap().area, Some(Rect { left: 1, top: 2, right: 31, bottom: 42 }));
+        m.window_reloaded("main-2");
+        assert_eq!(link.host().unwrap().area, None);
+        assert_eq!(m.undock("a")["ok"], true);
+        assert_eq!(link.host(), None);
+        assert_eq!(m.undock("a")["ok"], false);
+        m.dock("a", "gone");
+        assert_eq!(m.running("main")[0]["here"], true);
+        assert_eq!(m.dock("b", "main")["ok"], false);
     }
 }

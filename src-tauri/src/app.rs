@@ -344,14 +344,26 @@ impl App {
                     a.flutter.window_closed(label);
                     a.explorer.window_closed(label);
                     a.search.window_closed(label);
+                    a.mirror.window_closed(label);
                 }
             }));
             let a = Arc::downgrade(&app);
             let _ = windows.on_reload.set(Arc::new(move |label: &str| {
                 if let Some(a) = a.upgrade() {
                     a.terminals.kill_owned_by(label);
+                    a.mirror.window_reloaded(label);
                 }
             }));
+            #[cfg(windows)]
+            {
+                let w = Arc::downgrade(&windows);
+                app.mirror.set_find_host(Arc::new(move |label: &str| {
+                    let w = w.upgrade()?;
+                    let mains = w.main_windows();
+                    let host = mains.iter().find(|x| x.label() == label).or(mains.first())?;
+                    Some((host.label().to_string(), host.hwnd().ok()?.0 as isize))
+                }));
+            }
             let a = Arc::downgrade(&app);
             let _ = windows.validate.set(Arc::new(move |p: &str| a.upgrade().map(|a| a.folders.validate(&json!(p))).unwrap_or(Value::Null)));
             let a = Arc::downgrade(&app);

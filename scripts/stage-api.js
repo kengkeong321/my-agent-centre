@@ -24,7 +24,7 @@ const FORWARDED = {
   github: ['accounts', 'repos', 'localMap', 'user', 'pulls', 'checks', 'orgs'],
   term: ['create', 'write', 'resize', 'kill'],
   flutter: ['detect', 'devices', 'track', 'cleanGet', 'run', 'input', 'stop', 'logs'],
-  mirror: ['start', 'stop', 'running'],
+  mirror: ['start', 'stop', 'running', 'dock', 'undock', 'area', 'rotate'],
 };
 const calls = (prefix) => Object.fromEntries(FORWARDED[prefix].map((name) => [name, call(`${prefix}:${name}`)]));
 

@@ -453,6 +453,8 @@
     explorer: { label: () => 'Explorer', icon: 'files', where: 'side' },
     // Find and replace across the folder's files (see Search).
     search: { label: () => 'Search', icon: 'search', where: 'side' },
+    // A phone's live screen (see Phone mirror).
+    mirror: { label: () => 'Phone mirror', icon: 'mirror', where: 'side' },
     // Activity and Flutter open in the bottom panel under the editor; the Flutter icon is always there
     // and its panel says so when the selected folder is not a Flutter project.
     activity: { label: () => 'Activity', icon: 'pulse', where: 'dock' },
@@ -647,6 +649,7 @@
     renderEditor();
     ghSync();
     flutterSync();
+    mirrorSync();
   }
 
   // The bottom panel's tab strip: one tab per open view, as in VS Code's panel. A tab's × closes that
@@ -5238,10 +5241,11 @@
   // ───── Flutter tab ────────────────────────────────────────────────────
   // Shown for sessions whose folder has a pubspec.yaml. Two outputs per folder — the run output
   // (clean / pub get / run) and the device log stream (flutter logs) — each with its own buffer.
-  // Mirror opens the selected Android device in a scrcpy window.
+  // Mirror opens the selected Android device in a scrcpy window; the Phone mirror side view shows it in the app.
   const F = {
     on: false, detect: new Map(), detectAt: new Map(), roots: new Map(), known: null, knownAt: 0, knownLoading: false, logs: new Map(), running: new Map(), logsOn: new Set(), exit: new Map(), runOn: new Map(),
-    mirrors: new Set(), mirrorRestart: new Map(), devices: null, loadingDevices: false, view: store.get('flutterView', 'run'), ui: null,
+    mirrors: new Map(), // device id -> { deviceId, name, docked, here, ready } (mirror.rs running)
+    mirrorRestart: new Map(), devices: null, loadingDevices: false, view: store.get('flutterView', 'run'), ui: null,
     // normPath -> the folder as main named it, so a running folder stays in the folder menu.
     paths: new Map(),
     // The project tabs: normPath -> folder, in strip order. closing: tabs closed while flutter stops, whose
@@ -5544,20 +5548,7 @@
       const r = await window.stage.mirror.start({ deviceId: d.id, name: d.name, audio: u.sound.value });
       if (!r.ok) { setView('run'); appendLog(u.cwd, `\n${r.error}\n`, 'run'); activate('flutter'); }
     });
-    // Where the mirrored phone's sound plays. scrcpy cannot switch it live, so a change while mirroring
-    // closes the mirror and reopens it with the new setting (onMirrorState does the reopen).
-    u.sound = el('select', { 'aria-label': 'Mirror sound', onchange: () => {
-      store.set('mirrorAudio', u.sound.value);
-      const d = device();
-      if (!d || !F.mirrors.has(d.id)) return;
-      F.mirrorRestart.set(d.id, { name: d.name, audio: u.sound.value });
-      window.stage.mirror.stop(d.id);
-    } },
-      el('option', { value: 'phone', title: 'Sound stays on the phone' }, '🔈 Sound: phone'),
-      el('option', { value: 'pc', title: 'Sound plays on this PC only' }, '🔊 Sound: PC'),
-      el('option', { value: 'both', title: 'Sound plays on the phone and this PC (Android 13+)' }, '🔊 Sound: both'));
-    u.sound.value = store.get('mirrorAudio', 'pc');
-    if (!u.sound.value) u.sound.value = 'pc';
+    u.sound = mirrorSound(device);
     u.clean = btn('', 'Clean + pub get', 'flutter clean, then flutter pub get', () => act(() => window.stage.flutter.cleanGet(u.cwd), 'run'));
     u.run = btn('primary', 'Run', 'flutter run on the selected device', () => {
       const d = device();
@@ -5583,7 +5574,28 @@
     return u;
   }
 
+  // Where the mirrored phone's sound plays. scrcpy cannot switch it live, so a change while mirroring
+  // closes the mirror and reopens it with the new setting (onMirrorState does the reopen).
+  function mirrorSound(device) {
+    const sel = el('select', { 'aria-label': 'Mirror sound', onchange: () => {
+      store.set('mirrorAudio', sel.value);
+      for (const x of [F.ui && F.ui.sound, M.sound]) if (x) x.value = sel.value;
+      const d = device();
+      const m = d && F.mirrors.get(d.id);
+      if (!m) return;
+      F.mirrorRestart.set(d.id, { name: d.name, audio: sel.value, dock: m.here });
+      window.stage.mirror.stop(d.id);
+    } },
+    el('option', { value: 'phone', title: 'Sound stays on the phone' }, '🔈 Sound: phone'),
+    el('option', { value: 'pc', title: 'Sound plays on this PC only' }, '🔊 Sound: PC'),
+    el('option', { value: 'both', title: 'Sound plays on the phone and this PC (Android 13+)' }, '🔊 Sound: both'));
+    sel.value = store.get('mirrorAudio', 'pc');
+    if (!sel.value) sel.value = 'pc';
+    return sel;
+  }
+
   function updateFlutter() {
+    renderMirror();
     const u = F.ui;
     if (!u) return;
     renderFlutterTabs();
@@ -5610,9 +5622,9 @@
     u.mirror.disabled = !android && !mirroring;
     setText(u.mirror, mirroring ? 'Stop mirror' : 'Mirror');
     toggle(u.mirror, 'danger', mirroring);
-    u.mirror.title = android || mirroring ? (mirroring ? 'Close the mirror window' : 'Show this phone’s screen in a window (scrcpy)') : 'Mirroring works for Android devices only';
+    u.mirror.title = android || mirroring ? (mirroring ? 'Stop showing this phone’s screen' : 'Show this phone’s screen in a window (scrcpy)') : 'Mirroring works for Android devices only';
     u.sound.disabled = !android && !mirroring;
-    u.sound.title = mirroring ? 'Where the phone’s sound plays. Changing it reopens the mirror window.' : 'Where the phone’s sound plays while mirroring. Takes effect on the next Mirror.';
+    u.sound.title = mirroring ? 'Where the phone’s sound plays. Changing it reopens the mirror.' : 'Where the phone’s sound plays while mirroring. Takes effect on the next Mirror.';
     let pill = u.ok ? 'Idle' : 'Cannot run here';
     let cls = '';
     if (running === 'run') { pill = `Running on ${F.runOn.get(u.k) || 'device'}`; cls = 'run'; }
@@ -5643,7 +5655,8 @@
       F.loadingDevices = false;
       if (quiet && !r.ok && F.devices) { updateFlutter(); devicesAgain(); return; }
       F.devices = r.devices || [];
-      if (!r.ok) appendLog(u.cwd, `${r.error}\n`, 'run');
+      F.devicesError = r.ok ? '' : r.error || '';
+      if (!r.ok && u.cwd) appendLog(u.cwd, `${r.error}\n`, 'run');
       const want = store.get('flutterDevice', '');
       u.device.replaceChildren(...(F.devices.length
         ? F.devices.map((d) => el('option', { value: d.id, text: `${d.name}${d.platform ? ` · ${d.platform}` : ''}` }))
@@ -5668,11 +5681,11 @@
     F.devTimer = setTimeout(() => { if (F.live) loadDevices({ quiet: true }); }, ms);
   }
 
-  // Called from renderShell and renderFlutter: while the Flutter panel is on screen, main runs
+  // Called from renderShell and renderFlutter: while the Flutter panel or the Phone mirror is on screen, main runs
   // `adb track-devices` and says when devices change (flutter:devicesChanged). Without the SDK's adb,
   // the list is re-read every 15 s while the window has focus.
   function flutterSync() {
-    const on = !!F.on && shown('flutter');
+    const on = (!!F.on && shown('flutter')) || shown('mirror');
     if (on === F.live) return;
     F.live = on;
     clearInterval(F.poll);
@@ -5755,19 +5768,170 @@
     if (!running) devicesAgain(); // a device change seen during the run
   }
 
+  async function loadMirrors() {
+    const list = await window.stage.mirror.running();
+    F.mirrors = new Map(list.map((m) => [m.deviceId, m]));
+  }
+
   async function onMirrorState({ deviceId, running, error }) {
-    if (running) F.mirrors.add(deviceId); else F.mirrors.delete(deviceId);
+    const was = F.mirrors.get(deviceId);
+    if (running) await loadMirrors(); else F.mirrors.delete(deviceId);
+    const m = F.mirrors.get(deviceId);
+    if (m && m.here && !(was && was.here)) { // docked here, maybe from the button on its own window
+      M.sel = deviceId;
+      M.error = '';
+      M.sent = '';
+      activate('mirror');
+    }
     // A Sound change while mirroring stopped this mirror on purpose: reopen it with the new setting.
     const again = !running && F.mirrorRestart.get(deviceId);
     if (again) {
       F.mirrorRestart.delete(deviceId);
       updateFlutter();
-      const r = await window.stage.mirror.start({ deviceId, name: again.name, audio: again.audio });
+      const r = await window.stage.mirror.start({ deviceId, name: again.name, audio: again.audio, dock: again.dock });
+      if (!r.ok && again.dock) { M.error = r.error; renderMirror(); return; }
       if (!r.ok && F.ui) { appendLog(F.ui.cwd, `\n${r.error}\n`, 'run'); setView('run'); activate('flutter'); }
       return;
     }
-    if (error && F.ui) { appendLog(F.ui.cwd, `\n[mirror] ${error}\n`, 'run'); setView('run'); activate('flutter'); }
+    if (error && was && was.docked) { if (was.here) M.error = error; }
+    else if (error && F.ui && F.ui.cwd) { appendLog(F.ui.cwd, `\n[mirror] ${error}\n`, 'run'); setView('run'); activate('flutter'); }
     updateFlutter();
+  }
+  // ─────────────────────────────────────────────────────────
+
+  // ───── Phone mirror (side view) ────────────────────────────────────────────────────
+  // The phone's live screen in the side panel. The picture is scrcpy's own window, kept over #mrSlot by
+  // mirror_bar.rs: this page only reports where the slot is, and "nowhere" while the view is closed or
+  // something of the page (a menu, a dialog) lies over the slot, since a native window covers all of the page.
+  // sent: the last area reported, as JSON. timer: runs while a mirror shows here.
+  const M = { ui: null, sound: null, sel: store.get('mirrorDevice', ''), error: '', sent: '', shownId: null, timer: null, watch: null, starting: false };
+
+  // The Android devices to pick from; a mirrored one stays listed while the device list is being read.
+  function mirrorDevices() {
+    const list = (F.devices || []).filter((d) => /^android/i.test(d.platform)).map((d) => ({ id: d.id, name: d.name }));
+    for (const m of F.mirrors.values()) if (!list.some((d) => d.id === m.deviceId)) list.push({ id: m.deviceId, name: m.name });
+    return list;
+  }
+  function mirrorDevice() {
+    const list = mirrorDevices();
+    return list.find((d) => d.id === M.sel) || list.find((d) => (F.mirrors.get(d.id) || {}).here) || list[0] || null;
+  }
+
+  function mirrorUi() {
+    if (M.ui) return M.ui;
+    const icon = (label, path, onclick) => el('button', { class: 'icon-sm', title: label, 'aria-label': label, onclick,
+      html: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>` });
+    const withId = (fn) => () => { const d = mirrorDevice(); if (d) fn(d.id); };
+    const u = {};
+    u.device = el('select', { 'aria-label': 'Phone', onchange: () => { M.sel = u.device.value; M.error = ''; store.set('mirrorDevice', M.sel); renderMirror(); } });
+    u.refresh = icon('Refresh the phone list', '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v2.5H11"/>', () => { flutterUi(); loadDevices(); });
+    u.left = icon('Rotate left', '<path d="M2.5 3v3.5H6"/><path d="M2.8 6.5A5.5 5.5 0 1 1 2.5 9"/>', withId((deviceId) => window.stage.mirror.rotate({ deviceId, right: false })));
+    u.right = icon('Rotate right', '<path d="M13.5 3v3.5H10"/><path d="M13.2 6.5A5.5 5.5 0 1 0 13.5 9"/>', withId((deviceId) => window.stage.mirror.rotate({ deviceId, right: true })));
+    u.out = icon('Open in its own window', '<path d="M9.5 2.5h4v4M13.5 2.5 8 8"/><path d="M6.5 3.5h-4v10h10v-4"/>', withId((id) => window.stage.mirror.undock(id)));
+    u.stop = icon('Stop mirror', '<path d="M4 4l8 8M12 4l-8 8"/>', withId((id) => window.stage.mirror.stop(id)));
+    M.sound = mirrorSound(mirrorDevice);
+    M.sound.title = 'Where the phone’s sound plays. Changing it reopens the mirror.';
+    u.tools = el('span', { class: 'mr-tools' }, u.left, u.right, u.out, u.stop);
+    $('#mrBar').replaceChildren(u.device, u.refresh, M.sound, u.tools);
+    M.watch = new ResizeObserver(() => mirrorArea());
+    M.watch.observe($('#mrSlot'));
+    // A click that opens a menu: checked on the next frame, not a timer tick later.
+    document.addEventListener('click', () => { if (M.timer) requestAnimationFrame(mirrorArea); });
+    M.ui = u;
+    return u;
+  }
+
+  async function mirrorShow(d) {
+    if (M.starting) return;
+    M.starting = true;
+    M.error = '';
+    renderMirror();
+    const r = F.mirrors.has(d.id) ? await window.stage.mirror.dock(d.id)
+      : await window.stage.mirror.start({ deviceId: d.id, name: d.name, audio: M.sound.value, dock: true });
+    M.starting = false;
+    if (!r.ok) M.error = r.error || 'The mirror could not open.';
+    renderMirror();
+  }
+
+  function renderMirror() {
+    if (!S.ui || !shown('mirror')) return;
+    const u = mirrorUi();
+    const list = mirrorDevices();
+    const d = mirrorDevice();
+    const m = d ? F.mirrors.get(d.id) : null;
+    const loading = F.loadingDevices || !F.devices;
+    const options = JSON.stringify(list);
+    if (u.device.dataset.sig !== options) {
+      u.device.dataset.sig = options;
+      u.device.replaceChildren(...list.map((x) => el('option', { value: x.id, text: x.name })));
+    }
+    if (d) u.device.value = d.id;
+    u.device.hidden = !list.length;
+    u.refresh.disabled = F.loadingDevices;
+    M.sound.hidden = !d;
+    u.tools.hidden = !(m && m.here);
+    for (const b of [u.left, u.right]) b.disabled = !(m && m.ready);
+
+    // What the slot says; a mirror that shows here covers it.
+    const state = m && m.here ? (m.ready ? 'live' : 'opening') : m ? 'elsewhere' : M.starting ? 'opening' : d ? 'idle' : loading ? 'loading' : 'none';
+    const slot = $('#mrSlot');
+    const sig = JSON.stringify([state, d, M.error, F.devicesError]);
+    if (slot.dataset.sig !== sig) {
+      slot.dataset.sig = sig;
+      const p = (text, cls = '') => el('p', { class: cls, text });
+      const err = M.error ? [el('p', { class: 'mr-err', role: 'alert', text: M.error })] : [];
+      const show = (label) => el('button', { class: 'btn sm primary', onclick: () => mirrorShow(d) }, label);
+      slot.replaceChildren(...({
+        live: () => [],
+        opening: () => [p('Opening the phone’s screen…', 'muted')],
+        elsewhere: () => [p(m.docked ? 'This phone is showing in another Dev Tool window.' : 'This phone is showing in its own window.'), ...err,
+          el('div', { class: 'row' }, show('Show it here'), el('button', { class: 'btn sm', onclick: () => window.stage.mirror.stop(d.id) }, 'Stop mirror'))],
+        idle: () => [...err, show('Mirror')],
+        loading: () => [p('Looking for phones…', 'muted')],
+        none: () => [p('No Android phone found.'), p(F.devicesError || 'Connect one with USB debugging on, or start an emulator.', 'muted small')],
+      })[state]());
+    }
+    mirrorTimer();
+  }
+
+  // Called from renderShell: the view opened or closed.
+  function mirrorSync() {
+    if (shown('mirror')) {
+      flutterUi(); // owns the device list
+      if (!F.devices && !F.loadingDevices) loadDevices();
+      renderMirror();
+    }
+    mirrorTimer();
+  }
+
+  function mirrorTimer() {
+    const d = shown('mirror') ? mirrorDevice() : null;
+    const on = !!(d && (F.mirrors.get(d.id) || {}).here);
+    if (on && !M.timer) M.timer = setInterval(mirrorArea, 100);
+    if (!on && M.timer) { clearInterval(M.timer); M.timer = null; }
+    mirrorArea();
+  }
+
+  // Reports the slot's place for the picked phone, in physical pixels, when it changed.
+  function mirrorArea() {
+    const d = shown('mirror') ? mirrorDevice() : null;
+    const id = d && (F.mirrors.get(d.id) || {}).here ? d.id : null;
+    if (M.shownId && M.shownId !== id) {
+      window.stage.mirror.area({ deviceId: M.shownId, area: null });
+      M.sent = '';
+    }
+    M.shownId = id;
+    if (!id) return;
+    const slot = $('#mrSlot');
+    const r = slot.getBoundingClientRect();
+    const free = (fx, fy) => { const e = document.elementFromPoint(r.left + r.width * fx, r.top + r.height * fy); return !e || slot.contains(e); };
+    const covered = [0.02, 0.5, 0.98].some((fx) => [0.01, 0.25, 0.5, 0.75, 0.99].some((fy) => !free(fx, fy)));
+    const k = window.devicePixelRatio;
+    const area = covered || r.width < 1 || r.height < 1 ? null : { x: Math.round(r.left * k), y: Math.round(r.top * k), w: Math.round(r.width * k), h: Math.round(r.height * k) };
+    const sent = JSON.stringify([id, area]);
+    if (sent === M.sent) return;
+    M.sent = sent;
+    window.stage.mirror.area({ deviceId: id, area });
   }
   // ─────────────────────────────────────────────────────────
 
@@ -8675,7 +8839,8 @@
     S.ui = loadShell();
     renderShell();
     wireUi();
-    for (const id of await window.stage.mirror.running()) F.mirrors.add(id);
+    await loadMirrors();
+    mirrorSync();
     // Chats keep running in the main process across a page reload.
     for (const c of await window.stage.chat.state()) C.chats.set(c.chatId, c);
     const codexLive = await window.stage.codex.state().catch(() => []);
@@ -8953,6 +9118,7 @@
     },
     firstSession() { const x = visibleSessions(Date.now())[0]; return x && x.s.key; },
     openFile, closeFileTab, saveDoc, key: keyCommand, startNewIn, closeNewTab,
+    mirror: { state: () => ({ devices: mirrorDevices(), mirrors: [...F.mirrors.values()], sent: M.sent, text: $('#mrSlot').innerText, error: M.error }), show: () => mirrorShow(mirrorDevice()) },
     // The Flutter project tabs: state() takes an event as main would send it.
     flutter: { state: onFlutterState, output: appendLog, tabs: () => [...F.tabs.keys()], close: flutterTabClose, pick: flutterPickFolder, selected: () => (F.ui ? F.ui.k : null), log: () => { if (FL_DOM.raf) { cancelAnimationFrame(FL_DOM.raf); flushLog(); } return F.ui ? F.ui.log.textContent : ''; } },
     explorer: {
