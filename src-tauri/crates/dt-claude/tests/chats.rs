@@ -290,6 +290,8 @@ async fn a_chat_cut_off_by_a_quit_carries_on_in_the_next_run_as_it_was() {
     until("init", || a.chat_events().iter().any(|e| e["type"] == "init")).await;
     until("the permission card", || !a.rec.named("permission").is_empty()).await;
     let sid = a.chat_events().iter().find(|e| e["type"] == "init").unwrap()["sessionId"].as_str().unwrap().to_string();
+    let card = a.rec.named("permission")[0].clone();
+    assert_eq!(a.chats.call("chat:cards", &[], "main").await.unwrap(), json!([card]), "a page that loads now still gets the card");
     // The file is already right before any quit: the updater ends the app without one.
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!((saved[0]["sessionId"].clone(), saved[0]["model"].clone()), (json!(sid), json!("haiku")));

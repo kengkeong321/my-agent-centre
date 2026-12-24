@@ -8897,6 +8897,7 @@
     for (const a of snap.agents) onAgent({ ...a, replay: true });
     ready = true;
     early.forEach(handle);
+    window.stage.chat.cards().then((l) => l.forEach((p) => { if (!C.asks.has(p.reqId)) onPermission(p); })).catch(() => {});
     if (!A.solo) window.stage.chat.cutOffs().then((l) => l.forEach(onCutOff)).catch(() => {});
     if (A.mode) {
       renderAgentsFolder();

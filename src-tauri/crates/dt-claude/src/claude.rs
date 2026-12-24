@@ -857,6 +857,7 @@ impl Chats {
             "chat:reply" => self.reply(&req()),
             "chat:state" => self.state(),
             "chat:control" => self.control(&req()).await,
+            "chat:cards" => Value::Array(self.inner.approvals.cards()),
             "chat:cutOffs" => Value::Array(lock(&self.inner.cut_offs).iter().filter(|e| now_ms().saturating_sub(e["at"].as_u64().unwrap_or(0)) < CUT_OFF_NEWS_MS).cloned().collect()),
             "chat:reloadCommands" => lists_reply(self.reload_commands(cwd.as_deref()).await),
             _ => return Err(format!("No handler registered for '{name}'")),
@@ -1771,6 +1772,10 @@ impl Inner {
             if ty == "system" && subtype == "init" {
                 let (sid, cwd, mode) = {
                     let mut cs = chat.st();
+                    // A resume can come back under a new id: the old one is not a chat of its own to continue.
+                    if let Some(old) = cs.session_id.take().filter(|o| m["session_id"] != json!(o)) {
+                        self.unfinished.remove(&old);
+                    }
                     cs.session_id = m.get("session_id").and_then(Value::as_str).map(String::from);
                     if let Some(pm) = m.get("permissionMode").filter(|v| truthy(v)) {
                         cs.mode = js_str(Some(pm));

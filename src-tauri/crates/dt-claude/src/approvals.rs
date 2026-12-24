@@ -94,6 +94,8 @@ pub struct AskInfo {
 
 struct Ask {
     info: AskInfo,
+    /// The 'permission' event it was shown with.
+    card: Value,
     resolve: Option<Resolve>,
     release: Option<Release>,
 }
@@ -137,7 +139,6 @@ impl Approvals {
             ts,
             bridge: h.release.is_some(),
         };
-        lock(&self.asks).push((req_id.clone(), Ask { info, resolve: h.resolve, release: h.release }));
         let mut p = Map::new();
         p.insert("reqId".into(), json!(req_id));
         p.insert("chatId".into(), json!(h.chat_id));
@@ -156,7 +157,9 @@ impl Approvals {
         for (k, v) in h.meta {
             p.insert(k, v);
         }
-        self.emitter.emit("permission", Value::Object(p));
+        let card = Value::Object(p);
+        lock(&self.asks).push((req_id.clone(), Ask { info, card: card.clone(), resolve: h.resolve, release: h.release }));
+        self.emitter.emit("permission", card);
         req_id
     }
 
@@ -179,6 +182,11 @@ impl Approvals {
 
     pub fn get(&self, req_id: &str) -> Option<AskInfo> {
         lock(&self.asks).iter().find(|(id, _)| id == req_id).map(|(_, a)| a.info.clone())
+    }
+
+    /// The cards still waiting, for a page that loads after they were shown.
+    pub fn cards(&self) -> Vec<Value> {
+        lock(&self.asks).iter().map(|(_, a)| a.card.clone()).collect()
     }
 
     /// Every held prompt as (reqId, ask) pairs, oldest first.
@@ -242,7 +250,7 @@ impl Approvals {
             asks.remove(i).1
         };
         self.emitter.emit("permission-done", json!({ "reqId": req_id }));
-        let Ask { info, resolve, release } = a;
+        let Ask { info, resolve, release, .. } = a;
         let resolve = |v: Value| {
             if let Some(r) = resolve {
                 r(v)

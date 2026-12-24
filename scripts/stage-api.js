@@ -108,6 +108,8 @@ window.stage = {
     onPermission: on('chat:permission'),
     onPermissionDone: on('chat:permission-done'),
     onAutoAllowed: on('chat:auto-allowed'),
+    // The permission cards still waiting, for a page that loads after they were shown.
+    cards: call('chat:cards'),
     // Working chats that were cut off (the app closed, a process died): { sessionId, cwd, continued, reason }.
     cutOffs: call('chat:cutOffs'),
     onCutOff: on('chat:cut-off'),
