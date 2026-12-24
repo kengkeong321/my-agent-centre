@@ -3,9 +3,11 @@
 //! every session start, so a `claude update` is picked up without a restart.
 //!
 //! Events (all windows): 'chat' (the page's chat:event), 'permission', 'permission-done', 'auto-allowed'
-//! (approvals.rs, re-emitted under the same names) and 'rate-limit' (usage.rs re-reads /usage).
+//! (approvals.rs, re-emitted under the same names), 'rate-limit' (usage.rs re-reads /usage) and 'cut-off'
+//! (a working chat was cut off, and whether it was continued; see "Cut-off chats").
 use crate::approvals::{js_str, now_ms, plan_auto_allow, plan_auto_allow_on, truthy, Approvals, HoldReq};
 use crate::claude_stream::{lock, CanUseTool, Input, Query, QueryOptions, ToolPermissionContext};
+use crate::unfinished::{self, Unfinished};
 use dt_core::{chat_rules, dirs, file_types, CallResult, Emitter};
 use futures_util::future::BoxFuture;
 use futures_util::FutureExt;
@@ -26,6 +28,12 @@ const SPARE_MS: u64 = 5 * 60 * 1000;
 /// Streamed text is batched this long per chat before it crosses IPC.
 const DELTA_MS: u64 = 30;
 const LIST_TIMEOUT_MS: u64 = 30000;
+/// Before a chat whose process died is continued, and between tries while Claude Code updates.
+const CONTINUE_WAIT_MS: u64 = 2000;
+/// How long a continue waits for a Claude Code update to end.
+const UPDATE_WAIT_MS: u64 = 10 * 60 * 1000;
+/// A page that loads this long after a cut-off is not told about it any more.
+const CUT_OFF_NEWS_MS: u64 = 10 * 60 * 1000;
 const TOOL_BLOCKS: &[&str] = &["tool_use", "server_tool_use", "mcp_tool_use"];
 
 /// path.resolve(): absolute, '.' and '..' folded, separators made native.
@@ -82,6 +90,8 @@ fn catalog_key(rt: &Runtime, cwd: &str) -> String {
 pub struct ChatsConfig {
     pub idle_close_ms: u64,
     pub max_live: usize,
+    /// Continue a chat that was cut off while it worked; off, the page only says so.
+    pub auto_continue: bool,
 }
 
 /// Number(v) for the config values a person writes (numbers, numeric strings, booleans); None = NaN.
@@ -113,7 +123,7 @@ pub fn chats_config(cfg: &Value) -> ChatsConfig {
         }
     };
     let idle = num(c.get("idleCloseMinutes"), 10.0, 1.0, 240.0);
-    ChatsConfig { idle_close_ms: (idle as u64) * 60 * 1000, max_live: num(c.get("maxLive"), 6.0, 1.0, 50.0) as usize }
+    ChatsConfig { idle_close_ms: (idle as u64) * 60 * 1000, max_live: num(c.get("maxLive"), 6.0, 1.0, 50.0) as usize, auto_continue: c.get("autoContinue") != Some(&Value::Bool(false)) }
 }
 
 /// A live chat as pick_evictions sees it.
@@ -397,12 +407,41 @@ struct ChatState {
     /// Background tasks (commands, agents, monitors) still running, by the CLI's own list. The chat is not
     /// busy for them, but its process must stay open: closed, it never hears that they finished.
     tasks: usize,
+    /// A helper chat (a peer call's): its caller asks again, so it is never continued.
+    helper: bool,
+    /// The user stopped the last turn: what still runs in the background is not a task to continue.
+    stopped: bool,
+    /// Times this chat was continued since it last finished a turn (unfinished::MAX_TRIES).
+    tries: u64,
 }
 
 impl ChatState {
     /// In a turn, or waiting for a background task to report back.
     fn working(&self) -> bool {
         self.busy || self.tasks > 0
+    }
+}
+
+/// Why a chat was cut off: what Claude is told, and what the user is.
+#[derive(Clone, Copy)]
+enum CutOff {
+    AppClosed,
+    ProcessDied,
+}
+
+impl CutOff {
+    fn prompt(self) -> String {
+        let why = match self {
+            CutOff::AppClosed => "Dev Tool was closed or restarted while you were working",
+            CutOff::ProcessDied => "Your Claude process ended while you were working",
+        };
+        format!("{why}, so you were cut off. Carry on from where you stopped. First check what already took effect, so nothing is done twice, and start again any background command or agent that was cut off and is still needed. If you were waiting for my answer or my OK, ask me again. If the task was already finished, just say so.")
+    }
+    fn reason(self) -> &'static str {
+        match self {
+            CutOff::AppClosed => "Dev Tool was closed or restarted.",
+            CutOff::ProcessDied => "Its Claude process ended.",
+        }
     }
 }
 
@@ -483,6 +522,10 @@ struct Inner {
     prewarm_on: AtomicBool,
     /// Claude Code is being updated: no new claude.exe starts until the update ends (engines.rs).
     paused: AtomicBool,
+    /// The chats working right now, on disk (unfinished.rs).
+    unfinished: Unfinished,
+    /// This run's 'cut-off' notices, for a page that loads after they were sent.
+    cut_offs: Mutex<Vec<Value>>,
 }
 
 /// (cwd, chat id) → the `--mcp-config` value ({ mcpServers }) giving a chat the peer tools, or None.
@@ -540,6 +583,7 @@ impl Chats {
                     if let (Some(inner), Some(id)) = (w.upgrade(), chat_id) {
                         if let Some(c) = inner.get(id) {
                             c.st().mode = mode.to_string();
+                            inner.track(&c);
                         }
                     }
                 })),
@@ -557,6 +601,8 @@ impl Chats {
                 owners: Mutex::new(HashMap::new()),
                 prewarm_on: AtomicBool::new(true),
                 paused: AtomicBool::new(false),
+                unfinished: Unfinished::default(),
+                cut_offs: Mutex::new(vec![]),
             }
         });
         Chats { inner }
@@ -695,7 +741,28 @@ impl Chats {
     }
     // ─────────────────────────────────────────────────────────
 
+    /// Saves the working chats to `file` from now on, and reads the ones the last run left there.
+    pub fn keep_unfinished(&self, file: PathBuf) {
+        self.inner.unfinished.open(file);
+    }
+
+    /// Continues every chat the last run left working. The app calls it once at start, after the last
+    /// run's processes are gone. claude_on: the Claude engine switch.
+    pub async fn continue_unfinished(&self, claude_on: bool) {
+        for e in self.inner.unfinished.list() {
+            self.inner.continue_chat(&e.session_id, CutOff::AppClosed, claude_on).await;
+        }
+    }
+
+    /// The user signed out: the chats are over, not cut off.
+    pub fn forget_unfinished(&self) {
+        self.inner.unfinished.clear();
+    }
+
     pub fn close(&self, chat_id: &str) {
+        if let Some(sid) = self.inner.get(chat_id).and_then(|c| c.st().session_id.clone()) {
+            self.inner.unfinished.remove(&sid);
+        }
         self.inner.close(chat_id, false, None);
     }
 
@@ -790,6 +857,7 @@ impl Chats {
             "chat:reply" => self.reply(&req()),
             "chat:state" => self.state(),
             "chat:control" => self.control(&req()).await,
+            "chat:cutOffs" => Value::Array(lock(&self.inner.cut_offs).iter().filter(|e| now_ms().saturating_sub(e["at"].as_u64().unwrap_or(0)) < CUT_OFF_NEWS_MS).cloned().collect()),
             "chat:reloadCommands" => lists_reply(self.reload_commands(cwd.as_deref()).await),
             _ => return Err(format!("No handler registered for '{name}'")),
         })
@@ -1144,6 +1212,8 @@ impl Inner {
             Err(e) => return Ok(json!({ "ok": false, "error": format!("Could not read an attachment: {e}") })),
         };
         let settings = Settings::from(req);
+        // Set by continue_chat() only; the user's own prompt starts the count over.
+        let tries = req.get("tries").and_then(Value::as_u64).unwrap_or(0);
         let session_id = req.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
         // An edited prompt: the sent one it replaces, and its reply, are taken back first.
         let rewind_to = req.get("rewindTo").and_then(Value::as_str).filter(|s| !s.is_empty());
@@ -1160,6 +1230,7 @@ impl Inner {
             if let Some(o) = &settings.owner {
                 lock(&self.owners).insert(chat.id.clone(), o.clone());
             }
+            chat.st().tries = tries;
             // messageId: set for a steered prompt, so the page can take it back while it is unread (chat:unsend).
             let message_id = self.push_text(&chat, &text, content);
             self.touch(&chat, true);
@@ -1199,6 +1270,7 @@ impl Inner {
         if let Some(o) = owner {
             lock(&self.owners).insert(chat.id.clone(), o);
         }
+        chat.st().tries = tries;
         self.push_text(&chat, &text, content);
         self.touch(&chat, true);
         let claimed = chat.st().claimed;
@@ -1234,7 +1306,14 @@ impl Inner {
             return json!({ "ok": false, "error": format!("{} chats are working right now, the most this app runs at once (chats.maxLive in config.json). Stop one or wait for one to finish.", live.len()) });
         };
         for id in ids {
+            let Some(chat) = self.get(&id) else { continue };
+            // Its background task ends with it. Continued, it would only push another chat out.
+            let cut = self.unfinished_of(&chat);
             self.close(&id, false, Some("limit"));
+            if let Some(e) = cut {
+                self.unfinished.remove(&e.session_id);
+                self.cut_off(&e.session_id, &e.cwd, false, "It was closed to make room for another chat while its background task still ran (chats.maxLive in config.json).");
+            }
         }
         json!({ "ok": true })
     }
@@ -1415,6 +1494,7 @@ impl Inner {
         let mode = s.mode.filter(|m| MODES.contains(&m.as_str())).unwrap_or_else(|| "default".into());
         let ultracode = s.ultracode.unwrap_or(false);
         let mcp_config = self.peer_config(cwd, &id, s.helper);
+        let helper = s.helper;
         let chat = Arc::new(Chat {
             id: id.clone(),
             input,
@@ -1442,6 +1522,9 @@ impl Inner {
                 dropped: vec![],
                 steer_timer: None,
                 tasks: 0,
+                helper,
+                stopped: false,
+                tries: 0,
             }),
             questions: Mutex::new(HashMap::new()),
         });
@@ -1694,6 +1777,7 @@ impl Inner {
                     }
                     (cs.session_id.clone(), cs.cwd.clone(), cs.mode.clone())
                 };
+                self.track(&chat);
                 self.out(&chat, json!({ "type": "init", "chatId": chat.id, "sessionId": sid, "cwd": cwd, "model": m.get("model"), "mode": mode, "version": m.get("claude_code_version") }));
                 // init lists only names (slash_commands, skills); the page wants the full rows.
                 if m.get("slash_commands").is_some_and(Value::is_array) || m.get("skills").is_some_and(Value::is_array) {
@@ -1727,6 +1811,11 @@ impl Inner {
                 let aborted = m.get("terminal_reason").and_then(Value::as_str).is_some_and(|r| r.starts_with("aborted_"));
                 // more: a steered prompt is still unread and runs as the next turn, so the chat stays busy.
                 let more = self.steers_after_turn(&chat, aborted);
+                {
+                    let mut cs = chat.st();
+                    cs.stopped = aborted;
+                    cs.tries = 0;
+                }
                 if !more {
                     self.touch(&chat, false);
                 }
@@ -1782,8 +1871,111 @@ impl Inner {
             chat.st().closed = true;
             return;
         }
+        // The process ended by itself in the middle of its work: a crash, or a kill from outside.
+        let cut = self.unfinished_of(&chat);
         self.close(&chat.id, true, None);
+        if let Some(e) = cut {
+            tokio::time::sleep(Duration::from_millis(CONTINUE_WAIT_MS)).await;
+            self.continue_chat(&e.session_id, CutOff::ProcessDied, true).await;
+        }
     }
+
+    // ───── Cut-off chats ────────────────────────────────────────────────────
+    // A chat that works is listed on disk until its work ends. One that is cut off (this app closed, or its
+    // process died) is resumed as it was and told to carry on, and the page and a toast say so.
+    /// The chat's entry in the saved list; None when it does not work, or its end is not a cut-off.
+    fn unfinished_of(&self, chat: &Chat) -> Option<unfinished::Entry> {
+        let s = chat.st();
+        let work = s.busy || (s.tasks > 0 && !s.stopped);
+        if !work || s.closed || s.spare || s.helper {
+            return None;
+        }
+        Some(unfinished::Entry {
+            session_id: s.session_id.clone()?,
+            cwd: s.cwd.clone(),
+            mode: s.mode.clone(),
+            model: s.model.clone(),
+            effort: s.effort.clone(),
+            ultracode: s.ultracode,
+            tries: s.tries,
+        })
+    }
+
+    /// Lists the chat while it works, and takes it off once it does not. A closed chat keeps its last
+    /// state: that is how a quit leaves the list for the next start.
+    fn track(&self, chat: &Chat) {
+        match self.unfinished_of(chat) {
+            Some(e) => self.unfinished.put(e),
+            None => {
+                let sid = {
+                    let s = chat.st();
+                    if s.closed || s.spare || s.helper { None } else { s.session_id.clone() }
+                };
+                if let Some(sid) = sid {
+                    self.unfinished.remove(&sid);
+                }
+            }
+        }
+    }
+
+    fn cut_off(&self, session_id: &str, cwd: &str, continued: bool, reason: &str) {
+        let ev = json!({ "sessionId": session_id, "cwd": cwd, "continued": continued, "reason": reason, "at": now_ms() });
+        lock(&self.cut_offs).push(ev.clone());
+        self.emitter.emit("cut-off", ev);
+    }
+
+    /// Resumes a cut-off chat with the settings it had. The entry stays listed until the chat runs again,
+    /// with the try counted first, so a crash in between can neither lose it nor repeat it for ever.
+    async fn continue_chat(self: &Arc<Self>, session_id: &str, why: CutOff, claude_on: bool) {
+        // Gone: finished or forgotten since. Live: the user was quicker and wrote to it.
+        let Some(mut e) = self.unfinished.get(session_id) else { return };
+        if self.by_session(session_id).is_some() {
+            return;
+        }
+        if unfinished::taken_over(&dirs::claude_dir().join("projects"), session_id) {
+            self.unfinished.remove(session_id);
+            return;
+        }
+        let refused = if !chats_config(&(self.get_config)()).auto_continue {
+            Some("Continuing by itself is off (chats.autoContinue in config.json).")
+        } else if !claude_on {
+            Some("Claude is switched off in Settings.")
+        } else if e.tries >= unfinished::MAX_TRIES {
+            Some("It was continued several times and cut off each time.")
+        } else {
+            None
+        };
+        if let Some(r) = refused {
+            self.unfinished.remove(session_id);
+            self.cut_off(session_id, &e.cwd, false, r);
+            return;
+        }
+        e.tries += 1;
+        self.unfinished.put(e.clone());
+        let mut req = json!({ "sessionId": e.session_id, "cwd": e.cwd, "mode": e.mode, "ultracode": e.ultracode, "prompt": why.prompt(), "tries": e.tries });
+        if let Some(m) = &e.model {
+            req["model"] = json!(m);
+        }
+        if let Some(x) = &e.effort {
+            req["effort"] = json!(x);
+        }
+        let mut waited = 0;
+        while self.paused.load(Ordering::SeqCst) && waited < UPDATE_WAIT_MS {
+            tokio::time::sleep(Duration::from_millis(CONTINUE_WAIT_MS)).await;
+            waited += CONTINUE_WAIT_MS;
+        }
+        if self.by_session(session_id).is_some() {
+            return;
+        }
+        let r = self.send(&req).await.unwrap_or_else(|err| json!({ "ok": false, "error": err }));
+        if r["ok"] == json!(true) {
+            self.cut_off(session_id, &e.cwd, true, why.reason());
+        } else {
+            self.unfinished.remove(session_id);
+            self.cut_off(session_id, &e.cwd, false, &js_str(r.get("error")));
+        }
+    }
+    // ─────────────────────────────────────────────────────────
 
     async fn configure(&self, chat: &Chat, s: &Settings) {
         let Some(q) = chat.q() else { return };
@@ -1830,6 +2022,7 @@ impl Inner {
             let sid = chat.st().session_id.clone();
             self.emit(json!({ "type": "error", "chatId": chat.id, "sessionId": sid, "error": format!("Could not change settings: {e}") }));
         }
+        self.track(chat);
     }
 
     async fn set_options(&self, req: &Value) -> Value {
@@ -1844,8 +2037,12 @@ impl Inner {
             let mut cs = chat.st();
             cs.busy = busy;
             cs.last_used = now_ms();
+            if busy {
+                cs.stopped = false;
+            }
             cs.session_id.clone()
         };
+        self.track(chat);
         self.emit(json!({ "type": if busy { "busy" } else { "idle" }, "chatId": chat.id, "sessionId": sid }));
         self.idle_timer(chat);
     }
@@ -1853,6 +2050,7 @@ impl Inner {
     /// The CLI's list of running background tasks changed (it always sends the whole list).
     fn on_tasks(self: &Arc<Self>, chat: &Arc<Chat>, n: usize) {
         chat.st().tasks = n;
+        self.track(chat);
         self.idle_timer(chat);
     }
 

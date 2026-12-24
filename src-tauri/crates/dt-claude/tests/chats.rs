@@ -275,3 +275,58 @@ async fn lists_for_two_folders_at_once_both_answer() {
     assert_eq!(la["models"].as_array().unwrap().len(), 6);
     assert_eq!(lb["models"].as_array().unwrap().len(), 6);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_cut_off_by_a_quit_carries_on_in_the_next_run_as_it_was() {
+    let work = tempfile::tempdir().unwrap();
+    let fixture = work.path().join("fixture.jsonl");
+    derived(&["initialize"], &fixture);
+    let file = work.path().join("working-chats.json");
+    let cwd = work.path().display().to_string();
+    let a = T::new(&fixture);
+    a.chats.keep_unfinished(file.clone());
+    a.chats.send(&json!({ "cwd": cwd, "prompt": "Use the Write tool …", "model": "haiku", "effort": "low", "mode": "default" })).await.unwrap();
+    // Waiting on its permission card is mid-turn.
+    until("init", || a.chat_events().iter().any(|e| e["type"] == "init")).await;
+    until("the permission card", || !a.rec.named("permission").is_empty()).await;
+    let sid = a.chat_events().iter().find(|e| e["type"] == "init").unwrap()["sessionId"].as_str().unwrap().to_string();
+    // The file is already right before any quit: the updater ends the app without one.
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!((saved[0]["sessionId"].clone(), saved[0]["model"].clone()), (json!(sid), json!("haiku")));
+    a.chats.close_all();
+
+    let b = T::new(&fixture);
+    b.chats.keep_unfinished(file.clone());
+    b.chats.continue_unfinished(true).await;
+    let argv = |t: &T| -> Vec<String> { serde_json::from_value(t.headers()[0]["argv"].clone()).unwrap() };
+    until("the resumed process", || !b.headers().is_empty()).await;
+    let args = argv(&b).join(" ");
+    for want in [format!("--resume={sid}").as_str(), "--model haiku", "--effort low", "--permission-mode default"] {
+        assert!(args.contains(want), "{want} in {args}");
+    }
+    until("the prompt", || b.written().iter().any(|v| v["type"] == "user")).await;
+    let prompt = b.written().into_iter().find(|v| v["type"] == "user").unwrap()["message"]["content"].to_string();
+    assert!(prompt.contains("cut off") && prompt.contains("Carry on"), "{prompt}");
+    assert_eq!(b.rec.named("cut-off")[0]["continued"], true);
+    // Its turn ends: a third run has nothing to continue.
+    until("the permission card", || !b.rec.named("permission").is_empty()).await;
+    b.chats.reply(&json!({ "reqId": b.rec.named("permission")[0]["reqId"], "decision": "allow" }));
+    until("the chat goes idle", || b.chat_events().iter().any(|e| e["type"] == "idle")).await;
+    b.chats.close_all();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_whose_process_dies_mid_turn_is_continued_until_it_dies_every_time() {
+    // The fake quits (exit 3) when the prompt comes, as its fixture then wants something else.
+    let work = tempfile::tempdir().unwrap();
+    let fixture = work.path().join("fixture.jsonl");
+    std::fs::write(&fixture, "{}\n{\"in\":{\"type\":\"control_request\",\"request\":{\"subtype\":\"initialize\"}}}\n{\"in\":{\"type\":\"nothing\"}}\n").unwrap();
+    let t = T::new(&fixture);
+    let cwd = work.path().display().to_string();
+    t.chats.send(&json!({ "cwd": cwd, "sessionId": "dies-every-time", "prompt": "go" })).await.unwrap();
+    until("the give-up notice", || t.rec.named("cut-off").iter().any(|e| e["continued"] == false)).await;
+    let n = t.rec.named("cut-off");
+    assert_eq!(n.iter().filter(|e| e["continued"] == true).count(), 3, "{n:?}");
+    assert_eq!(t.headers().len(), 4, "the first process and three tries");
+}

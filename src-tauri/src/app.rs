@@ -135,6 +135,7 @@ fn chat_events(e: &str) -> Option<&'static str> {
         "permission" => Some("chat:permission"),
         "permission-done" => Some("chat:permission-done"),
         "auto-allowed" => Some("chat:auto-allowed"),
+        "cut-off" => Some("chat:cut-off"),
         _ => None,
     }
 }
@@ -261,6 +262,7 @@ impl App {
                 Arc::new(WatcherSink(weak.clone())),
             ));
             let chats = dt_claude::claude::Chats::new(Arc::new(ChatsSink(weak.clone(), sink(&windows, chat_events))), get_config.clone());
+            chats.keep_unfinished(user_dir.join(dt_claude::unfinished::FILE));
             // Messages waiting for another process's turn to end.
             let send_queue = dt_fs::send_queue::SendQueue::new(user_dir.join("send-queue.json"), chats.send_fn(), dt_fs::send_queue::SETTLE_MS, sink(&windows, queue_events));
             let bridge = dt_claude::bridge::Bridge::for_chats(sink(&windows, bridge_events), user_dir.clone(), &chats, get_config.clone(), &version);
@@ -401,13 +403,19 @@ impl App {
             windows.open_agents(std::env::var("DT_SESSION").ok().filter(|s| !s.is_empty()), std::env::var("DT_PROJECT").ok().map(Some));
         }
         app.create_tray();
-        // Claude processes a crashed or killed previous run left behind.
+        // Claude processes a crashed or killed previous run left behind; once they are gone, the chats that
+        // run left working carry on. A screenshot run continues none, unless it asks to (DT_CONTINUE).
         {
             let dir = user_dir.clone();
+            let resume = !crate::devshot::active() || std::env::var_os("DT_CONTINUE").is_some();
+            let (chats, engines) = (app.chats.clone(), app.engines.clone());
             std::thread::spawn(move || {
                 let log = |m: &str| eprintln!("{m}");
                 if let Err(e) = tauri::async_runtime::block_on(async { dt_proc::orphans::sweep(&dir, &log).await }) {
                     eprintln!("startup: orphans failed: {e}");
+                }
+                if resume {
+                    tauri::async_runtime::block_on(chats.continue_unfinished(engines.on("claude")));
                 }
             });
         }
@@ -565,6 +573,7 @@ impl App {
                     }
                 }
             }
+            "cut-off" => self.notify.on_cut_off(ev),
             "rate-limit" => self.usage.nudge(),
             _ => {}
         }

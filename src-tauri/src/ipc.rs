@@ -54,7 +54,6 @@ pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Valu
             v["snapshot"] = app.hub.snapshot();
             Ok(v)
         }
-        "chat:state" => Ok(json!([])),
 
         // ───── Windows ────────────────────────────────────────────────────
         "page:zoom" => {
@@ -124,7 +123,10 @@ pub async fn stage_call(window: tauri::WebviewWindow, ch: String, args: Vec<Valu
             let r = app.engines.call(&ch, &args, &from).await?;
             if r["ok"] == json!(true) {
                 match a0.get("engine").and_then(Value::as_str) {
-                    Some("claude") => app.chats.close_all(),
+                    Some("claude") => {
+                        app.chats.close_all();
+                        app.chats.forget_unfinished();
+                    }
                     Some("codex") => app.codex.close_all(),
                     _ => {}
                 }

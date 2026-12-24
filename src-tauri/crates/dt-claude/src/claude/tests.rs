@@ -39,6 +39,9 @@ fn chat(id: &str, sid: &str, mode: &str) -> Arc<Chat> {
             dropped: vec![],
             steer_timer: None,
             tasks: 0,
+            helper: false,
+            stopped: false,
+            tries: 0,
         }),
         questions: Mutex::new(HashMap::new()),
     })
@@ -65,11 +68,11 @@ fn ctx() -> ToolPermissionContext {
 #[test]
 fn chats_config_defaults_overrides_and_clamping() {
     let c = |v: Value| chats_config(&v);
-    assert_eq!(c(json!({})), ChatsConfig { idle_close_ms: 10 * 60 * 1000, max_live: 6 });
-    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": 3, "maxLive": 2 } })), ChatsConfig { idle_close_ms: 3 * 60 * 1000, max_live: 2 });
-    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": 0, "maxLive": 999 } })), ChatsConfig { idle_close_ms: 60 * 1000, max_live: 50 });
-    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": "x", "maxLive": null } })), ChatsConfig { idle_close_ms: 10 * 60 * 1000, max_live: 6 });
-    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": "2.5", "maxLive": true } })), ChatsConfig { idle_close_ms: 3 * 60 * 1000, max_live: 1 });
+    assert_eq!(c(json!({})), ChatsConfig { idle_close_ms: 10 * 60 * 1000, max_live: 6, auto_continue: true });
+    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": 3, "maxLive": 2 } })), ChatsConfig { idle_close_ms: 3 * 60 * 1000, max_live: 2, auto_continue: true });
+    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": 0, "maxLive": 999 } })), ChatsConfig { idle_close_ms: 60 * 1000, max_live: 50, auto_continue: true });
+    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": "x", "maxLive": null } })), ChatsConfig { idle_close_ms: 10 * 60 * 1000, max_live: 6, auto_continue: true });
+    assert_eq!(c(json!({ "chats": { "idleCloseMinutes": "2.5", "maxLive": true } })), ChatsConfig { idle_close_ms: 3 * 60 * 1000, max_live: 1, auto_continue: true });
 }
 
 fn lc(id: &str, busy: bool, last_used: u64) -> LiveChat {
@@ -567,5 +570,81 @@ async fn a_chat_with_a_background_task_has_no_idle_timeout_until_the_task_ends()
     assert_eq!(chat_events(&rec), ["busy", "idle"], "the task's end alone draws nothing on the page");
     c.inner.on_tasks(&ch, 1);
     assert!(ch.st().timer.is_none(), "a task started late stops a running timeout");
+}
+// ─────────────────────────────────────────────────────────
+
+// ───── Cut-off chats ────────────────────────────────────────────────────
+#[tokio::test]
+async fn a_chat_is_listed_while_it_works_and_a_quit_leaves_it_there() {
+    let (c, _) = chats(json!({}));
+    let ch = chat("c1", "s1", "bypassPermissions");
+    lock(&c.inner.st).chats.push(ch.clone());
+    let listed = || c.inner.unfinished.list().into_iter().map(|e| (e.session_id, e.mode)).collect::<Vec<_>>();
+    c.inner.touch(&ch, true);
+    assert_eq!(listed(), [("s1".to_string(), "bypassPermissions".to_string())]);
+    c.inner.on_tasks(&ch, 1);
+    c.inner.touch(&ch, false);
+    assert_eq!(listed().len(), 1, "a background task is work too");
+    c.inner.on_tasks(&ch, 0);
+    assert!(listed().is_empty());
+    c.inner.touch(&ch, true);
+    c.close_all();
+    assert_eq!(listed().len(), 1);
+    c.forget_unfinished();
+    assert!(listed().is_empty(), "signed out");
+}
+
+#[tokio::test]
+async fn a_stopped_turn_a_helper_and_a_closed_chat_are_not_continued() {
+    let (c, _) = chats(json!({}));
+    let (stopped, helper, closed) = (chat("c1", "s1", "default"), chat("c2", "s2", "default"), chat("c3", "s3", "default"));
+    lock(&c.inner.st).chats.extend([stopped.clone(), helper.clone(), closed.clone()]);
+    c.inner.touch(&stopped, true);
+    c.inner.on_tasks(&stopped, 1);
+    stopped.st().stopped = true; // the aborted result
+    c.inner.touch(&stopped, false);
+    helper.st().helper = true;
+    c.inner.touch(&helper, true);
+    c.inner.touch(&closed, true);
+    c.close("c3");
+    assert_eq!(c.inner.unfinished.list(), []);
+}
+
+#[tokio::test]
+async fn a_chat_that_cannot_be_continued_is_told_and_forgotten() {
+    let entry = |sid: &str, tries: u64| unfinished::Entry { session_id: sid.into(), cwd: "C:/no/such/folder".into(), mode: "default".into(), tries, ..Default::default() };
+    let news = |rec: &Recorder| rec.named("cut-off").iter().map(|e| (e["continued"].clone(), js_str(e.get("reason")))).collect::<Vec<_>>();
+    for (cfg, on, tries, says) in [
+        (json!({ "chats": { "autoContinue": false } }), true, 0, "autoContinue"),
+        (json!({}), false, 0, "switched off"),
+        (json!({}), true, unfinished::MAX_TRIES, "several times"),
+    ] {
+        let (c, rec) = chats(cfg);
+        c.inner.unfinished.put(entry("no-such-session", tries));
+        c.continue_unfinished(on).await;
+        let n = news(&rec);
+        assert!(n.len() == 1 && n[0].0 == json!(false) && n[0].1.contains(says), "{n:?}");
+        assert_eq!(c.inner.unfinished.list(), []);
+        assert_eq!(c.call("chat:cutOffs", &[], "main").await.unwrap().as_array().unwrap().len(), 1, "a page that loads later asks for it");
+    }
+    // The folder is gone: send() refuses it.
+    let (c, rec) = chats(json!({}));
+    c.set_resolver(Arc::new(|| Some(Runtime { path: "x".into(), version: "1".into(), from: "x".into() })));
+    c.inner.unfinished.put(entry("no-such-session", 0));
+    c.continue_unfinished(true).await;
+    assert!(news(&rec)[0].1.contains("Folder not found"));
+    assert_eq!(c.inner.unfinished.list(), []);
+}
+
+#[tokio::test]
+async fn a_chat_closed_for_room_with_a_task_running_is_told() {
+    let (c, rec) = chats(json!({ "chats": { "maxLive": 1 } }));
+    let ch = chat("c1", "s1", "default");
+    lock(&c.inner.st).chats.push(ch.clone());
+    c.inner.on_tasks(&ch, 1);
+    assert_eq!(c.inner.make_room(), json!({ "ok": true }));
+    let n = rec.named("cut-off");
+    assert_eq!((n.len(), n[0]["continued"].clone()), (1, json!(false)));
+    assert_eq!(c.inner.unfinished.list(), []);
 }
 // ─────────────────────────────────────────────────────────

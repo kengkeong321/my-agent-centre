@@ -4617,6 +4617,28 @@
     updateComposer();
   }
 
+  // ───── Cut-off chats ────────────────────────────────────────────────────
+  // Claude chats that were cut off while they worked, one line for all of them. The titles come from the
+  // sessions list, which fills after the first of these events, so the text is made again at boot.
+  const CUT = new Map(); // sessionId -> { cwd, continued, reason }
+
+  function onCutOff(ev) {
+    CUT.set(ev.sessionId, ev);
+    paintCutOffs();
+  }
+
+  function paintCutOffs() {
+    const name = (e) => {
+      const s = [...S.sessions.values()].find((x) => x.sessionId === e.sessionId);
+      return `“${s ? sTitle(s) : Paths.base(e.cwd)}”`;
+    };
+    const all = [...CUT.values()];
+    const on = all.filter((e) => e.continued);
+    const off = all.filter((e) => !e.continued);
+    showBanner(on.length ? `Cut off while working, now carrying on by ${on.length === 1 ? 'itself' : 'themselves'}: ${on.map(name).join(', ')}.` : '', { key: 'continued', severity: 'info' });
+    showBanner(off.length ? `Cut off while working and not continued: ${off.map((e) => `${name(e)} (${e.reason.replace(/\.$/, '')})`).join(', ')}. Send it a message to go on.` : '', { key: 'cut-off', severity: 'warn' });
+  }
+
   // ───── Reopened windows ────────────────────────────────────────────────────
   // Tells the app which chat this window shows, so the next launch reopens it there. Sent only on a
   // change, and not while a reopened window still waits for its saved session to be listed: a kill in
@@ -8818,6 +8840,7 @@
     window.stage.chat.onPermission(onPermission);
     window.stage.chat.onPermissionDone(onPermissionDone);
     window.stage.chat.onAutoAllowed(onAutoAllowed);
+    if (!A.solo) window.stage.chat.onCutOff(onCutOff);
     window.stage.flutter.onOutput((o) => appendLog(o.cwd, o.text, o.channel));
     window.stage.flutter.onState(onFlutterState);
     window.stage.flutter.onDevicesChanged(() => { if (F.live) devicesSoon(); });
@@ -8874,6 +8897,7 @@
     for (const a of snap.agents) onAgent({ ...a, replay: true });
     ready = true;
     early.forEach(handle);
+    if (!A.solo) window.stage.chat.cutOffs().then((l) => l.forEach(onCutOff)).catch(() => {});
     if (A.mode) {
       renderAgentsFolder();
       select(A.key);

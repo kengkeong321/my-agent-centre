@@ -56,6 +56,9 @@
 - **Engines.** **Get started** installs each command line with one click and runs its sign-in. The **Main
   engine** setting picks the engine for new chats. Switch an engine off in Settings; one always stays on.
   When one engine calls the other, the helper sees only the prompt in the call and the files in the folder.
+- **Cut-off chats carry on.** A Claude chat that was working when Dev Tool closed, crashed or restarted to
+  update is resumed at the next start and told to go on, and a notice names it. Set `chats.autoContinue` to
+  `false` in config.json to get only the notice. Codex chats are not continued.
 - **Updates.** At launch and every 6 hours the app installs a newer Claude Code or Codex once no chat of
   that engine is busy. A What's new pop-up lists the release notes. VS Code updates install beside the
   running copy; restart VS Code to switch.

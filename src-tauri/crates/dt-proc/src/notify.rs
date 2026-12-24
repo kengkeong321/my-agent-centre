@@ -32,6 +32,8 @@ fn kind_of(kind: &str) -> Option<(&'static str, &'static str)> {
         "done" => Some(("done", "Claude finished")),
         "ask" => Some(("needsYou", "Claude needs you")),
         "error" => Some(("errors", "Claude stopped with an error")),
+        "continued" => Some(("errors", "Claude was cut off and is carrying on")),
+        "cut-off" => Some(("errors", "Claude was cut off")),
         _ => None,
     }
 }
@@ -245,6 +247,13 @@ impl Notifications {
             let err = if js::truthy(ev.get("error")) { ev.get("error").cloned() } else { Some(json!("")) };
             self.change(&id, "error", err.as_ref(), false, None);
         }
+    }
+
+    /// A working chat was cut off: { sessionId, cwd, continued, reason }. At start its session may not be
+    /// listed yet, so its folder names the toast.
+    pub fn on_cut_off(&self, ev: &Value) {
+        let kind = if js::truthy(ev.get("continued")) { "continued" } else { "cut-off" };
+        self.show(&js::string(ev.get("sessionId")), kind, ev.get("reason"), Some(json!({ "project": ev.get("cwd") })));
     }
 
     fn hold_done(&self, id: &str) {

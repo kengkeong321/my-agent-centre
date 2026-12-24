@@ -9,5 +9,6 @@ pub mod claude_stream;
 pub mod engine_news;
 pub mod engines;
 mod logic;
+pub mod unfinished;
 pub mod usage;
 pub mod vscode;

@@ -108,6 +108,9 @@ window.stage = {
     onPermission: on('chat:permission'),
     onPermissionDone: on('chat:permission-done'),
     onAutoAllowed: on('chat:auto-allowed'),
+    // Working chats that were cut off (the app closed, a process died): { sessionId, cwd, continued, reason }.
+    cutOffs: call('chat:cutOffs'),
+    onCutOff: on('chat:cut-off'),
   },
   // Approvals bridge: prompts from VS Code and terminal sessions answered here.
   bridge: {

@@ -49,10 +49,11 @@
     "codex": { "autoUpdate": true }
   },
 
-  "_chatsHelp": "Chats run by this app. Each live chat is one claude.exe with its own MCP servers and database connections. idleCloseMinutes = an idle chat's process is closed after this many minutes (1-240); its next message resumes the same session. maxLive = the most chat processes at once (1-50); opening one more closes the least recently used idle chat, and if every chat is busy the new one is refused until one finishes.",
+  "_chatsHelp": "Chats run by this app. Each live chat is one claude.exe with its own MCP servers and database connections. idleCloseMinutes = an idle chat's process is closed after this many minutes (1-240); its next message resumes the same session. maxLive = the most chat processes at once (1-50); opening one more closes the least recently used idle chat, and if every chat is busy the new one is refused until one finishes. autoContinue = a chat that was cut off while it worked (Dev Tool closed, crashed or restarted to update, or its process died) is resumed and told to carry on; false only shows a notice.",
   "chats": {
     "idleCloseMinutes": 10,
-    "maxLive": 6
+    "maxLive": 6,
+    "autoContinue": true
   },
 
   "_bridgeHelp": "Approvals bridge: answer VS Code / terminal permission prompts in this app (Settings switch; it writes one PermissionRequest hook into ~/.claude/settings.json). port = the local port Claude Code posts prompts to (restart after changing), hosts = which hosts to take prompts from (vscode, cli, sdk, other), holdSeconds = 0 holds a prompt until answered, else hands it back to the host after that many seconds, hookTimeoutSeconds = the timeout written into the hook, keepAliveMs = how often a held request is kept alive.",
