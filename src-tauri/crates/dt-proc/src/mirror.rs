@@ -185,7 +185,7 @@ impl Mirror {
                     procs.push(Proc { device_id: id.clone(), serial, pid: c.id() });
                     // Rotate and fullscreen buttons on the mirror window, once it shows.
                     if let Some(pid) = c.id() {
-                        crate::mirror_bar::attach(pid);
+                        crate::mirror_bar::attach(pid, id.clone());
                     }
                     c
                 }

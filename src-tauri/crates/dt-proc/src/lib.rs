@@ -7,5 +7,6 @@ pub mod flutter;
 pub mod mcp_live;
 pub mod mirror;
 pub mod mirror_bar;
+mod mirror_place;
 pub mod notify;
 pub mod orphans;

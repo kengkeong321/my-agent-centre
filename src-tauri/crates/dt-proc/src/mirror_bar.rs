@@ -9,6 +9,8 @@
 //!
 //! It also moves the mirror while its title bar is dragged. Windows runs a drag inside the dragged window's own
 //! thread, which is the thread scrcpy draws on, so the picture would stand still until the button is let go.
+//!
+//! Each phone's mirror opens again where it was left, at that size, and pinned if it was (mirror_place).
 
 /// A screen rectangle in physical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,11 +48,12 @@ pub use win::attach;
 
 /// Not on Windows: scrcpy's own shortcuts still work in its window.
 #[cfg(not(windows))]
-pub fn attach(_pid: u32) {}
+pub fn attach(_pid: u32, _device: String) {}
 
 #[cfg(windows)]
 mod win {
     use super::{place, Rect};
+    use crate::mirror_place::{self, Place};
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::sync::Once;
@@ -59,8 +62,8 @@ mod win {
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
     use windows::Win32::Graphics::Gdi::{
-        BeginPaint, ClientToScreen, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, FillRgn, GetMonitorInfoW, InvalidateRect,
-        MonitorFromPoint, MonitorFromWindow, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HFONT, HGDIOBJ, MONITORINFO,
+        BeginPaint, ClientToScreen, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, EnumDisplayMonitors, FillRect, FillRgn, GetMonitorInfoW, InvalidateRect,
+        MonitorFromPoint, MonitorFromWindow, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, HGDIOBJ, HMONITOR, MONITORINFO,
         MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ScreenToClient, TRANSPARENT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -138,6 +141,12 @@ mod win {
         drag: Drag,
         /// A WM_MOVED is on its way.
         told: bool,
+        /// The phone's id, for remembering its place.
+        device: String,
+        /// What the file has, or the place it opened at when nothing is remembered yet.
+        kept: Option<Place>,
+        /// The place at the last tick: it is written once two ticks agree.
+        seen: Option<Place>,
     }
 
     thread_local! {
@@ -145,7 +154,7 @@ mod win {
     }
 
     /// Waits for scrcpy (pid) to show its window, then runs the strip on its own thread until that window is gone.
-    pub fn attach(pid: u32) {
+    pub fn attach(pid: u32, device: String) {
         let _ = std::thread::Builder::new().name("mirror-bar".into()).spawn(move || {
             unsafe {
                 let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -158,9 +167,9 @@ mod win {
                 if start.elapsed() > WAIT_FOR_WINDOW {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(30));
             };
-            unsafe { run(target, pid) };
+            unsafe { run(target, pid, device) };
         });
     }
 
@@ -187,7 +196,7 @@ mod win {
         f.found
     }
 
-    unsafe fn run(target: HWND, pid: u32) {
+    unsafe fn run(target: HWND, pid: u32, device: String) {
         static REGISTER: Once = Once::new();
         let Ok(module) = GetModuleHandleW(None) else { return };
         REGISTER.call_once(|| {
@@ -206,10 +215,13 @@ mod win {
         };
         let round = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(me, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, std::mem::size_of_val(&round) as u32);
+        // Before anything here can save, or scrcpy's own spot would replace the remembered one.
+        let pinned = restore(target, &device);
+        let kept = place_now(target, pinned);
         // The mirror moves, resizes, rotates or goes fullscreen: follow it at once.
         let hook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_move), pid, 0, WINEVENT_OUTOFCONTEXT);
         let drag_hook = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, None, Some(on_drag), pid, 0, WINEVENT_OUTOFCONTEXT);
-        BAR.with(|b| *b.borrow_mut() = Some(Bar { me, target, dpi: 0, font: HFONT::default(), pin_font: HFONT::default(), pinned: false, inside: false, hover: None, pressed: None, tracking: false, last: None, hook, drag_hook, drag: Drag::None, told: false }));
+        BAR.with(|b| *b.borrow_mut() = Some(Bar { me, target, dpi: 0, font: HFONT::default(), pin_font: HFONT::default(), pinned, inside: false, hover: None, pressed: None, tracking: false, last: None, hook, drag_hook, drag: Drag::None, told: false, device, kept, seen: kept }));
         follow();
         // Backstop for what the hook does not report: the mirror closing, minimizing or coming back.
         SetTimer(Some(me), 1, 250, None);
@@ -244,6 +256,98 @@ mod win {
             take_drag(hwnd);
         }
     }
+
+    // ───── Remembered place ────────────────────────────────────────────────────
+    /// Every monitor's area without the taskbar.
+    unsafe fn work_areas() -> Vec<Rect> {
+        unsafe extern "system" fn each(m: HMONITOR, _dc: HDC, _r: *mut RECT, lp: LPARAM) -> BOOL {
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(m, &mut info).as_bool() {
+                (*(lp.0 as *mut Vec<Rect>)).push(rect(info.rcWork));
+            }
+            BOOL(1)
+        }
+        let mut all: Vec<Rect> = Vec::new();
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut all as *mut Vec<Rect> as isize));
+        all
+    }
+
+    /// The window's outer rectangle and its picture area's size.
+    unsafe fn measure(target: HWND) -> Option<(RECT, (i32, i32))> {
+        let (mut outer, mut client) = (RECT::default(), RECT::default());
+        GetWindowRect(target, &mut outer).ok()?;
+        GetClientRect(target, &mut client).ok()?;
+        (client.right > 0 && client.bottom > 0).then_some((outer, (client.right, client.bottom)))
+    }
+
+    /// Puts the mirror back where this phone's was left. True: it was pinned. When the screen it was on is gone, scrcpy's
+    /// own spot stays.
+    unsafe fn restore(target: HWND, device: &str) -> bool {
+        let Some(old) = mirror_place::load(&mirror_place::file(), device) else { return false };
+        // Twice: on a monitor with another scaling, Windows resizes the window as it arrives.
+        for _ in 0..2 {
+            let Some((outer, now)) = measure(target) else { break };
+            let (edge_w, edge_h) = (outer.right - outer.left - now.0, outer.bottom - outer.top - now.1);
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: old.x + old.w / 2, y: old.y + edge_h }, MONITOR_DEFAULTTONEAREST), &mut info);
+            let work = rect(info.rcWork);
+            let (w, h) = mirror_place::fit((old.w, old.h), now, (work.right - work.left - edge_w, work.bottom - work.top - edge_h));
+            let (w, h) = (w + edge_w, h + edge_h);
+            let spot = Rect { left: old.x, top: old.y, right: old.x + w, bottom: old.y + h };
+            if !mirror_place::reachable(spot, scale(30, GetDpiForWindow(target).max(96)), &work_areas()) {
+                break;
+            }
+            if (outer.left, outer.top, outer.right, outer.bottom) == (spot.left, spot.top, spot.right, spot.bottom) {
+                break;
+            }
+            let _ = SetWindowPos(target, None, spot.left, spot.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        old.pinned && set_topmost(target, true)
+    }
+
+    /// The mirror's place, unless it is minimized, maximized or fullscreen: those are not where it was left.
+    unsafe fn place_now(target: HWND, pinned: bool) -> Option<Place> {
+        if !IsWindowVisible(target).as_bool() || IsIconic(target).as_bool() || IsZoomed(target).as_bool() {
+            return None;
+        }
+        let (outer, (w, h)) = measure(target)?;
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            return None;
+        }
+        let m = info.rcMonitor;
+        if outer.left <= m.left && outer.top <= m.top && outer.right >= m.right && outer.bottom >= m.bottom {
+            return None;
+        }
+        Some(Place { x: outer.left, y: outer.top, w, h, pinned })
+    }
+
+    /// Writes the place down once it has settled. Not left for the close: stopping kills scrcpy, and at quit this
+    /// thread goes with the app.
+    unsafe fn remember() {
+        let Some((target, pinned)) = BAR.with(|b| b.borrow().as_ref().map(|bar| (bar.target, bar.pinned))) else { return };
+        if !matches!(drag(), Drag::None) || button_down() {
+            return;
+        }
+        let Some(now) = place_now(target, pinned) else { return };
+        let due = BAR.with(|b| {
+            let mut b = b.borrow_mut();
+            let bar = b.as_mut()?;
+            let settled = bar.seen.replace(now) == Some(now);
+            (settled && bar.kept != Some(now)).then(|| bar.device.clone())
+        });
+        if let Some(device) = due {
+            // Not written: tried again on the next tick.
+            if mirror_place::save(&mirror_place::file(), &device, now).is_ok() {
+                BAR.with(|b| {
+                    if let Some(bar) = b.borrow_mut().as_mut() {
+                        bar.kept = Some(now);
+                    }
+                });
+            }
+        }
+    }
+    // ─────────────────────────────────────────────────────────
 
     // ───── Title bar drag ────────────────────────────────────────────────────
     fn drag() -> Drag {
@@ -651,6 +755,7 @@ mod win {
                     }
                 }
                 follow();
+                remember();
                 LRESULT(0)
             }
             WM_DESTROY => {
