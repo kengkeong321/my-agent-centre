@@ -1651,6 +1651,7 @@
   // loads, so a missing file leaves the path as plain text and no broken icon; an empty row goes.
   // Under a player: its file name, and for a file on this computer a button that shows it in File Explorer,
   // in place of the player's Download item. An online file keeps Download; its progress shows here too.
+  // A video also gets a Full screen button here: a narrow player hides its own inside the three-dot menu.
   function mediaStrip(refs) {
     if (!refs.length) return null;
     const row = el('div', { class: 'msg-media' });
@@ -1682,11 +1683,14 @@
   function paintMediaFile(row, r) {
     const d = (!r.path && downloads.get(row.dataset.url)) || {};
     const file = r.path || d.path;
+    const video = row.parentElement.querySelector('video');
     const note = d.state === 'progress' ? `Downloading…${d.pct == null ? '' : ` ${d.pct}%`}`
       : d.state === 'done' ? 'Downloaded' : d.state === 'failed' ? `Download failed: ${d.error}` : '';
     row.replaceChildren(...[
       el('span', { class: 'media-name', text: d.name || r.name, title: file || r.src }),
       note ? el('span', { class: `media-note${d.state === 'failed' ? ' bad' : ''}`, text: note }) : null,
+      video ? el('button', { type: 'button', class: 'btn sm',
+        onclick: () => video.requestFullscreen().catch((e) => showBanner(`Could not open full screen: ${e.message}`)) }, 'Full screen') : null,
       file ? el('button', { type: 'button', class: 'btn sm',
         onclick: () => window.stage.explorer.reveal(file).then((x) => { if (!x.ok) showBanner(x.error); }) }, 'Open in File Explorer') : null,
       d.state === 'progress' && d.pct != null ? el('i', { class: 'media-bar', style: `width:${d.pct}%`, 'aria-hidden': 'true' }) : null,

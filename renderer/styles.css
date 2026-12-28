@@ -1142,7 +1142,8 @@ body.github-window .editor { grid-column: 1 / -1; }
 .msg-media button.media-tile:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .msg-media .media-tile img { display: block; max-width: 240px; max-height: 180px; object-fit: contain; }
 .msg-media .media-tile.video { max-width: 100%; }
-.msg-media .media-tile video { display: block; max-width: 100%; max-height: 320px; }
+.msg-media .media-tile video { display: block; max-width: 100%; max-height: 320px; margin: 0 auto; }
+.msg-media .media-tile video:fullscreen { max-height: none; }
 .msg-media .media-tile.audio { border: 0; background: transparent; width: min(100%, 360px); }
 .msg-media .media-tile audio { display: block; width: 100%; }
 .msg-media .media-file { position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; }
