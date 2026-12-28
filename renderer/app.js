@@ -1665,7 +1665,7 @@
         img.addEventListener('load', () => { tile.hidden = false; });
         img.addEventListener('error', () => drop(tile));
       } else {
-        const media = el(r.kind, { src: r.src, controls: true, controlslist: r.path ? 'nodownload' : null, preload: 'metadata', title: r.path || r.src, 'aria-label': r.name });
+        const media = el(r.kind, { src: r.src, controls: true, controlslist: r.path ? 'nodownload' : null, preload: 'metadata', title: r.kind === 'video' ? null : r.path || r.src, 'aria-label': r.name });
         tile = el('div', { class: `media-tile ${r.kind}`, hidden: true }, media,
           el('div', { class: 'media-file', 'data-url': r.path ? null : media.src }));
         paintMediaFile(tile.lastChild, r);
