@@ -2412,10 +2412,11 @@
           else sum.replaceChildren(`Thought for ${b.end - b.at < 1000 ? '1s' : fmtDur(b.end - b.at)}`);
         }
       }
-      if (n._len === b.text.length) continue;
-      n._len = b.text.length;
+      const len = b.ready ? `ready ${b.text}` : b.text.length;
+      if (n._len === len) continue;
+      n._len = len;
       if (b.kind === 'thinking') n.querySelector('pre').textContent = b.text;
-      else if (b.kind === 'tool') { const dt = n.querySelector('.dt'); setText(dt, b.text || 'Preparing…'); dt.title = b.text || ''; }
+      else if (b.kind === 'tool') { const dt = n.querySelector('.dt'); setText(dt, b.text || (b.ready ? '' : 'Preparing…')); dt.title = b.text || ''; }
       else n.innerHTML = Markdown.render(b.text);
     }
     if (S.activity.stick && box._toBottom) box._toBottom();
@@ -4562,7 +4563,7 @@
 
   function onChatEvent(ev) {
     // Stream and command-list events skip the per-chat bookkeeping below (it ran for every token).
-    if (ev.type === 'delta' || ev.type === 'stream-start' || ev.type === 'stream-end' || ev.type === 'assistant') { onStreamEvent(ev); return; }
+    if (ev.type === 'delta' || ev.type === 'stream-start' || ev.type === 'stream-end' || ev.type === 'tool-input' || ev.type === 'assistant') { onStreamEvent(ev); return; }
     if (ev.type === 'commands') { onCommandsEvent(ev); return; }
     if (!ev.chatId) return;
     let c = C.chats.get(ev.chatId);

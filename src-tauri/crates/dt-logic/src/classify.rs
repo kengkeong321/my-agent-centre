@@ -115,7 +115,8 @@ pub fn clip90(s: &str) -> String {
     clip(s, 90)
 }
 
-fn detail_of(tool: &str, input: &Value, config: &Value) -> String {
+/// A tool call in a few words: its command, file, pattern or MCP tool (config.detailFields).
+pub fn detail_of(tool: &str, input: &Value, config: &Value) -> String {
     let empty = json!({});
     let input = if js::truthy(Some(input)) { input } else { &empty };
     let at = |k: &str| js::get(Some(input), k);

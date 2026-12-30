@@ -133,7 +133,8 @@
   // Ends every block of a message that has no end yet.
   const stopBlocks = (m, now, below) => { for (const [i, b] of m.blocks) if (b.end == null && (below == null || i < below)) b.end = now; };
   // Applies one stream event: a text, thinking or tool delta grows its block (a new block stops the ones
-  // before it), stream-start opens the message, any other event ends it. Returns 'delta', 'start' or 'end',
+  // before it), tool-input is a tool block's finished input in a few words (found by its tool_use id),
+  // stream-start opens the message, any other event ends it. Returns 'delta', 'start' or 'end',
   // or null when the event is not kept.
   function applyStream(st, ev, now) {
     if (!ev.sessionId) return null;
@@ -149,6 +150,12 @@
       }
       b.text += ev.text || '';
       return 'delta';
+    }
+    if (ev.type === 'tool-input') {
+      for (const m of st.get(ev.sessionId) || []) {
+        for (const b of m.blocks.values()) if (b.kind === 'tool' && ev.toolId && b.toolId === ev.toolId) { b.text = ev.text || ''; b.ready = true; return 'delta'; }
+      }
+      return null; // the transcript's row already replaced it
     }
     if (ev.type === 'stream-start') { streamMsg(st, ev.sessionId, ev.messageId); return 'start'; }
     const m = streamMsg(st, ev.sessionId, ev.messageId);
@@ -178,10 +185,17 @@
     if (keep.length) st.set(sessionId, keep); else st.delete(sessionId);
   }
   // The turn ended or the chat closed while messages were still streaming (an interrupt, an error, a
-  // process that died): they are finished as they stand, so pruneStream's rules drop them. → how many.
+  // process that died): they are finished as they stand, so pruneStream's rules drop them. A tool whose
+  // input was never finished did not run and never reaches the transcript, so it goes at once. → how many
+  // messages changed.
   function endStreams(st, sessionId, now) {
     let n = 0;
-    for (const m of st.get(sessionId) || []) if (!m.final) { m.final = true; m.at = now; stopBlocks(m, now); n++; }
+    for (const m of st.get(sessionId) || []) {
+      let changed = !m.final;
+      if (!m.final) { m.final = true; m.at = now; stopBlocks(m, now); }
+      for (const [i, b] of m.blocks) if (b.kind === 'tool' && !b.ready && !b.text) { m.blocks.delete(i); changed = true; }
+      if (changed) n++;
+    }
     return n;
   }
   // The blocks to draw, in order: text needs text; a thinking or tool block shows from its start. A
@@ -204,6 +218,8 @@
   // in for it, and two same prompts need two new items.
   // The prompt as both sides spell it: the "Attached files" list differs (the backend adds type and size).
   const promptKey = (text) => String(text || '').split('\n\nAttached files:')[0].replace(/\s+/g, ' ').trim();
+  // The same for a user item that may be several prompts joined, each with its own "Attached files" list.
+  const joinedKey = (text) => String(text || '').replace(/\n\nAttached files:(\n- [^\n]*)*/g, '').replace(/\s+/g, ' ').trim();
   const isPrompt = (x) => x && x.role === 'user' && !x.command;
   const itemKey = (x) => `${x.ts == null ? '' : x.ts}|${promptKey(x.text)}`;
   const countKeys = (items) => {
@@ -223,14 +239,39 @@
     list.push(p);
     return p;
   }
-  // Entries the transcript now has go, oldest first, each taking one new user item with its words. One
-  // still there 15 s after its turn ended goes too: the transcript is final by then. → how many went.
+  // Entries sent one after the other that the transcript has as one new user item: the CLI joins the
+  // prompts still unread after a Stop with line breaks. → the entries.
+  function joinedPrompts(list, items) {
+    const gone = new Set();
+    const have = countKeys(items);
+    for (const x of items || []) {
+      if (!isPrompt(x)) continue;
+      const k = itemKey(x);
+      const want = joinedKey(x.text);
+      for (let i = 0; i < list.length; i++) {
+        const run = [];
+        let key = '';
+        for (let j = i; j < list.length && key.length < want.length; j++) {
+          const p = list[j];
+          if (gone.has(p) || have.get(k) <= (p.seen.get(k) || 0)) break;
+          run.push(p);
+          key = key ? `${key} ${p.key}` : p.key;
+        }
+        if (run.length > 1 && key === want) { for (const p of run) gone.add(p); break; }
+      }
+    }
+    return gone;
+  }
+  // Entries the transcript now has go, oldest first, each taking one new user item with its words, or
+  // several taking one item that joins them. One still there 15 s after its turn ended goes too: the transcript is final by then. → how many went.
   function prunePending(st, sessionId, items, now) {
     const list = st.get(sessionId);
     if (!list) return 0;
     const have = countKeys(items);
     const taken = new Map();
+    const joined = list.length > 1 ? joinedPrompts(list, items) : new Set();
     const keep = list.filter((p) => {
+      if (joined.has(p)) return false;
       for (const [k, n] of have) {
         if (k.slice(k.indexOf('|') + 1) !== p.key) continue;
         if (n - (p.seen.get(k) || 0) - (taken.get(k) || 0) > 0) { taken.set(k, (taken.get(k) || 0) + 1); return false; }

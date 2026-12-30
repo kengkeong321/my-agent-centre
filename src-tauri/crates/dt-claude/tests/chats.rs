@@ -118,6 +118,9 @@ async fn a_chat_from_prewarm_to_interrupt() {
     let tool = ev.iter().find(|e| e["type"] == "delta" && e["kind"] == "tool").expect("tool delta");
     assert_eq!(tool["toolName"], "Write");
     assert_eq!(tool["toolId"], "toolu_01CQejN2WBxrVvENid1rBfiL");
+    // Its finished input follows, before its message is over or the tool has run.
+    let input = ev.iter().find(|e| e["type"] == "tool-input").expect("tool input");
+    assert_eq!((&input["toolId"], &input["sessionId"]), (&tool["toolId"], &json!(sid)));
     assert!(ev.iter().any(|e| e["type"] == "delta" && e["kind"] == "thinking"), "thinking delta from an empty start");
     let result = ev.iter().find(|e| e["type"] == "result").unwrap();
     assert_eq!(result["error"], Value::Null);

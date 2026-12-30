@@ -7,6 +7,7 @@
 //! (a working chat was cut off, and whether it was continued; see "Cut-off chats").
 use crate::approvals::{js_str, now_ms, plan_auto_allow, plan_auto_allow_on, truthy, Approvals, HoldReq};
 use crate::claude_stream::{lock, CanUseTool, Input, Query, QueryOptions, ToolPermissionContext};
+use crate::logic::detail_of;
 use crate::unfinished::{self, Unfinished};
 use dt_core::{chat_rules, dirs, file_types, CallResult, Emitter};
 use futures_util::future::BoxFuture;
@@ -1656,6 +1657,19 @@ impl Inner {
         self.out(chat, json!({ "type": "stream-end", "chatId": chat.id, "sessionId": sid, "messageId": mid }));
     }
 
+    /// The finished input of each tool call in a main-thread message, as the transcript's row will name it.
+    /// The transcript can get the call only once the whole message is written, after the tool has run, and
+    /// the page's live row would say "Preparing…" until then.
+    fn tool_inputs(&self, chat: &Chat, m: &Value) {
+        for b in content_blocks(m).filter(|b| b["type"].as_str().is_some_and(|t| TOOL_BLOCKS.contains(&t))) {
+            let (Some(id), Some(name)) = (b["id"].as_str(), b["name"].as_str()) else { continue };
+            let desc = b["input"]["description"].as_str().map(str::trim).filter(|d| !d.is_empty());
+            let text = desc.map(String::from).unwrap_or_else(|| detail_of(name, &b["input"], &(self.get_config)()));
+            let sid = chat.st().session_id.clone();
+            self.out(chat, json!({ "type": "tool-input", "chatId": chat.id, "sessionId": sid, "toolId": id, "text": text }));
+        }
+    }
+
     // tool: (name, tool_use id) for a tool block, so the page can match its live row to the transcript's.
     fn buffer(self: &Arc<Self>, chat: &Arc<Chat>, index: Value, kind: &str, text: &str, tool: Option<(String, String)>) {
         let k = format!("{}|{kind}", js_to_string(Some(&index)));
@@ -1857,6 +1871,7 @@ impl Inner {
                 let mid = m.get("message").and_then(|x| x.get("id")).filter(|v| truthy(v)).cloned().unwrap_or(Value::Null);
                 self.out(&chat, json!({ "type": "assistant", "chatId": id, "sessionId": sid, "messageId": mid }));
                 self.out(&chat, json!({ "type": "activity", "chatId": id, "sessionId": sid }));
+                self.tool_inputs(&chat, &m);
                 self.show_questions(&chat, &m);
             } else {
                 if ty == "user" {

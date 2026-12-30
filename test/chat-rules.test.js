@@ -134,6 +134,22 @@ test('streams: a tool block shows from its start until the transcript has its to
   assert.equal(st.has('s'), false);
 });
 
+test('streams: a tool row gets its finished input, and one never finished goes when the turn ends', () => {
+  const st = new Map();
+  const tool = (index, toolId) => R.applyStream(st, { sessionId: 's', type: 'delta', kind: 'tool', messageId: 'm', index, text: '', toolName: 'Bash', toolId }, 0);
+  tool(0, 'a');
+  tool(1, 'b');
+  assert.equal(R.applyStream(st, { sessionId: 's', type: 'tool-input', toolId: 'a', text: 'npm test' }, 5), 'delta');
+  assert.equal(R.applyStream(st, { sessionId: 's', type: 'tool-input', toolId: 'gone', text: 'x' }, 5), null);
+  const m = st.get('s')[0];
+  assert.deepEqual([m.final, m.blocks.get(0).text, m.blocks.get(1).text], [false, 'npm test', '']);
+  // The message is already marked finished by its first finished block when the user presses Stop.
+  R.applyStream(st, { sessionId: 's', type: 'assistant', messageId: 'm' }, 6);
+  assert.equal(R.endStreams(st, 's', 10), 1);
+  assert.deepEqual(R.streamBlocks(st, 's').map((x) => x.k), ['m|0'], 'the half-written call never ran');
+  assert.equal(R.endStreams(st, 's', 11), 0);
+});
+
 test('streams: an interrupted message with no end is finished by endStreams and then goes', () => {
   const st = new Map();
   R.applyStream(st, { type: 'stream-start', sessionId: 's', messageId: 'm1' }, 0);
@@ -281,6 +297,31 @@ test('pending prompts: the attached-files list and spacing do not matter; a slas
   assert.equal(R.prunePending(st, 's', [{ role: 'user', text: 'look at this\n\nAttached files:\n- C:\a.png (image/png, 2 KB)', ts: 5 }], 10), 1);
   assert.deepEqual(R.pendingFor(st, 's').map((p) => p.text), ['run it']);
   assert.equal(R.prunePending(st, 's', [{ role: 'user', text: ' run\nit ', ts: 6 }], 20), 1);
+});
+
+test('pending prompts: several that the CLI joins into one user item after a Stop go together', () => {
+  const st = new Map();
+  const add = (text, items = []) => R.addPending(st, 's', text, items, 0);
+  add('stop');
+  add('continue tmr');
+  assert.equal(R.prunePending(st, 's', [{ role: 'user', text: 'stop now\ncontinue tmr', ts: 1 }], 10), 0, 'other words');
+  assert.equal(R.prunePending(st, 's', [{ role: 'user', text: 'stop\ncontinue tmr', ts: 2 }], 10), 2);
+  assert.equal(st.has('s'), false);
+
+  // Each part can have its own files; a later prompt stays.
+  add('look\n\nAttached files:\n- C:\\a.png');
+  add('and this');
+  add('later');
+  assert.equal(R.prunePending(st, 's', [{ role: 'user', text: 'look\n\nAttached files:\n- C:\\a.png (image/png, 2 KB)\nand this', ts: 3 }], 10), 2);
+  assert.deepEqual(R.pendingFor(st, 's').map((p) => p.text), ['later']);
+  st.delete('s');
+
+  // An older joined item never stands in for the same prompts sent again.
+  const old = [{ role: 'user', text: 'a\nb', ts: 4 }];
+  add('a', old);
+  add('b', old);
+  assert.equal(R.prunePending(st, 's', old, 10), 0);
+  assert.equal(R.prunePending(st, 's', [...old, { role: 'user', text: 'a\nb', ts: 5 }], 10), 2);
 });
 
 test('pending prompts: a turn that ends without taking one drops the waiting mark, then it goes 15 s later', () => {
