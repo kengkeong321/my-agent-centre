@@ -322,6 +322,30 @@ fn a_resumed_agent_runs_again_under_its_first_call() {
 }
 
 #[test]
+fn a_resumed_agents_row_holds_only_the_round_it_works_on() {
+    let step = |id: &str| a(json!([tool_use(id, "Read", json!({}))]));
+    let says = |t: &str| a(json!([{ "type": "text", "text": t }]));
+    let shown = |run: &[Value]| run[0]["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().or(i["text"].as_str()).unwrap().to_string()).collect::<Vec<_>>();
+    let mut tools = Tools::default();
+    let mut main = fed(&[at(0, agent_call("c1")), at(1, launched("c1", "ag1")), at(20, u(&over(&["ag1"])))], &mut tools);
+    // The next round's task is written just before the call that resumed the agent gets its result.
+    let mut steps = fed(&[at(5, step("s1")), at(20, says("report 1")), at(29, u("task 2"))], &mut tools);
+    feed(&mut main, &jsonl(&[at(30, resumed("m1", "ag1"))]), &mut tools, &classify);
+    assert_eq!(shown(&running_of(&main, &[sub("ag1", "c1", &steps)], &tools)), ["task 2"]);
+    feed(&mut steps, &jsonl(&[at(35, step("s2")), at(36, says("Now the build."))]), &mut tools, &classify);
+    assert_eq!(shown(&running_of(&main, &[sub("ag1", "c1", &steps)], &tools)), ["task 2", "s2", "Now the build."]);
+    // Its first call's own row keeps every round.
+    let v = view(&main, &[(Some("c1".into()), &steps)], &tools, &|_| None, 400);
+    assert_eq!(v["items"][0]["children"].as_array().unwrap().len(), 5);
+
+    // The first round was a foreground call: its report is the call's result, and no notice says it ended.
+    let mut tools = Tools::default();
+    let main = fed(&[at(0, agent_call("c1")), at(10, user(json!([tool_result("c1", json!("report"), false)]), json!({}))), at(12, resumed("m1", "ag1"))], &mut tools);
+    let steps = fed(&[at(5, step("s1")), at(10, says("report")), at(15, step("s2"))], &mut tools);
+    assert_eq!(shown(&running_of(&main, &[sub("ag1", "c1", &steps)], &tools)), ["s2"]);
+}
+
+#[test]
 fn an_agent_a_queued_message_resumed_runs_while_it_writes_after_its_end() {
     let mut tools = Tools::default();
     let mut main = fed(&[at(0, agent_call("c1")), at(1, launched("c1", "ag1")), at(20, u(&over(&["ag1"])))], &mut tools);

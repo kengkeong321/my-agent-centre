@@ -596,10 +596,11 @@ fn ends_interrupted(items: &[Item]) -> bool {
 
 /// The background tasks with no end yet, oldest start first: { id, call, tool, type, desc, agent, ts, last,
 /// items }. call: the tool call whose row holds the steps (a resumed agent keeps its first one); last: its
-/// newest step, or its start; items: its newest steps (an agent only). Any file of the session may start
-/// a task or hear of its end. An agent that wrote steps after its end runs again: a message queued for it
-/// resumed it. A stopped agent ends at its own interrupt marker, which is written just after the stop's
-/// notice and is no step. No clock here: the page drops a task that has been quiet too long.
+/// newest step, or its start; items: its newest steps in the round it works on now (an agent only). Any
+/// file of the session may start a task or hear of its end. An agent that wrote steps after its end runs
+/// again: a message queued for it resumed it. A stopped agent ends at its own interrupt marker, which is
+/// written just after the stop's notice and is no step. No clock here: the page drops a task that has been
+/// quiet too long.
 pub fn running_of(main: &Transcript, subs: &[Sub], tools: &Tools) -> Vec<Value> {
     let files: Vec<&Transcript> = std::iter::once(main).chain(subs.iter().map(|s| s.transcript)).collect();
     let mut tasks: js::OrderedMap<BgTask> = js::OrderedMap::new();
@@ -637,7 +638,17 @@ pub fn running_of(main: &Transcript, subs: &[Sub], tools: &Tools) -> Vec<Value> 
         let pick = |list: [String; 3]| list.into_iter().find(|s| !s.is_empty()).unwrap_or_default();
         let kind = pick([sub.map(|s| s.agent_type.clone()).unwrap_or_default(), title.split(" · ").next().unwrap_or("").to_string(), tool.clone()]);
         let desc = pick([sub.map(|s| s.desc.clone()).unwrap_or_default(), of_call("desc"), of_call("text")]);
-        let items: Vec<Value> = sub.map(|s| s.transcript.items[tail_start(s.transcript.items.len(), RUNNING_ITEMS)..].iter().map(item_value).collect()).unwrap_or_default();
+        // The rounds before have ended and reported. One that was a foreground call left no end: the resume cuts.
+        let resumed = sub.is_some_and(|s| s.call.as_ref().is_some_and(|c| *c != b.call));
+        let before = end.or(resumed.then_some(b.start)).unwrap_or(0.0);
+        let items: Vec<Value> = sub
+            .map(|s| {
+                let all = &s.transcript.items;
+                let old = |it: &Item| lock(it).obj.get("ts").and_then(Value::as_f64).is_some_and(|ts| ts <= before);
+                let round = &all[all.iter().rposition(old).map_or(0, |i| i + 1)..];
+                round[tail_start(round.len(), RUNNING_ITEMS)..].iter().map(item_value).collect()
+            })
+            .unwrap_or_default();
         let v = json!({ "id": id, "call": call, "tool": tool, "type": kind, "desc": desc, "agent": agent, "ts": js::num(b.start), "last": js::num(b.start.max(last)), "items": items });
         out.push((b.start, v));
     }
